@@ -1,0 +1,43 @@
+// The client store: what screens import from "src/store".
+//
+//   import { useStore } from "../store";
+//   const store = useStore();          // started on first use
+//   store.board()?.tasks               // signals: call to read
+//   await store.reviewApprove("t1");   // actions reject with a readable error
+//
+// The backend is the native core, or the offline mock when `JG_MOCK=1`.
+// Tests build their own: `createStore(new MockBackend(), {...})`.
+
+import { mockRequested, nativeBackend, type Backend } from "./backend";
+import { MockBackend } from "./mock";
+import { createStore, type Store, type StoreOptions } from "./store";
+
+export * from "./types";
+export type { Backend } from "./backend";
+export { nativeBackend, mockRequested } from "./backend";
+export { MockBackend, mockData, kindOf, type MockData } from "./mock";
+export { createStore, EVENT_KINDS, UNREAD_STATUSES, type Store, type StoreOptions } from "./store";
+
+let shared: Store | null = null;
+
+/** The app's backend: the mock when `JG_MOCK=1`, else the native core. */
+export function defaultBackend(): Backend {
+  return mockRequested() ? new MockBackend() : nativeBackend();
+}
+
+/** The app-wide store, created and started on first use. */
+export function useStore(): Store {
+  if (!shared) {
+    shared = createStore(defaultBackend());
+    shared.start();
+  }
+  return shared;
+}
+
+/** Replaces the app-wide store (tests, or to switch backends); starts it. */
+export function setStore(backend: Backend, options?: StoreOptions): Store {
+  shared?.stop();
+  shared = createStore(backend, options);
+  shared.start();
+  return shared;
+}
