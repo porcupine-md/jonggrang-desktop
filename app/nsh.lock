@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "jonggrang-native",
+      "version": "0.1.0",
+      "path": "ext/jonggrang-native",
+      "module": "jonggrang-native"
+    }
+  ]
+}

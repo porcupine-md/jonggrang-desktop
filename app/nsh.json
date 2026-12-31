@@ -1,0 +1,13 @@
+{
+  "name": "Jonggrang",
+  "id": "dev.jonggrang.app",
+  "version": "0.1.0",
+  "build": 1,
+  "theme": "theme.json",
+  "appearance": "system",
+  "dependencies": {
+    "jonggrang-native": {
+      "path": "ext/jonggrang-native"
+    }
+  }
+}
