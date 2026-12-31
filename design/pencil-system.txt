@@ -1,0 +1,83 @@
+Pencil mockups, part 1 of 3: design system page
+===============================================
+
+Document: /Users/el/.pencil/documents/d46ad64a-d136-4cdf-a26c-3612cb37cd82/jonggrang.pen
+(pen.dev on the Mac, opened through the local-pencil MCP; saved 2026-12-31.)
+Source of truth for values: docs/design/tokens.md.
+design/jonggrang.pen is NOT written: the .pen format is encrypted and the MCP only
+exports images/HTML, so there is no document JSON to copy into the repo.
+
+Pages
+-----
+page   "01 Tokens & Components"  <- this task
+hia9X  "02 Desktop"   (10 screens, part 2)
+D5MyO  "03 Tablet"    (1 screen)
+aXV4e  "04 Mobile"    (9 screens, part 3)
+ZHu1w  "05 Light"     (desktop + mobile light variants)
+
+Variables (35, theme axis mode: dark | light; set a frame's theme {mode:"light"} to flip)
+---------
+shadcn: background foreground card popover primary primary-foreground secondary muted
+        muted-foreground accent destructive border input ring sidebar sidebar-accent selection
+roles:  subtext overlay1 surface0 surface1 crust peach scrim
+status: status-ok status-info status-warn status-error status-review agent-name unread
+        diff-add diff-remove
+fonts:  font-mono (JetBrains Mono)  font-sans (system UI / Inter)
+Use "$name" in fills. Mapping is exactly tokens.md section 3 (Mocha dark / Latte light).
+
+Top-level frames on page 01 (x, width)
+--------------------------------------
+U23JfM  Palette dark     (0, 760)    catppuccin Mocha -> shadcn swatches
+KldJC   Palette light    (800, 760)  catppuccin Latte -> shadcn swatches
+pt48H   Type & Status    (1600, 900) type scale text-2xs..text-xl (mono + sans), agent status
+                                     (shell chrome, board & Inbox), task status, hint-bar mode
+                                     badges (pbZYd), spacing scale (IfXlS), radius scale (Y9e3ba),
+                                     sizing table (aPGQy), elevation note
+u4VFs9  Components       (2540, 1504) every reusable component below, with section titles
+
+Components (id | name | variants / overridable children)
+--------------------------------------------------------
+OYMaN  | Button (variants)      | kind: primary rKWgd, secondary DZ00q, ghost IJGZ8,
+                                  destructive YCfS6; child "Button Label"
+         insert: {type:"ref",ref:"OYMaN",variant:{kind:"ghost"},descendants:{"Button Label":{content:"…"}}}
+JSokG  | Tab (variants)         | state: active vMI8y, inactive P0jiIG; children "Tab Badge", "Tab Label"
+kjXwM  | Space Row              | sidebar space row; "Line 1" (glyph + name), "Line 2" (branch, meta)
+YlwCK  | Agent Row              | sidebar agent row; "Line 1", "Line 2"
+U4hl4p | Task Row               | board row 24pt; Select Bar, Glyph, Task Id, Task Title, Assignee, Deps
+gikKi  | Task Card              | Card Head, Task Goal
+QrWFm  | Pane                   | PaneFrame FOCUSED (stroke $ring); Pane Title (absolute on the top
+                                  border: Title Glyph + Title Label), Term Line 1..4
+q6Bw4H | Pane Unfocused         | PaneFrame unfocused (stroke $border, label $muted-foreground);
+                                  same children as Pane
+OMFJ2  | Toast                  | Toast Glyph, Toast Body
+djXM7  | Menu Item              | Item Label
+b7HNoG | Menu Item Highlighted  | Item Label (selected row, $primary fill)
+n6QU7  | Key Cap                | Key Label (used 36x by key bars)
+Fg5Ts  | Inbox Row              | mobile 72pt; Row Glyph, Row Body
+S9Rq2J | Hint Bar               | desktop 22pt bar, width 1440 (set width fill_container in a screen);
+                                  Mode Badge, Hint x6, Spacer, Summary
+E6b8d  | Key Bar                | mobile terminal key bar (Key Cap instances Esc Ctrl Tab ← ↑ ↓ → ⎘ ✎)
+RZWtU  | Bottom Tab Bar         | mobile 49 + 34 safe area; Tab Inbox, Tab Board, Tab Files, Tab Machines
+Iyq44  | Command Palette        | 600 wide popover (radius 8, ring border, shadow); Search Input,
+                                  Tree (spaces > sessions > agents), Palette Footer
+BzhVK  | Sheet                  | mobile bottom sheet, top radius 12; Grabber Row, Sheet Head,
+                                  Editor, Hint, Attach Row
+
+Status glyphs (drawn on pt48H, keep glyph + colour together)
+  blocked/needs-you ● status-error · working ◐ status-warn (shell) / status-info (board, Inbox)
+  done ✔ status-ok · idle ○ muted-foreground · hidden ◌ · unread • unread
+
+What remains (for parts 2 and 3)
+--------------------------------
+- Screens on pages 02-05 still use PLAIN-FRAME copies of the hint bar ("Hint Bar", 12x), key bar
+  ("Key Bar", 3x) and bottom tabs ("Bottom Tabs", 7x), and plain pane frames. Swap them for
+  instances of S9Rq2J / E6b8d / RZWtU / QrWFm / q6Bw4H when touching a screen (Replace the plain
+  frame with {type:"ref",ref:…,width:"fill_container"}).
+- The "go to anything" screen (o2F0xf) and the compose sheet (tK6yu) were drawn before
+  Command Palette / Sheet became components; reuse Iyq44 / BzhVK there.
+- Agent Row has no variant per status; override "Line 1" glyph fill/content per state
+  (see pt48H tables) or add a variants node if many screens need it.
+- Collapsed sidebar (32pt), harness badges, context meter and file/git status glyphs are only
+  described in tokens.md, not drawn as components.
+- Light page (ZHu1w): components follow the mode theme automatically; only frames need
+  theme {mode:"light"}.
