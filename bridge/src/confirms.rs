@@ -5,7 +5,8 @@
 //! first poll never reaches the client. The SDK's `Operator::confirms` does
 //! not help here: it is a live broadcast of confirms for this connection's
 //! own calls, not a list. The host does offer `events_history` (0.48), which
-//! returns the recent `host.confirm_*` events; [`pending_confirms`] reduces
+//! returns the recent `host.confirm_pending` / `host.confirm_resolved`
+//! events (asked for by exact kind, see [`CONFIRM_KINDS`]); [`pending_confirms`] reduces
 //! them to the confirms still waiting.
 
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -16,7 +17,13 @@ use serde::{Deserialize, Serialize};
 
 use crate::remote::Remote;
 
-/// How many recent `host.confirm*` events [`Remote::pending_confirms`] reads
+/// The event kinds [`Remote::pending_confirms`] asks `events_history` for.
+/// Exact kinds: the host's kinds filter matches whole dot segments
+/// (`kind == k || kind.starts_with(k + ".")`), so `host.confirm` would match
+/// neither, and `host` would let other host events eat into the 500 cap.
+pub const CONFIRM_KINDS: [&str; 2] = ["host.confirm_pending", "host.confirm_resolved"];
+
+/// How many recent `host.confirm_*` events [`Remote::pending_confirms`] reads
 /// (the host's maximum).
 pub const CONFIRM_HISTORY: u64 = 500;
 
@@ -104,7 +111,7 @@ impl Remote {
     /// 0.48 refuses it ([`crate::is_unsupported`]): show none then.
     pub async fn pending_confirms(&self) -> Result<Vec<PendingConfirm>> {
         let args = EventsHistoryArgs::new()
-            .kinds(["host.confirm"])
+            .kinds(CONFIRM_KINDS)
             .n(CONFIRM_HISTORY);
         let v = self.unscoped().run(args).await?;
         Ok(pending_confirms(&v, now_ms()))

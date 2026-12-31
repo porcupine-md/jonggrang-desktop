@@ -270,7 +270,17 @@ async fn pending_confirms_seed_from_events_history_unscoped() {
     let p = r.pending_confirms().await.unwrap();
     assert_eq!(p.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c1"]);
     let a = &t.calls_of("events_history")[0];
-    assert_eq!(a["kinds"], json!(["host.confirm"]));
+    assert_eq!(a["kinds"], json!(["host.confirm_pending", "host.confirm_resolved"]));
+    // The host's kinds filter (jg-mcp operator_events.rs Filter::wants)
+    // matches whole dot segments, not string prefixes: every kind the
+    // reducer reads must pass it, or the seed comes back empty.
+    let wants = |kind: &str| {
+        a["kinds"].as_array().unwrap().iter().filter_map(|k| k.as_str()).any(|k| {
+            kind == k || kind.starts_with(&format!("{k}."))
+        })
+    };
+    assert!(wants("host.confirm_pending") && wants("host.confirm_resolved"));
+    assert!(!wants("host.notify"));
     assert_eq!(a["n"], 500);
     // Unscoped like the event loop, even on a project-scoped handle.
     assert!(a.get("project").is_none(), "{a}");

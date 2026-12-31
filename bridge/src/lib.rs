@@ -64,7 +64,7 @@ pub use tools::{
     GitChange, GitCommit, GitDiff, GitDiffFile, GitHunk, GitLog, GitStatus, GrepMatch, GrepResult,
     HostInfo, PaneRead, KEY_MODIFIERS, KEY_NAMES,
 };
-pub use confirms::{pending_confirms, PendingConfirm, CONFIRM_HISTORY};
+pub use confirms::{pending_confirms, PendingConfirm, CONFIRM_HISTORY, CONFIRM_KINDS};
 pub use remote::{Remote, Snapshot};
 pub use transport::{
     is_long_poll, BoxFut, EventFeed, MockReply, MockTransport, PaneWatch, SdkTransport, Transport,

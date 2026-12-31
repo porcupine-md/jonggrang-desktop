@@ -70,7 +70,9 @@ PAIRING / CONFIRMS
 18. Pair progress/cancel. CLOSED: PairProgress, PairCancel. Bridge:
     Bridge::pair_uri_with / pair_ticket_with / pair_lite_with, PairStep.
 19. Confirm pending. CLOSED: Remote::pending_confirms reads
-    events_history {kinds: [host.confirm], n: 500} and keeps the
+    events_history {kinds: [host.confirm_pending, host.confirm_resolved],
+    n: 500} (exact kinds: the host's kinds filter matches whole dot
+    segments, so "host.confirm" matches neither) and keeps the
     confirm_pending events with no confirm_resolved and not timed out, so
     confirms already waiting when the app connects show too; the store
     seeds them on connect and on reset and merges the live host.confirm_*
