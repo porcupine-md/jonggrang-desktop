@@ -18,8 +18,11 @@ fi
 VIOLATIONS=()
 
 # ─── Check 1: Untracked markdown files outside .jonggrang/.output/ ────────────
-# Agents should write reports to .jonggrang/.output/, not scatter them
+# Agents should write reports to .jonggrang/.output/, not scatter them.
+# docs/, app/, bridge/ and spikes/ hold legitimate task output (design notes,
+# READMEs) that jonggrang's task_done commits, so they are exempt.
 UNTRACKED_MD=$(git -C "$PROJECT_ROOT" ls-files --others --exclude-standard 2>/dev/null | grep '\.md$' \
+  | grep -vE '^(docs|app|bridge|spikes)/' \
   | grep -v '\.jonggrang/' | grep -v '\.claude/' | grep -v '\.opencode/' \
   | grep -v 'AGENTS\.md' | grep -v 'CLAUDE\.md' | grep -v 'SKILL\.md' | grep -v 'progress\.txt' \
   | head -10 || true)
@@ -47,11 +50,14 @@ if [[ ${#VIOLATIONS[@]} -eq 0 ]]; then
   exit 0
 fi
 
-echo "=== QUALITY GATE VIOLATIONS ==="
-for v in "${VIOLATIONS[@]}"; do
-  echo "  ✗ $v"
-done
-echo ""
-echo "Resolve violations before completing this phase."
+# Exit 2 shows stderr to the agent, so the reasons go there.
+{
+  echo "=== QUALITY GATE VIOLATIONS ==="
+  for v in "${VIOLATIONS[@]}"; do
+    echo "  ✗ $v"
+  done
+  echo ""
+  echo "Resolve violations before completing this phase."
+} >&2
 echo "{ \"decision\": \"block\", \"reason\": \"Quality gate: ${#VIOLATIONS[@]} violation(s) found\" }"
 exit 2
