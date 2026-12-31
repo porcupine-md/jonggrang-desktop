@@ -8,8 +8,11 @@ is. Then read [docs/nsh-notes.md](docs/nsh-notes.md) before you touch `app/`, an
 
 A native jonggrang client built with NSH (https://nsh.dev) for macOS, Linux, iOS and Android.
 
-- Desktop (1024pt or wider) matches `jonggrang attach` region for region.
-- Tablet (640 to 1023pt) is a SplitView.
+- Desktop (1024pt or wider) is a real native desktop app in the style of Rex for Mac and herdr:
+  toolbar, menu bar, source-list sidebar (Inbox, Machines > Projects > Agents), agent views in
+  native tabs and splits, an inspector, Cmd/Ctrl+K and platform shortcuts. It does not copy the
+  candi TUI; candi's ctrl+b keys are an optional layer.
+- Tablet (640 to 1023pt) is the desktop model with the sidebar as an overlay and one main view.
 - Mobile (under 640pt) has bottom tabs and is a remote control for agents, like Rex and herdr mobile.
 
 Everything is drawn with native NSH components. Never render candi's terminal UI (the `term`
@@ -20,7 +23,7 @@ app/                    NSH mixed app (TSX + Rust)
   App.tsx               entry: mounts the Window and the shell
   src/store/            client store over the native module (signals, event loop, pollers, mock backend)
   src/ui/               themed, reusable components: plain props, no store imports
-  src/shell/            responsive navigation shell (attach layout / tablet / mobile tabs)
+  src/shell/            responsive navigation shell (desktop window / tablet / mobile tabs)
   src/screens/<name>/   screens (inbox, board, files, machines, panes, overlays)
   ext/jonggrang-native/ the app's Rust nshm, which wraps bridge/
   theme.json            design tokens (light + dark)
@@ -40,7 +43,7 @@ that have not finished yet. Follow this layout when you add them.
 - Put all text inside `<Text>` and always give it a `text-*` colour class (the default is black 14pt).
   A bare string inside a `<View>` is a build error.
 - Style with Tailwind classes in `class=`. Flex direction defaults to **column**. Lengths are in
-  points. Breakpoints use **window** width: `hidden md:flex`, `lg:` for the attach layout.
+  points. Breakpoints use **window** width: `hidden md:flex`, `lg:` for the desktop layout.
 - After adding classes, read the `nsh build` / `nsh check` output: an unknown class is only a
   warning (`unknown class '…'`), and it renders as nothing.
 - Give every element that a test touches a `testID` (kebab-case, e.g. `side-machines`, `bottombar`).
@@ -63,7 +66,8 @@ that have not finished yet. Follow this layout when you add them.
 - Never hard-code hex colours, and never use `nsh.json` `"tailwind": { "colors" }`, because those
   cannot vary between light and dark.
 - Show status as **glyph plus colour, never colour alone**, using the tables in tokens.md §6 (task,
-  agent, file/git and connection status). Use the same glyphs and labels as candi.
+  agent, file/git and connection status). One agent-status table serves every surface (working is
+  `◐` in `info`, as on the board TUI), not candi's chrome colours.
 - Use the type scale, spacing, sizing and radius from tokens.md §4 and §5 (`rounded-(--radius)`,
   JetBrains Mono for `font-mono`).
 - If a widget's data is missing from the API, hide it or degrade it as

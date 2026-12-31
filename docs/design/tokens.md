@@ -118,8 +118,10 @@ later replaces both with that theme's single palette.
 
 ## 4. Typography
 
-The app is a terminal companion: monospace is the identity, a UI sans is used
-for chrome only where it helps readability on phones.
+The desktop app is a native app: chrome (sidebar, toolbar, tabs, menus,
+headers, tables, inspector) uses the system UI sans. Monospace is kept for
+terminal content and for machine-ish text: ids, paths, commands, diffs, last
+output lines, shortcuts in tooltips.
 
 | Token | Value |
 |---|---|
@@ -132,48 +134,53 @@ Type scale (pt; line height in brackets):
 | Step | Size | Use |
 |---|---|---|
 | `text-2xs` | 10 (14) | badges, glyph counters, key caps on the key bar |
-| `text-xs` | 11 (16) | hint bar, pane titles, sidebar meta (ids, ages, %) |
-| `text-sm` | 13 (18) | default UI text: sidebar rows, tabs, table rows, menus |
+| `text-xs` | 11 (16) | status bar, split headers, sidebar meta (ids, ages, %), section headers |
+| `text-sm` | 13 (18) | default desktop UI text: sidebar rows, tabs, table rows, menus, inspector |
 | `text-base` | 15 (22) | mobile body, inbox row title, sheet body |
-| `text-lg` | 17 (24) | mobile nav titles, sheet titles |
+| `text-lg` | 17 (24) | mobile nav titles, sheet titles, desktop agent / view header name |
 | `text-xl` | 20 (28) | empty states, pairing screen |
 
-Weights: 400 body, 600 headings/section titles (candi: bold `accent`
-headings), 700 only for the `JONGGRANG` badge. Desktop chrome uses `text-sm`
-mono everywhere so it reads like attach; mobile uses sans for titles and mono
-for ids, status and terminal.
+Weights: 400 body, 600 headings, view titles and unread sidebar names, 700
+only for the app wordmark. Sidebar section headers (`MACHINES`, `NEEDS YOU`)
+are `text-xs` 600 uppercase in `--muted-foreground` with 0.5pt tracking, as in
+macOS source lists. Mobile uses sans for titles and mono for ids, status and
+terminal.
 
 ## 5. Spacing, sizing, radius
 
-4pt grid: `1 = 4pt`. One terminal cell on desktop is ~8x18pt at 13pt mono;
-the desktop chrome sizes below are chosen so attach's cell-based geometry
-maps to whole widgets.
+4pt grid: `1 = 4pt`. Desktop sizes follow native macOS / GNOME proportions
+(they are not derived from terminal cells).
 
 | Token | Value | Use |
 |---|---|---|
 | `space-1` .. `space-6` | 4, 8, 12, 16, 20, 24 | paddings, gaps |
-| Row height (desktop) | 24 | sidebar row, table row, menu item (= one attach line + padding) |
+| Row height (desktop) | 28 sidebar, 28 table, 24 menu item | source list, DataTable, Menu |
 | Row height (mobile) | 56 single line, 72 two-line | inbox rows |
-| Tab bar height | 28 | desktop tab strip (attach: 1 line) |
-| Hint bar height | 22 | desktop bottom bar (attach: 1 line) |
-| Sidebar width | 208 default (26 cols), 144..288 (18..36 cols) | left sidebar: spaces on top, agents below |
-| Sidebar section split | 50% / 50%, draggable 10..90% | candi `sidebar_split` |
-| Collapsed sidebar | 32pt (candi compact = 4 cols) | workspace numbers + status icons |
-| Pane gap / border | 1pt border, 0 gap | panes touch like candi's box borders |
+| Toolbar height | 52 macOS (unified title bar), 46 Linux header bar | desktop |
+| Tab bar height | 32 | desktop main-area tabs; tab min width 120, max 240 |
+| Agent / view header | 56 (two lines + actions); split header 28 | desktop main area |
+| Status bar height | 22 | optional, off by default |
+| Sidebar width | 240 default, 200..360, hidden 0 | source list; indent 16 per level |
+| Inspector width | 300 default, 260..420 | right panel |
+| Main view min width | 560 | panels give way below it (README §2) |
+| Composer | 44 min, grows to 160 | agent view |
+| Split divider | 1pt line, 6pt hit area | ResizablePanelGroup |
+| Terminal padding | 12 | Terminal widget inside a view |
 | Touch target | >= 44pt | every tappable on mobile, key bar keys |
 | Key bar height | 44 (+ safe area) | mobile terminal |
 | Bottom tab bar | 49 (+ safe area) | mobile |
 
 | Radius token | Value | Use |
 |---|---|---|
-| `--radius-none` | 0 | panes, tab strip, sidebars (terminal look) |
-| `--radius-sm` | 4 | badges, key caps, inputs |
-| `--radius` | 8 | popovers, menus, Command, toasts (candi popups have rounded corners) |
+| `--radius-none` | 0 | terminal area, split dividers, window-edge panels |
+| `--radius-sm` | 4 | badges, key caps, inputs, toolbar buttons, tabs (top corners) |
+| `--radius` | 8 | popovers, menus, Command palette, toasts, Board cards, callouts, selected sidebar row (inset 6pt) |
 | `--radius-lg` | 12 | sheets (top corners), dialogs, mobile cards |
 
-Elevation: no shadows on desktop panes; popovers/menus/Command get one soft
-shadow plus a 1pt `border_focus` border (candi: rounded `border_focus`). Sheets
-use a `crust` backdrop at 60% opacity.
+Elevation: no shadows on the sidebar, main area or inspector (they are
+separated by 1pt `--border` lines); popovers, menus, toasts and the palette get
+one soft shadow plus a 1pt `--border` border (`--ring` when keyboard-focused).
+Sheets and the tablet sidebar overlay use a `crust` backdrop at 40–60%.
 
 ## 6. Status glyphs and colours
 
@@ -199,35 +206,18 @@ From `jonggrang2/docs/themes.md` and `crates/jg-cli/src/tui.rs` (`✔ ◐ ● �
 | `cancelled` | `⊘` | `muted` | cancelled |
 | deadlock (overlay) | `✖` | `error` | deadlock detected |
 
-### Agent status: shell chrome (sidebar, pane titles, navigator, tab badges)
+### Agent status (every surface)
 
-These come straight from candi (`candi/src/client/shell.rs:185-243`,
-`ui/panes.rs:733-749`, `client/shell/tabs.rs:400-427`). candi colours
-**working in yellow** in its chrome. The desktop shell keeps that, so it
-matches `jonggrang attach` exactly. The board below uses `info` for working,
-like the board TUI.
+The app does not use candi's chrome colours (working in yellow): one
+table is used on desktop, tablet and mobile, for the sidebar, tabs, agent
+headers, Inbox, Board, palette and notifications. It matches the board TUI.
+candi's own chrome table (`candi/src/client/shell.rs:185-243`) is not used.
 
-| State | Sidebar / pane title / navigator glyph | Tab badge | Activity icon | candi colour → token |
-|---|---|---|---|---|
-| blocked (needs you; kinds `permission`, `question`, `auth`) | `●` | `!` (bold) | `!` | `red` → `--status-error` |
-| working | `◐` | `●` | `●` | `yellow` → `--status-warn` |
-| done, not yet seen ("finished") | `✔` | `✓` | `✓` | `green` → `--status-ok` |
-| error, not yet seen | (as blocked) | `!` | `✗` | `red` → `--status-error` |
-| idle (seen) | `○` | `○` | (not listed) | `overlay0` → `--muted-foreground` |
-| unknown / plain shell | `·` (pane titles: none) | none | (not listed) | `overlay0` |
+Status priority, used for sorting and for the aggregate state of a collapsed
+machine or project: needs you (blocked, error, stuck, exited) > done unseen >
+working > idle > hidden > unknown.
 
-candi's alternative `status_indicators = "symbols"` set (`×` blocked, `✓` done)
-is a Settings → Indicators option, as in candi.
-
-Status priority, used for sorting and for the aggregate state of a tab or a
-collapsed group: blocked 4 > done 3 > working 2 > idle 1 > unknown 0
-(`client/shell.rs:209-218`). Pane-title glyphs are always bold. The navigator
-marks the current pane with `◆`.
-
-### Agent status: board and Inbox
-
-The board TUI's agent column (`jg-cli/src/tui.rs:851`, `theme::agent`) and the
-mobile Inbox:
+Source: the board TUI's agent column (`jg-cli/src/tui.rs:851`, `theme::agent`).
 
 | State | Glyph | Role | Inbox bucket | Meaning |
 |---|---|---|---|---|
@@ -236,37 +226,30 @@ mobile Inbox:
 | stuck (watchdog `agent.stuck`) | `⚠` | `error` | 1 needs-you | `stuck: reason` |
 | exited | `⊘` | `error` (the board shows a restart hint) | 1 needs-you | pane gone, restartable |
 | working | `◐` (native activity spinner on mobile; candi spinner frames `⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏`) | `info` | 2 working | busy |
-| done (unseen) | `✔` + unread dot | `ok` (board: `accent`) | 3 done | finished, not yet looked at |
-| idle | `○` | `ok` on the board, `muted` in the Inbox | 4 idle | at prompt |
+| done (unseen) | `✔` + unread dot | `ok` | 3 done | finished, not yet looked at |
+| idle | `○` | `muted` | 4 idle | at prompt |
 | hidden | `◌` | `muted` | 4 idle | pane parked |
 
 Context meter (board agent rows): `context_used` 0..1 shown as `▰▰▱▱ NN%`
 (natively: a 4-segment bar + `NN%`). It is `ok` below 60%, `warn` from 60%,
 and `error` above the board's `CONTEXT_WARN`.
 
-Hint-bar mode badges (`hint_bar.rs:511-522`, text in `mantle`, bold):
+Plain shells show no status glyph (a `›_` shell icon in `--muted-foreground`
+instead). The optional ctrl+b layer's pending popover uses `--primary`.
+Settings ▸ Appearance offers the alternative "symbols" set (`×` needs you,
+`✓` done) for users who prefer it.
 
-| Badge | Background |
-|---|---|
-| ` NORMAL ` | `green` (`--status-ok`) |
-| ` PREFIX ` | `accent` (`--primary`) |
-| ` NAVIGATE ` | `blue` |
-| ` RESIZE ` | `mauve` (`--status-review`) |
-| ` COPY ` | `yellow` (`--status-warn`) |
-| ` POPUP ` | `overlay1` |
-| ` ERROR ` | `red` |
-
-Memory node kinds (board `m`): decision `◆` `accent`, gotcha `▲` `warn`,
+Memory node kinds (Memory view, inspector): decision `◆` `accent`, gotcha `▲` `warn`,
 convention `≡` `info`, module `■` `review`, fact `●` `ok`, retracted `✗` `muted`.
 
 Unread marker: `•` in `blue`/`info`, on tabs, sidebar rows and inbox rows,
-cleared when the pane is visible (candi: done/error stay until seen).
+cleared when the pane is visible in any window (done/error stay until seen).
 
 Harness badges (`claude`, `pi`, `codex`, ...): small pill, each harness its own
 hue from `status_hues()` order (`info`, `review`, `accent2`, `ok`, `warn`) at
 20% background tint with full-strength text.
 
-### File / git status (Files tab, git, changes)
+### File / git status (Files view, diffs, inspector)
 
 | Status | Glyph | Role |
 |---|---|---|
@@ -279,7 +262,7 @@ hue from `status_hues()` order (`info`, `review`, `accent2`, `ok`, `warn`) at
 | directories, links, hunk headers | | `info` |
 | labels, stash, untouched | | `review` |
 
-### Connection / machine status (Machines tab, title bar)
+### Connection / machine status (sidebar, toolbar, machine page, mobile Machines)
 
 | State | Glyph | Role |
 |---|---|---|

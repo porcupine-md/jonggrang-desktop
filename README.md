@@ -3,10 +3,13 @@
 A native client for [jonggrang](https://github.com/porcupine-md/jonggrang) teams, built with
 [NSH](https://nsh.dev). It targets macOS, Linux, iOS and Android.
 
-- **Desktop** (window width of 1024pt or more) has the same layout as `jonggrang attach`: workspace
-  sidebar, agent list, tab bar, pane grid and hint bar, with the same labels, glyphs, colours and
-  ctrl+b keys. Every part is drawn with native widgets. The candi terminal UI is never rendered;
-  only a pane's own content goes into a `Terminal` widget.
+- **Desktop** (window width of 1024pt or more) is a real native desktop app, in the spirit of Rex
+  for Mac and the herdr desktop app. It has a toolbar and menu bar, a sidebar with Inbox and
+  Machines > Projects > Agents, each agent's live pane in native tabs and splits, an inspector for
+  task, leases and memory, and full Board, Files and Memory views. Everything works with the mouse;
+  Cmd/Ctrl+K and the platform shortcuts speed it up, and candi's ctrl+b keys are an optional
+  layer. The candi terminal UI is never rendered; only a pane's own content goes into a
+  `Terminal` widget.
 - **Mobile** works as a remote control for your agents, in the style of Rex and herdr mobile. It
   opens on an inbox of agents, sorted so the ones that need you come first. You work in one pane
   at a time, full screen, and the board, files and machines are in bottom tabs.
