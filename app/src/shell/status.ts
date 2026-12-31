@@ -36,7 +36,7 @@ export function agentEntries(store: Store): AgentEntry[] {
     .agents()
     .map((a) => {
       const pane = panes.find((p) => p.agent?.name === a.name);
-      return { name: a.name, status: resolveAgentStatus(pane?.agent?.status, a.status), role: a.role, pane, agent: a };
+      return { name: a.name, status: resolveAgentStatus(pane, a.status), role: a.role, pane, agent: a };
     })
     .sort((x, y) => ORDER[x.status] - ORDER[y.status] || x.name.localeCompare(y.name));
 }

@@ -2,8 +2,8 @@
 // status groups (README §5.3 / §6.3 order), counts, progress, filtering and
 // an app-side log of changes seen since the screen opened (screens.md §3:
 // there is no "last N ledger events" call, so the log is only what we saw).
-import type { Agent, Board, LaneStatus, Lease, ReviewQueue, TaskSummary } from "../../store";
-import type { AgentStatus, TaskStatus } from "../../ui";
+import type { Agent, Board, LaneStatus, Lease, Pane, ReviewQueue, TaskSummary } from "../../store";
+import { resolveAgentStatus, type AgentStatus, type TaskStatus } from "../../ui";
 
 const KNOWN: TaskStatus[] = ["done", "running", "claimed", "waiting", "approval", "review", "blocked", "ready", "queued", "cancelled"];
 
@@ -143,4 +143,10 @@ export function reviewRows(queue: ReviewQueue | null, fallback: readonly TaskSum
 export function laneLine(l: LaneStatus): string {
   if (l.approved) return `✔ ${l.lane}${l.reviewer ? ` · ${l.reviewer}` : ""}`;
   return `◇ ${l.lane} · ${l.reviewer ?? "unclaimed"}`;
+}
+
+/** One status per agent strip row (tokens.md §6): the agent's pane (host
+ * program_status + unseen) merged with team_status, as every surface does. */
+export function boardAgentStatus(panes: readonly Pane[], a: Agent): AgentStatus {
+  return resolveAgentStatus(panes.find((p) => p.agent?.name === a.name), a.status);
 }

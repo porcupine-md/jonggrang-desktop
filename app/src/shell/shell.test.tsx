@@ -1,5 +1,10 @@
 // The shell over the mock store: breakpoints and navigation.
 import { expect, open, test } from "nsh/test";
+import type { Agent, Pane, Store } from "../store";
+import { boardAgentStatus } from "../screens/board/model";
+import { agentStatusOf } from "../screens/machines/model";
+import { paneStatus as paneHeaderStatus } from "../screens/panes/model";
+import { agentEntries } from "./status";
 
 const ENTRY = "./shell.entry.tsx";
 
@@ -290,4 +295,31 @@ test("phone: one pane at a time, its tab's panes listed in tree order", async ()
   await app.press("id:mobile-pane-w1-p3");
   await app.waitUntil(() => app.texts("id:toolbar").length === 0 && app.shows("id:screen-panes"));
   expect(app.shows("id:hpane-w1-p1")).toBe(false);
+});
+
+test("one agent + pane: sidebar, board strip, machine page and pane header agree", () => {
+  const ps = (state: string, source: string, seen = true) => ({ state, source, seen });
+  const cases: { pane: Pane; team: string; want: string }[] = [
+    // Seen done: the host's unseen flag says idle (the bare agent status said done).
+    { pane: { id: "p1", focused: false, agent: { name: "w", status: "done" }, program_status: ps("done", "agent"), unseen: false }, team: "idle", want: "idle" },
+    // Unseen done stays done.
+    { pane: { id: "p1", focused: false, agent: { name: "w", status: "done" }, program_status: ps("done", "agent", false), unseen: true }, team: "idle", want: "done" },
+    // OSC 7501 blocked beats the pane agent's "working".
+    { pane: { id: "p1", focused: false, agent: { name: "w", status: "working" }, program_status: ps("blocked", "osc7501") }, team: "working", want: "blocked" },
+    // Foreground process working, no agent status yet.
+    { pane: { id: "p1", focused: false, agent: { name: "w" }, program_status: ps("working", "process") }, team: "", want: "working" },
+    // Team stopped is final.
+    { pane: { id: "p1", focused: false, agent: { name: "w", status: "working" } }, team: "stopped", want: "idle" },
+  ];
+  for (const c of cases) {
+    const agent: Agent = { id: "a1", name: "w", status: c.team };
+    const store = { agents: () => [agent], panes: () => [c.pane] } as unknown as Store;
+    const got = {
+      sidebar: agentEntries(store)[0].status,
+      board: boardAgentStatus([c.pane], agent),
+      machine: agentStatusOf(agent.status, c.pane),
+      header: paneHeaderStatus(c.pane, agent),
+    };
+    expect(got).toEqual({ sidebar: c.want, board: c.want, machine: c.want, header: c.want });
+  }
 });

@@ -1,7 +1,7 @@
 // Pure helpers of the machines screens: connection state per machine, dates,
 // pairing input parsing. No UI here, so they are easy to test.
 import type { ConnState, Grant, HostInfo, Machine, Mode, PairStep } from "../../store";
-import { resolveAgentStatus, type AgentStatus, type ConnectionStatus, type Tone } from "../../ui";
+import { resolveAgentStatus, type AgentStatus, type PaneStatusSource, type ConnectionStatus, type Tone } from "../../ui";
 
 /** The §6 connection status of `machine` given the store's one connection. */
 export function machineConn(conn: ConnState, machine: string): ConnectionStatus {
@@ -87,12 +87,13 @@ export function pairedLine(m: Machine): string {
  * Agent status (any harness word) → the ui kit's AgentStatus. The shared
  * agentStatus() maps everything the same except a missing/empty status, which
  * it calls "unknown"; on a machine page an agent with no status is idle, so
- * that one case is kept here. `paneStatus` (the agent's pane program status)
- * is merged in by the shared resolveAgentStatus() precedence (tokens.md §6).
+ * that one case is kept here. `pane` (the agent's pane, preferred: its host
+ * program_status and unseen flag; or a bare pane status string) is merged in by the shared resolveAgentStatus() precedence (tokens.md §6).
  */
-export function agentStatusOf(status?: string | null, paneStatus?: string | null): AgentStatus {
-  if ((status ?? "") === "" && (paneStatus ?? "") === "") return "idle";
-  return resolveAgentStatus(paneStatus, status);
+export function agentStatusOf(status?: string | null, pane?: PaneStatusSource | string | null): AgentStatus {
+  const resolved = resolveAgentStatus(pane, status);
+  if ((status ?? "") === "" && resolved === "unknown") return "idle";
+  return resolved;
 }
 
 /** Uptime in seconds → `3d 4h`, `5h 12m`, `7m`; null when unknown. */

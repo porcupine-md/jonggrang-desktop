@@ -256,7 +256,7 @@ function ProjectPage(props: ScreenProps & { project: string; machine: string | n
                     onPress={() => props.shell.open({ kind: "agent", name: a().name, project: props.project, machine: props.machine })}
                     class={`flex-row items-center gap-2 rounded-sm px-2 hover:bg-accent ${touch() ? "h-11" : "h-7"}`}
                   >
-                    <StatusGlyph status={agentStatusOf(a().status, store.panes().find((p) => p.agent?.name === a().name)?.agent?.status)} />
+                    <StatusGlyph status={agentStatusOf(a().status, store.panes().find((p) => p.agent?.name === a().name))} />
                     <Mono bold class="w-24" truncate>{a().name}</Mono>
                     <Mono size="xs" tone="muted" class="w-14">{a().kind ?? ""}</Mono>
                     <Mono size="xs" tone="muted" class="w-14">{a().role ?? ""}</Mono>

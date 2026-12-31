@@ -28,7 +28,7 @@ import {
 } from "../../ui";
 import type { ScreenProps } from "../types";
 import * as A from "./actions";
-import { counts, diffBoards, groupTasks, laneLine, LOG_MAX, progress, reviewRows, taskStatus, type GroupId, type LogEntry } from "./model";
+import { boardAgentStatus, counts, diffBoards, groupTasks, laneLine, LOG_MAX, progress, reviewRows, taskStatus, type GroupId, type LogEntry } from "./model";
 import { TaskDetail } from "./TaskDetail";
 
 
@@ -191,7 +191,7 @@ export function BoardScreen(props: ScreenProps) {
   // ------------------------------------------------------------ agents
 
   /** One status per agent (tokens.md §6): the pane's program status merged with team_status. */
-  const statusOf = (a: Agent) => resolveAgentStatus(store.panes().find((p) => p.agent?.name === a.name)?.agent?.status, a.status);
+  const statusOf = (a: Agent) => boardAgentStatus(store.panes(), a);
 
   const agentRow = (a: () => Agent) => {
     const st = () => statusOf(a());
