@@ -146,7 +146,7 @@ export function LivePane(props: LivePaneProps) {
           </View>
         }
       >
-        <PaneView testID="pane" text={c.text()} fontSize={12} label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined} />
+        <PaneView testID="pane" text={c.text()} fontSize={12} touch label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined} />
       </If>
 
       <If when={props.store.canAct() && c.pane()}>

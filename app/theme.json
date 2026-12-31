@@ -2,8 +2,8 @@
   "$comment": "Jonggrang theme, mapped exactly per docs/design/tokens.md section 3: candi `catppuccin` (dark = Mocha) and `catppuccin-latte` (light) raw tokens, through jg_proto Palette::from_tokens roles, to shadcn tokens plus app tokens (status-*, agent-name, diff-*, unread, selection, subtext, overlay1). Legacy aliases kept for App.tsx: ok/info/warn/err/review and working/blocked/done/idle/waiting (board semantics: working = info). Shell chrome colours working in yellow: use status-warn there (tokens.md section 6). Deviation: light muted-foreground/idle use latte overlay2 #7c7f93 instead of overlay0 #9ca0b0, which is about 2:1 on the sidebar and too faint (theme-dark task).",
   "cssVars": {
     "theme": {
-      "font-sans": "JetBrains Mono, monospace",
-      "font-mono": "JetBrains Mono, monospace"
+      "font-sans": "JetBrains Mono, Noto Sans Symbols, Noto Sans Symbols 2, monospace",
+      "font-mono": "JetBrains Mono, Noto Sans Symbols, Noto Sans Symbols 2, monospace"
     },
     "light": {
       "radius": "8px",

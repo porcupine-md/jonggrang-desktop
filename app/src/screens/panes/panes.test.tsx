@@ -1,7 +1,9 @@
 // Agent pane view over the mock store: desktop header/actions/terminal/composer,
 // mobile live pane (key bar, compose sheet, swipe, pane map), terminal input parsing.
 import { expect, open, test } from "nsh/test";
+import { CLAUDE_COLS, CLAUDE_TEXT } from "./fixtures";
 import { coalesce, parseTerminalData, resolvePane, taskOf, yesNoPrompt } from "./model";
+import { contentCols, fitFontSize, lineCols } from "./PaneView";
 
 const ENTRY = "./panes.entry.tsx";
 const calls = async (app: Awaited<ReturnType<typeof open>>) => {
@@ -166,4 +168,64 @@ test("phone: Stop agent… confirms; a refused compose shows the error", async (
   await app.waitFor("id:compose-error");
   expect(app.texts("id:compose-error").join("")).toContain("worker-1 is not running");
   expect(app.shows("id:compose-input")).toBe(true);
+});
+
+/** The pane's grid as PaneView reports it: cols, rows, font size, mode, columns needed. */
+const grid = (app: Awaited<ReturnType<typeof open>>) => {
+  const m = /^(\d+)x(\d+) ([\d.]+)pt (\w+) need (\d+)$/.exec(app.texts("id:pane-grid").join(""));
+  return m ? { cols: +m[1], rows: +m[2], font: +m[3], mode: m[4], need: +m[5] } : null;
+};
+
+test("no-wrap model: columns and the fit font size", () => {
+  expect(lineCols("╭──╮  ")).toBe(4);
+  expect(lineCols("⏵⏵ on")).toBe(5);
+  expect(lineCols("日本")).toBe(4);
+  expect(contentCols(CLAUDE_TEXT)).toBe(CLAUDE_COLS);
+  // 120 columns on a 366 pt phone: 5 pt fits (≈ 7.5 pt would not).
+  expect(fitFontSize(366, 120, 12)).toBe(5);
+  expect(fitFontSize(2000, 120, 12)).toBe(12);
+});
+
+test("phone: wide Claude Code output scrolls sideways instead of wrapping; A−/A+ and Fit", async () => {
+  const app = await open(ENTRY, { width: 390, height: 844 });
+  await app.waitFor("id:keybar");
+  await app.press("id:ctl-claude");
+  await app.waitUntil(() => (grid(app)?.cols ?? 0) >= CLAUDE_COLS);
+  let g = grid(app)!;
+  expect(g.mode).toBe("scroll");
+  expect(g.need).toBe(CLAUDE_COLS);
+  expect(g.font).toBe(12);
+  // Wider than the phone: the terminal is in a horizontal scroll.
+  expect(app.layout("id:pane-terminal")!.width).toBeGreaterThan(390);
+  expect(app.shows("id:pane-wrap")).toBe(false); // wrap is desktop-only
+  // The prompt line is the last one.
+  expect(app.texts("id:pane-last").join("")).toContain("⏵⏵ bypass permissions");
+  await app.press("id:pane-larger");
+  await app.waitUntil(() => grid(app)?.font === 13);
+  await app.press("id:pane-smaller");
+  await app.press("id:pane-smaller");
+  await app.waitUntil(() => grid(app)?.font === 11);
+  // Fit: smaller font, still every column, no wider than the pane.
+  await app.press("id:pane-fit");
+  await app.waitUntil(() => grid(app)?.mode === "fit");
+  await app.waitUntil(() => (grid(app)?.font ?? 99) < 11 && (grid(app)?.cols ?? 0) >= CLAUDE_COLS);
+  expect(app.layout("id:pane-terminal")!.width).toBeLessThan(391);
+  await app.press("id:pane-fit");
+  await app.waitUntil(() => grid(app)?.mode === "scroll");
+  await app.press("id:pane-larger"); // back to the default step for later tests
+});
+
+test("desktop: no wrap by default; Wrap fits the grid to a narrower pane", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
+  await app.waitFor("id:agent-actions");
+  await app.press("id:ctl-claude");
+  await app.waitUntil(() => (grid(app)?.cols ?? 0) >= CLAUDE_COLS);
+  expect(grid(app)!.mode).toBe("scroll");
+  // A pane narrower than the content: wrap on → the grid is the pane's width.
+  await app.setViewport(700, 800);
+  await app.waitFor("id:pane-wrap");
+  await app.press("id:pane-wrap");
+  await app.waitUntil(() => grid(app)?.mode === "wrap" && (grid(app)?.cols ?? 999) < CLAUDE_COLS);
+  await app.press("id:pane-wrap");
+  await app.waitUntil(() => grid(app)?.mode === "scroll" && (grid(app)?.cols ?? 0) >= CLAUDE_COLS);
 });

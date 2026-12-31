@@ -6,24 +6,33 @@
 // grew, else resets and redraws. When the operator API gets a per-pane ANSI
 // stream (API_GAPS.txt), add a source that writes the stream's chunks as they
 // come and pass it as `source`; nothing else here changes.
-import { effect, signal, Text, View } from "nsh";
+//
+// No wrap: pane_read lines are as wide as the host's terminal (120+ columns),
+// and the Terminal sizes its grid to its own width, so a 390 pt phone would
+// wrap them and break box drawing. The Terminal is therefore as wide as the
+// widest line (plus slack) inside a horizontal Scroll; A−/A+, a pinch or Fit
+// change the font size instead. It follows the end, so the prompt stays in
+// view. On desktop (`allowWrap`) the user may turn wrap on: the Terminal then
+// fills the pane and wraps only lines wider than it.
+import { computed, effect, Scroll, signal, Text, View } from "nsh";
 import { Terminal, type TerminalRef } from "nsh/base";
-import { TEXT_SIZE } from "../../ui";
+import { IconButton, TEXT_SIZE } from "../../ui";
+import { TERMINAL_FONT } from "./fonts";
 
 /** Feeds a terminal from the host's pane content. */
 export interface PaneSource {
-  /** Called whenever the polled text changes; writes to the terminal what changed. */
-  update(term: Pick<TerminalRef, "write" | "reset">, text: string): void;
+  /** Called whenever the polled text changes; writes to the terminal what changed. `force` redraws all of it (the grid was resized). */
+  update(term: Pick<TerminalRef, "write" | "reset">, text: string, force?: boolean): void;
 }
 
 /** A plain-text source: newline → CRLF, append when the text only grew, else redraw. */
 export function plainTextSource(): PaneSource {
   let shown = "";
   return {
-    update(term, text) {
-      if (text === shown) return;
+    update(term, text, force) {
+      if (text === shown && !force) return;
       const crlf = (s: string) => s.replace(/\r?\n/g, "\r\n");
-      if (shown && text.startsWith(shown)) term.write(crlf(text.slice(shown.length)));
+      if (!force && shown && text.startsWith(shown)) term.write(crlf(text.slice(shown.length)));
       else {
         term.reset();
         term.write(crlf(text));
@@ -32,6 +41,67 @@ export function plainTextSource(): PaneSource {
     },
   };
 }
+
+/** JetBrains Mono's advance: 600 of 1000 units per em. */
+export const CELL_EM = 0.6;
+export const FONT_MIN = 5;
+export const FONT_MAX = 24;
+/** The grid is never narrower than this many columns. */
+const MIN_COLS = 20;
+/** Spare columns past the widest line, so rounding never wraps it. */
+export const SLACK_COLS = 2;
+/** Row height per point of font size (the Terminal's 18 pt rows at 12 pt). */
+const LINE_EM = 1.5;
+/** A text engine may round a cell a little wider than 0.6 em: 2 % more room. */
+const CELL_SLACK = 1.02;
+
+/** Cells a character takes: 0 (combining, joiners, variation selectors), 2 (CJK, emoji), else 1. */
+function charCells(cp: number): number {
+  if ((cp >= 0x300 && cp <= 0x36f) || (cp >= 0x200b && cp <= 0x200f) || (cp >= 0xfe00 && cp <= 0xfe0f)) return 0;
+  if (
+    (cp >= 0x1100 && cp <= 0x115f) ||
+    (cp >= 0x2e80 && cp <= 0xa4cf) ||
+    (cp >= 0xac00 && cp <= 0xd7a3) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0xfe30 && cp <= 0xfe4f) ||
+    (cp >= 0xff00 && cp <= 0xff60) ||
+    (cp >= 0xffe0 && cp <= 0xffe6) ||
+    (cp >= 0x1f300 && cp <= 0x1f64f) ||
+    (cp >= 0x1f900 && cp <= 0x1f9ff) ||
+    (cp >= 0x20000 && cp <= 0x3fffd)
+  )
+    return 2;
+  return 1;
+}
+
+/** Terminal columns a line takes. */
+export function lineCols(line: string): number {
+  let n = 0;
+  for (const ch of line.replace(/\s+$/, "")) n += charCells(ch.codePointAt(0)!);
+  return n;
+}
+
+/** Columns of the widest line. */
+export function contentCols(text: string): number {
+  return text.split("\n").reduce((m, l) => Math.max(m, lineCols(l)), 0);
+}
+
+const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+
+/** The font size (half-point steps) that fits `cols` (plus slack) in `width` points, never above `base`. */
+export function fitFontSize(width: number, cols: number, base: number): number {
+  return clamp(Math.floor((width / ((cols + SLACK_COLS) * CELL_EM * CELL_SLACK)) * 2) / 2, FONT_MIN, base);
+}
+
+/** Display choices shared by every pane view, kept while switching panes. */
+export const paneDisplay = {
+  /** Desktop only: wrap lines wider than the pane. */
+  wrap: signal(false),
+  /** Shrink the font so the widest line fits the pane. */
+  fit: signal(false),
+  /** Points added to the base font size (A−/A+, pinch). */
+  step: signal(0),
+};
 
 export interface PaneViewProps {
   /** The pane's current text (from `store.paneText()`). */
@@ -42,31 +112,125 @@ export interface PaneViewProps {
   source?: PaneSource;
   label?: string;
   testID?: string;
+  /** Offer the wrap toggle (desktop). Without it lines never wrap. */
+  allowWrap?: boolean;
+  /** Touch-sized display controls (phone). */
+  touch?: boolean;
 }
 
 export function PaneView(props: PaneViewProps) {
   const source = props.source ?? plainTextSource();
+  const id = props.testID ?? "pane-view";
   const term = signal<TerminalRef | null>(null);
+  /** The room the terminal has (inside the padding). */
+  const room = signal({ w: 0, h: 0 });
+  /** The grid the terminal reports. */
+  const grid = signal({ cols: 0, rows: 0 });
+
+  // Widest line seen, never shrinking: a narrower grid would re-wrap and redraw.
+  let widest = MIN_COLS;
+  const cols = computed(() => (widest = Math.max(widest, contentCols(props.text))));
+  const base = () => props.fontSize ?? 13;
+  const wrapping = () => !!props.allowWrap && paneDisplay.wrap();
+  const fitting = () => paneDisplay.fit() && !wrapping() && room().w > 0;
+  const fontSize = computed(() =>
+    fitting() ? fitFontSize(room().w, cols(), base()) : clamp(base() + paneDisplay.step(), FONT_MIN, FONT_MAX),
+  );
+  const width = computed(() =>
+    wrapping() ? room().w : Math.max(room().w, Math.ceil((cols() + SLACK_COLS) * CELL_EM * CELL_SLACK * fontSize())),
+  );
+
   effect(() => {
     const t = term();
     const text = props.text;
     if (t) source.update(t, text);
   });
-  const id = props.testID ?? "pane-view";
+
+  const setSize = (size: number) => {
+    paneDisplay.fit.set(false);
+    paneDisplay.step.set(Math.round(clamp(size, FONT_MIN, FONT_MAX)) - base());
+  };
+  let pinch = 1;
+
   return (
-    <View testID={id} class="flex-1 bg-background p-3">
-      <Terminal
-        testID={`${id}-terminal`}
-        ref={(r: TerminalRef) => term.set(r)}
-        class="flex-1"
-        fontSize={props.fontSize ?? 13}
-        readOnly={!props.onData}
-        accessibilityLabel={props.label ?? "Pane"}
-        onData={props.onData ? (e) => props.onData!(e.data) : undefined}
-      />
+    <View
+      testID={id}
+      class="flex-1 bg-background p-3"
+      onPinchEnd={(e) => setSize(fontSize() * e.scale)}
+      onPinch={(e) => {
+        if (e.phase === "start") pinch = 1;
+        pinch *= 1 + e.delta;
+        if (e.phase === "end") setSize(fontSize() * pinch);
+      }}
+    >
+      <View class="flex-1" onLayout={(e) => room.set({ w: e.bounds.size.width, h: e.bounds.size.height })}>
+        <Scroll testID={`${id}-scroll`} horizontal zoomable={false} scrollable={!wrapping()} class="flex-1">
+          <Terminal
+            testID={`${id}-terminal`}
+            ref={(r: TerminalRef) => term.set(r)}
+            style={{ width: width(), height: room().h }}
+            fontFamily={TERMINAL_FONT}
+            fontSize={fontSize()}
+            lineHeight={Math.round(fontSize() * LINE_EM)}
+            readOnly={!props.onData}
+            accessibilityLabel={props.label ?? "Pane"}
+            onData={props.onData ? (e) => props.onData!(e.data) : undefined}
+            onResize={(e) => {
+              grid.set({ cols: e.cols, rows: e.rows });
+              // The emulator wrapped what it had at the old size: draw it again.
+              const t = term();
+              if (t) source.update(t, props.text, true);
+            }}
+          />
+        </Scroll>
+      </View>
+
+      <View testID={`${id}-tools`} class="absolute right-4 top-4 flex-row gap-0.5 rounded-sm border border-border bg-card p-0.5">
+        <IconButton
+          testID={`${id}-smaller`}
+          icon="A−"
+          label="Smaller text"
+          size={props.touch ? "md" : "sm"}
+          disabled={!fitting() && fontSize() <= FONT_MIN}
+          onPress={() => setSize(fontSize() - 1)}
+        />
+        <IconButton
+          testID={`${id}-larger`}
+          icon="A+"
+          label="Larger text"
+          size={props.touch ? "md" : "sm"}
+          disabled={!fitting() && fontSize() >= FONT_MAX}
+          onPress={() => setSize(fontSize() + 1)}
+        />
+        <If when={!wrapping()}>
+          <IconButton
+            testID={`${id}-fit`}
+            icon="⇔"
+            label="Fit width"
+            size={props.touch ? "md" : "sm"}
+            selected={paneDisplay.fit()}
+            onPress={() => paneDisplay.fit.set(!paneDisplay.fit())}
+          />
+        </If>
+        <If when={props.allowWrap}>
+          <IconButton
+            testID={`${id}-wrap`}
+            icon="↩"
+            label="Wrap long lines"
+            size={props.touch ? "md" : "sm"}
+            selected={paneDisplay.wrap()}
+            onPress={() => paneDisplay.wrap.set(!paneDisplay.wrap())}
+          />
+        </If>
+      </View>
+
       {/* The last line for screen readers and tests (the Terminal's cells are not text views). */}
-      <Text testID={`${id}-last`} class={`hidden ${TEXT_SIZE.xs} text-muted-foreground`}>
+      <Text testID={`${id}-last`} class={`absolute bottom-0 left-0 opacity-0 ${TEXT_SIZE.xs} text-muted-foreground`}>
         {props.text.replace(/\s+$/, "").split("\n").pop() ?? ""}
+      </Text>
+      {/* The grid as the terminal reports it, and the display mode (tests). */}
+      <Text testID={`${id}-grid`} class={`absolute bottom-0 left-0 opacity-0 ${TEXT_SIZE.xs} text-muted-foreground`} accessibilityElementsHidden>
+        {`${grid().cols}x${grid().rows} ${fontSize()}pt ${wrapping() ? "wrap" : fitting() ? "fit" : "scroll"} need ${cols()}`}
       </Text>
     </View>
   );

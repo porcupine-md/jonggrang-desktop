@@ -2,7 +2,7 @@
 // and task behind it, the status phrase, and terminal input → pane actions.
 // No UI here (tested through panes.test.tsx).
 import type { Agent, Pane, Store, TaskSummary } from "../../store";
-import { agentStatus, type AgentStatus, type ConfirmSpec } from "../../ui";
+import { resolveAgentStatus, type AgentStatus, type ConfirmSpec } from "../../ui";
 import type { NavItem } from "../types";
 
 /** The pane an agent item shows: its `pane` id, else the agent's pane, else a pane titled `name`. */
@@ -33,7 +33,7 @@ export function taskOf(tasks: TaskSummary[], agent: string): TaskSummary | null 
 /** The pane's status: the pane's live agent status, else the board's. */
 export function paneStatus(pane: Pane | null, agent: Agent | null): AgentStatus {
   if (!pane?.agent && !agent) return "unknown";
-  return agentStatus(pane?.agent?.status ?? agent?.status);
+  return resolveAgentStatus(pane?.agent?.status, agent?.status);
 }
 
 /** `working`, `blocked: permission`, `idle`… for the header's second line. */

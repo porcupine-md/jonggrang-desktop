@@ -5,6 +5,7 @@ import { Window } from "nsh/desktop";
 import { MockBackend, setStore } from "../../store";
 import type { NavItem, ShellApi } from "../types";
 import { AgentScreen } from "./index";
+import { CLAUDE_TEXT } from "./fixtures";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 50, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 50 };
 export const mock = new MockBackend();
@@ -38,6 +39,9 @@ function Controls() {
       </View>
       <View testID="ctl-text" role="button" onPress={() => mock.setPaneText("w1:p2", "worker-1: all tests pass\n")}>
         <Text class="text-foreground">text</Text>
+      </View>
+      <View testID="ctl-claude" role="button" onPress={() => mock.setPaneText("w1:p2", CLAUDE_TEXT)}>
+        <Text class="text-foreground">claude</Text>
       </View>
       <View testID="ctl-fail-prompt" role="button" onPress={() => (mock.failures.agentPrompt = "worker-1 is not running")}>
         <Text class="text-foreground">failprompt</Text>

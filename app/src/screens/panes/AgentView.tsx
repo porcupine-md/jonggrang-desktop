@@ -163,7 +163,7 @@ export function AgentView(props: AgentViewProps) {
           </View>
         }
       >
-        <PaneView testID="pane" text={c.text()} label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined} />
+        <PaneView testID="pane" text={c.text()} allowWrap label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined} />
       </If>
 
       {/* Composer: one paste then Enter. */}
