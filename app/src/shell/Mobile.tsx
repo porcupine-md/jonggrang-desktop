@@ -1,13 +1,57 @@
 // Mobile (< 640pt, docs/design/README.md §6): bottom tabs Inbox / Board /
 // Files / Machines, each with its own NavStack. Detail opens as a pushed page.
-import { signal, Text, View } from "nsh";
-import { createNavStack, NavPage, NavStack, Tab as BaseTab, Tabs, type NavStackState } from "nsh/base";
+import { effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { Button as BaseButton, createNavStack, NavPage, NavStack, Tab as BaseTab, Tabs, type NavStackState } from "nsh/base";
 import type { Store } from "../store";
 import { itemLabel, VIEW_GLYPHS, type NavItem, type ShellApi, type ViewId } from "../screens";
 import { Badge, IconButton, TEXT_SIZE } from "../ui";
 import { counts } from "./status";
 import { ScreenHost } from "./ScreenHost";
 import { toastCounts } from "./Toasts";
+import { paneItem, slug, tabPanes } from "./HostLayout";
+
+/**
+ * Phone: one pane at a time, with the other panes of its host tab listed in
+ * the host's tree order (layout_get; tab_list order on a 0.47 host). A tap
+ * swaps the page for that pane.
+ */
+export function MobilePanes(props: { store: Store; route: NavItem; onPick: (item: NavItem) => void }) {
+  const pane = () => (props.route.kind === "agent" ? props.route.pane ?? null : null);
+  const tab = () => {
+    const id = pane();
+    return id ? props.store.panes().find((p) => p.id === id)?.tab ?? null : null;
+  };
+  effect(() => {
+    const t = tab();
+    if (t && !untracked(() => props.store.layouts()[t])) void props.store.loadLayout(t);
+  });
+  const ids = () => (tab() ? tabPanes(props.store, tab()!) : []);
+  const label = (id: string) => {
+    const it = paneItem(props.store, props.store.panes().find((p) => p.id === id), id);
+    return it.kind === "agent" ? it.name : id;
+  };
+  return (
+    <If when={ids().length > 1}>
+      <Scroll horizontal testID="mobile-panes" class="max-h-10 border-b border-border bg-card">
+        <View class="flex-row items-center gap-1 px-2 py-1.5">
+          <Each of={ids()}>
+            {(id) => (
+              <BaseButton
+                testID={`mobile-pane-${slug(id())}`}
+                accessibilityLabel={label(id())}
+                accessibilityState={{ selected: id() === pane() }}
+                onPress={() => id() !== pane() && props.onPick(paneItem(props.store, props.store.panes().find((p) => p.id === id()), id()))}
+                class={`h-7 flex-row items-center rounded-full px-3 ${id() === pane() ? "bg-primary" : "bg-surface0"}`}
+              >
+                <Text class={`${TEXT_SIZE.sm} ${id() === pane() ? "text-primary-foreground" : "text-foreground"}`}>{label(id())}</Text>
+              </BaseButton>
+            )}
+          </Each>
+        </View>
+      </Scroll>
+    </If>
+  );
+}
 
 export type MobileTab = "inbox" | "board" | "files" | "machines";
 export const MOBILE_TABS: { id: MobileTab; label: string }[] = [
@@ -80,6 +124,7 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
                     }
                     class="flex-1"
                   >
+                    <MobilePanes store={props.store} route={route} onPick={(item) => props.nav.stacks[t().id].replace(item)} />
                     <View testID="content" class="flex-1 flex-col">
                       <ScreenHost store={props.store} shell={props.shell} item={route} />
                     </View>

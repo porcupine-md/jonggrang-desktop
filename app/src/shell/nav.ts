@@ -2,7 +2,9 @@
 // split of several), the active tab, selection history, panel toggles and
 // the palette. Pure signals: no store, no UI (tested in shell.test.tsx).
 //
-// Tabs and splits are app-side state, not candi tabs (screens.md §1.4-1.5).
+// Tabs and splits are app-side state, not candi tabs (screens.md §1.4-1.5),
+// except host tabs: a tab with `host` mirrors that candi tab's split tree
+// (layout_get, 0.48); its items follow the host's panes in tree order.
 import { batch, computed, signal } from "nsh";
 import { itemKey, type NavItem, type OpenMode } from "../screens";
 
@@ -15,6 +17,8 @@ export interface TabState {
   focus: number;
   /** A preview tab (single click) is replaced by the next single click. */
   pinned: boolean;
+  /** A host tab mirror: the candi tab id whose split tree this tab draws. */
+  host?: string | null;
 }
 
 export const MAX_SPLITS = 4;
@@ -54,14 +58,14 @@ export function createNav(initial: NavItem) {
   function show(item: NavItem, mode: OpenMode): void {
     const key = itemKey(item);
     const cur = activeTab();
-    if (mode === "split" && cur) {
+    if (mode === "split" && cur && !cur.host) {
       if (cur.items.some((i) => itemKey(i) === key)) return;
       if (cur.items.length >= MAX_SPLITS) return;
       update(cur.id, (t) => ({ ...t, items: [...t.items, item], focus: t.items.length, pinned: true }));
       return;
     }
     // Already open on its own: select it.
-    const existing = tabs().find((t) => t.items.some((i) => itemKey(i) === key));
+    const existing = tabs().find((t) => !t.host && t.items.some((i) => itemKey(i) === key));
     if (existing && mode !== "tab") {
       const focus = existing.items.findIndex((i) => itemKey(i) === key);
       batch(() => {
@@ -146,6 +150,34 @@ export function createNav(initial: NavItem) {
     if (t) update(t.id, (x) => ({ ...x, axis }));
   }
 
+  /** Shows the mirror of host tab `host` (made on first open). */
+  function openHost(host: string, items: NavItem[] = [], focus = 0): void {
+    const existing = tabs().find((t) => t.host === host);
+    if (existing) {
+      batch(() => {
+        if (items.length) syncHost(host, items, focus);
+        active.set(existing.id);
+      });
+      return;
+    }
+    const t: TabState = { ...newTab(items[0] ?? { kind: "view", view: "machines" }, true), items, focus: Math.max(0, focus), host };
+    batch(() => {
+      tabs.set([...tabs(), t]);
+      active.set(t.id);
+    });
+  }
+
+  /** The host's panes changed: the mirror's items follow (focus kept by key when it can). */
+  function syncHost(host: string, items: NavItem[], focus?: number): void {
+    const t = tabs().find((x) => x.host === host);
+    if (!t) return;
+    const same = t.items.length === items.length && t.items.every((i, n) => itemKey(i) === itemKey(items[n]));
+    const keep = t.items[t.focus] ? items.findIndex((i) => itemKey(i) === itemKey(t.items[t.focus])) : -1;
+    const nextFocus = focus ?? (keep >= 0 ? keep : 0);
+    if (same && nextFocus === t.focus) return;
+    update(t.id, (x) => ({ ...x, items, focus: Math.max(0, Math.min(nextFocus, items.length - 1)) }));
+  }
+
   function selectTab(index: number): void {
     const t = tabs()[index];
     if (t) active.set(t.id);
@@ -159,6 +191,12 @@ export function createNav(initial: NavItem) {
 
   return {
     tabs,
+    /** The app's own tabs (not host mirrors), in order. */
+    appTabs: computed(() => tabs().filter((t) => !t.host)),
+    /** The host tab id the active tab mirrors, if any. */
+    activeHost: computed(() => activeTab()?.host ?? null),
+    openHost,
+    syncHost,
     active,
     activeTab,
     selection,

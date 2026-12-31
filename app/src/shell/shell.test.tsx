@@ -192,3 +192,102 @@ test("resize: the layout follows the window both ways (desktop, tablet, phone)",
   expect(app.shows("id:desktop")).toBe(true);
   expect(app.shows("id:screen-activity")).toBe(true);
 });
+
+test("desktop: host tabs draw the host's split tree; resize, zoom, rename, reorder follow the host", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:htab-w1-t1");
+  // The flat app tabs stay; the host's tabs follow them in the strip.
+  expect(app.shows("id:tabstrip")).toBe(true);
+  expect(app.texts("id:host-tabs").join(" ")).toContain("team");
+  await app.press("id:htab-w1-t1");
+  await app.waitFor("id:host-tab-view");
+  // mock layout: lead on the left, worker-1 over worker-2 on the right.
+  await app.waitFor("id:hpane-w1-p1");
+  for (const p of ["w1-p1", "w1-p2", "w1-p3"]) expect(app.shows(`id:hpane-${p}`)).toBe(true);
+  expect(app.shows("id:hsplit-w1-p1")).toBe(true);
+  expect(app.shows("id:hsplit-w1-p2")).toBe(true);
+  // The mirror tab's selection is a pane of the tab: the toolbar names it.
+  expect(app.texts("id:toolbar").join(" ")).toContain("lead");
+
+  // Dragging a divider: one debounced split_resize for the pane left of it.
+  await app.drag("label:Resize host split >> nth=1", { x: 120 });
+  for (let i = 0; i < 40 && !app.texts("id:hook-calls").join(" ").includes("splitResize"); i++) {
+    await new Promise((r) => setTimeout(r, 50));
+    await app.press("id:hook-dump");
+  }
+  const resize = app.texts("id:hook-calls").join(" ");
+  expect(resize).toContain('splitResize(["w1:p1"');
+  expect(resize.split("splitResize").length - 1).toBe(1);
+
+  // candi zooms worker-1: only that pane shows, marked zoomed; unzoom restores the tree.
+  await app.press("id:hook-zoom");
+  await app.waitFor("id:hpane-zoomed-w1-p2");
+  expect(app.shows("id:hpane-w1-p1")).toBe(false);
+  await app.press("id:hook-zoom");
+  await app.waitFor("id:hpane-w1-p1");
+  expect(app.shows("id:hpane-zoomed-w1-p2")).toBe(false);
+
+  // Rename on the host; tab.renamed brings the new label back.
+  await app.press("id:htab-rename-w1-t1");
+  await app.waitFor("id:htab-dialog");
+  await app.type("id:htab-dialog-field-label", "-x");
+  await app.press("id:htab-dialog-confirm");
+  await app.waitUntil(() => app.texts("id:host-tabs").join(" ").includes("team-x"));
+
+  // Drag-to-reorder: logs dropped on team moves it to place 1 (tab_move), live via tab.moved.
+  await app.press("id:hook-add-tab");
+  await app.waitFor("id:htab-w1-t2");
+  await app.drag("id:htab-w1-t2", "id:htab-drop-w1-t1");
+  await app.waitUntil(() => {
+    const t = app.texts("id:host-tabs").join(" ");
+    return t.indexOf("logs") >= 0 && t.indexOf("logs") < t.indexOf("team-x");
+  });
+  await app.press("id:hook-dump");
+  expect(app.texts("id:hook-calls").join(" ")).toContain('tabMove(["w1:t2",1])');
+});
+
+test("desktop: read-only mode disables host layout edits", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:htab-w1-t1");
+  await app.press("id:hook-readonly");
+  await app.press("id:htab-w1-t1");
+  await app.waitFor("id:hpane-w1-p1");
+  let refused = "";
+  try {
+    await app.press("id:htab-rename-w1-t1");
+  } catch (e) {
+    refused = String((e as { code?: string }).code ?? e);
+  }
+  expect(refused).toContain("ERR_NSH_TEST_DISABLED");
+  expect(app.shows("id:htab-dialog")).toBe(false);
+});
+
+test("desktop: a 0.47 host keeps the flat tab list (no host tabs)", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-old-host");
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  await app.press("id:side-agent-worker-1");
+  expect(app.shows("id:screen-panes")).toBe(true);
+  // The app's own tabs only: Machines and worker-1, no host section.
+  expect(app.shows("id:tabstrip")).toBe(true);
+  expect(app.shows("id:host-tabs")).toBe(false);
+  expect(app.count("id:tabstrip >> text:worker-1")).toBe(1);
+});
+
+test("phone: one pane at a time, its tab's panes listed in tree order", async () => {
+  const app = await open(ENTRY, { width: 390, height: 844 });
+  await app.press("id:hook-connect");
+  await app.press("id:bottom-inbox");
+  await app.waitFor("text:worker-1");
+  await app.press("text:worker-1");
+  await app.waitFor("id:mobile-panes");
+  const order = app.texts("id:mobile-panes").join("");
+  expect(order.indexOf("lead")).toBeLessThan(order.indexOf("worker-1"));
+  expect(order.indexOf("worker-1")).toBeLessThan(order.indexOf("worker-2"));
+  await app.press("id:mobile-pane-w1-p3");
+  await app.waitUntil(() => app.texts("id:toolbar").length === 0 && app.shows("id:screen-panes"));
+  expect(app.shows("id:hpane-w1-p1")).toBe(false);
+});

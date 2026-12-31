@@ -1,5 +1,5 @@
 // Test entry: the shell over the offline mock store (shell.test.tsx).
-import { mount, View } from "nsh";
+import { mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { MockBackend, setStore } from "../store";
 import { Shell } from "./Shell";
@@ -13,7 +13,34 @@ const hooks: Record<string, () => void> = {
   "hook-connect": () => void store.connect("devbox").catch(() => {}),
   "hook-block-w1": () => backend.emit({ type: "agent_status", pane: "w1:p2", status: "blocked" }),
   "hook-done-w2": () => backend.emit({ type: "agent_status", pane: "w1:p3", status: "done" }),
+  // Read-only device mode (host layout edits disabled).
+  "hook-readonly": () => backend.setConn({ mode: "read-only" }),
+  // A 0.47 host: none of the layout tools (press before hook-connect).
+  "hook-old-host": () => {
+    backend.tools = backend.tools.filter((t) => !["layout_get", "split_resize", "tab_rename", "tab_move"].includes(t));
+  },
+  // Toggle candi's zoom of worker-1's pane in the team tab.
+  "hook-zoom": () => {
+    const l = backend.layouts["w1:t1"];
+    if (!l) return;
+    l.zoomed = l.zoomed ? null : "w1:p2";
+    backend.emit({ type: "layout", tab: "w1:t1", workspace: "w1", raw: { kind: "layout.changed" } });
+  },
+  // A second host tab in w1 (to reorder), as tab.created would bring it.
+  "hook-add-tab": () => {
+    backend.data.tabs.push({ id: "w1:t2", workspace: "w1", label: "logs", focused: false, panes: 0 });
+    backend.emit({ type: "tab", action: "created", tab: "w1:t2", workspace: "w1" });
+  },
+  // Copies the layout calls made so far into hook-calls (test-only text).
+  "hook-dump": () =>
+    calls.set(
+      backend.calls
+        .filter(([n]) => ["splitResize", "tabRename", "tabMove"].includes(n))
+        .map(([n, a]) => `${n}(${JSON.stringify(a)})`)
+        .join(" "),
+    ),
 };
+const calls = signal("");
 
 mount(() => (
   <Window id="main">
@@ -25,6 +52,7 @@ mount(() => (
             {(k) => <View testID={k()} role="button" onPress={() => hooks[k()]()} class="h-1 w-1" />}
           </Each>
         </View>
+        <Text testID="hook-calls" class="absolute bottom-0 right-0 opacity-0">{calls() || "-"}</Text>
       </View>
     )}
   </Window>

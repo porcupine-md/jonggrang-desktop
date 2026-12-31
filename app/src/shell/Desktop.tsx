@@ -11,6 +11,7 @@ import { SHORTCUTS, shortcutLabel } from "./menu";
 import { agentEntries, counts } from "./status";
 import { ItemContextMenu } from "../screens/overlays";
 import { ScreenHost } from "./ScreenHost";
+import { HostTabs, HostTabView, hostTabsOn } from "./HostLayout";
 
 /** Glyph and tone of an item (tab label, split header). */
 export function itemGlyph(store: Store, item: NavItem): { glyph: string; tone: Tone } {
@@ -113,12 +114,12 @@ export function ShellToolbar(props: ShellToolbarProps) {
   );
 }
 
-/** The native tab strip (§4.5): one tab per open item; hidden with one tab. Right-click: the item's menu. */
+/** The native tab strip (§4.5): one tab per open item, then the host's tabs (0.48); hidden with one tab and no host tabs. Right-click: the item's menu. */
 export function TabStrip(props: { store: Store; nav: Nav; shell: ShellApi }) {
   return (
     <View testID="tabstrip" class="h-8 flex-row items-end border-b border-border bg-card px-2">
       <Tabs accessibilityLabel="Open items" class="flex-row items-end gap-0.5">
-        <Each of={props.nav.tabs()}>
+        <Each of={props.nav.appTabs()}>
           {(t) => (
             <ItemContextMenu testID={`ctx-tab-${t().id}`} store={props.store} shell={props.shell} item={t().items[t().focus] ?? t().items[0]}>
               <BaseTab
@@ -140,6 +141,9 @@ export function TabStrip(props: { store: Store; nav: Nav; shell: ShellApi }) {
           )}
         </Each>
       </Tabs>
+      <If when={hostTabsOn(props.store)}>
+        <HostTabs store={props.store} nav={props.nav} />
+      </If>
     </View>
   );
 }
@@ -148,8 +152,17 @@ export function TabStrip(props: { store: Store; nav: Nav; shell: ShellApi }) {
 export function MainArea(props: { store: Store; nav: Nav; shell: ShellApi; single?: boolean }) {
   const tab = () => props.nav.activeTab();
   const items = () => (props.single ? (props.nav.selection() ? [props.nav.selection()!] : []) : tab()?.items ?? []);
+  const host = () => (props.single ? null : props.nav.activeHost());
   return (
     <View testID="main" class="flex-1 flex-col bg-background">
+      <If when={host()}>
+        {(h) => (
+          <Each of={[h()]}>
+            {(id) => <HostTabView store={props.store} nav={props.nav} shell={props.shell} tab={id()} />}
+          </Each>
+        )}
+      </If>
+      <If when={!host()}>
       <If
         when={items().length > 1}
         else={
@@ -196,6 +209,7 @@ export function MainArea(props: { store: Store; nav: Nav; shell: ShellApi; singl
           </Each>
         </ResizablePanelGroup>
       </If>
+      </If>
     </View>
   );
 }
@@ -233,7 +247,7 @@ export function DesktopBody(props: {
       </ResizablePanel>
       <ResizablePanel minSize={560}>
         <View class="flex-1 flex-col">
-          <If when={props.nav.tabs().length > 1}>
+          <If when={props.nav.tabs().length > 1 || hostTabsOn(props.store)}>
             <TabStrip store={props.store} nav={props.nav} shell={props.shell} />
           </If>
           <MainArea store={props.store} nav={props.nav} shell={props.shell} />
