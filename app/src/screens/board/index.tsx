@@ -24,7 +24,8 @@ import {
   TaskGlyph,
   TaskRow,
   TASK_STATUS,
-  TEXT_SIZE, errorText } from "../../ui";
+  TEXT_SIZE,
+} from "../../ui";
 import type { ScreenProps } from "../types";
 import * as A from "./actions";
 import { boardAgentStatus, counts, diffBoards, groupTasks, laneLine, LOG_MAX, progress, reviewRows, taskStatus, type GroupId, type LogEntry } from "./model";
@@ -135,12 +136,6 @@ export function BoardScreen(props: ScreenProps) {
           />
         </If>
       </View>
-      <If when={store.lastError()}>
-        <View testID="board-error" class="flex-row items-center gap-2">
-          <Mono size="xs" tone="error" class="flex-1" truncate>{`✖ ${errorText(store.lastError())}`}</Mono>
-          <IconButton icon="✕" label="Dismiss error" size="sm" onPress={() => store.clearError()} />
-        </View>
-      </If>
     </View>
   );
 

@@ -31,6 +31,11 @@ const hooks: Record<string, () => void> = {
     backend.data.tabs.push({ id: "w1:t2", workspace: "w1", label: "logs", focused: false, panes: 0 });
     backend.emit({ type: "tab", action: "created", tab: "w1:t2", workspace: "w1" });
   },
+  // A failed host action, as the store's act() records it (the same text twice dedupes).
+  "hook-fail": () => store.lastError.set("[refused] pane_send: denied by policy"),
+  "hook-fail-2": () => store.lastError.set("not_found: no pane w9:p9"),
+  // Shows whether store.lastError is set (test-only text).
+  "hook-error-state": () => calls.set(store.lastError() ?? "none"),
   // Copies the layout calls made so far into hook-calls (test-only text).
   "hook-dump": () =>
     calls.set(

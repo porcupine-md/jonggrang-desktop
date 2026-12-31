@@ -77,7 +77,7 @@ export function createPaneController(store: Store, item: () => NavItem) {
     queueMicrotask(() => store.markSeen(id));
   });
 
-  const ignore = () => {}; // errors reach store.lastError (shown by Overlays)
+  const ignore = () => {}; // errors reach store.lastError (shown as a shell error toast)
   let buffer = "";
   let timer: number | undefined;
 

@@ -171,6 +171,56 @@ test("phone: toast over any tab, done badge on the Inbox tab", async () => {
   expect(app.shows("id:screen-panes")).toBe(true);
 });
 
+test("desktop: a failed action shows an error toast on any screen; dedupes; dismiss clears lastError", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  await app.press("id:side-inbox");
+  expect(app.shows("id:screen-inbox")).toBe(true);
+
+  await app.press("id:hook-fail");
+  await app.waitFor("id:error-toasts");
+  const text = () => app.texts("id:error-toasts").join(" ");
+  expect(text()).toContain("Refused by the host: denied by policy");
+  expect(text()).not.toContain("[refused]");
+  expect(text()).not.toContain("pane_send");
+
+  // The same error again: still one toast. A different one stacks.
+  await app.press("id:hook-fail");
+  await app.press("id:hook-fail-2");
+  await app.waitUntil(() => text().includes("Not found: no pane w9:p9"));
+  expect(text().split("denied by policy").length - 1).toBe(1);
+
+  // Dismissing the current error's toast (the newest, on top) clears lastError.
+  await app.press("label:Dismiss error >> nth=1");
+  await app.waitUntil(() => !text().includes("Not found"));
+  expect(text()).toContain("denied by policy");
+  await app.press("id:hook-error-state");
+  expect(app.texts("id:hook-calls").join("")).toBe("none");
+  await app.press("label:Dismiss error");
+  await app.waitFor("id:error-toasts", { state: "gone" });
+
+  // Cleared, so the same error raises a toast again. The board no longer shows its own copy.
+  await app.press("id:hook-fail-2");
+  await app.waitUntil(() => text().includes("Not found"));
+  await app.keyboard.press("mod+shift+3");
+  expect(app.shows("id:screen-board")).toBe(true);
+  expect(app.shows("id:board-error")).toBe(false);
+  expect(app.texts("id:screen-board").join(" ")).not.toContain("Not found");
+});
+
+test("phone: error toast sits above the tab bar", async () => {
+  const app = await open(ENTRY, { width: 390, height: 844 });
+  await app.press("id:hook-connect");
+  await app.press("id:bottom-board");
+  await app.press("id:hook-fail");
+  await app.waitFor("id:error-toasts");
+  const toast = app.layout("id:error-toasts")!;
+  const bar = app.layout("id:bottombar")!;
+  expect(toast.y + toast.height).toBeLessThan(bar.y + 1);
+  expect(app.texts("id:error-toasts").join(" ")).toContain("Refused by the host");
+});
+
 test("resize: the layout follows the window both ways (desktop, tablet, phone)", async () => {
   const app = await open(ENTRY, { width: 390, height: 844, platform: "linux" });
   expect(app.shows("id:bottombar")).toBe(true);

@@ -13,7 +13,7 @@ import { buildMenu, isMac, SHORTCUTS, type MenuCommands } from "./menu";
 import { createMobileNav, MobileShell } from "./Mobile";
 import { createNav } from "./nav";
 import { Sidebar } from "./Sidebar";
-import { AppToasts } from "./Toasts";
+import { AppToasts, ErrorToasts } from "./Toasts";
 import { agentEntries, INSPECTOR_DOCK_MIN, layoutFor, needsYou, currentProjectName } from "./status";
 
 export interface ShellProps {
@@ -239,6 +239,7 @@ export function Shell(props: ShellProps) {
       </If>
 
       <AppToasts store={store} shell={shell} />
+      <ErrorToasts store={store} shell={shell} />
       <Overlays store={store} shell={shell} menu={() => buildMenu(cmds())} commands={paletteCommands} />
     </View>
   );
