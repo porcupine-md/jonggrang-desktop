@@ -1,0 +1,164 @@
+// State and actions of one agent/shell pane view, shared by the desktop agent
+// view and the mobile live pane. Polls the pane while mounted (4 Hz while
+// visible) and batches typed text: special keys go out at once via
+// pane_keys, text via pane_send on Enter or after a short pause.
+import { computed, effect, signal, untracked } from "nsh";
+import type { Store } from "../../store";
+import type { NavItem } from "../types";
+import {
+  agentOf,
+  coalesce,
+  paneStatus,
+  parseTerminalData,
+  resolvePane,
+  siblings,
+  statusPhrase,
+  taskOf,
+  yesNoPrompt,
+  type PaneInput,
+} from "./model";
+
+/** Typed text waits this long for more before it is sent without Enter. */
+export const TYPE_FLUSH_MS = 400;
+
+export type PaneController = ReturnType<typeof createPaneController>;
+
+export function createPaneController(store: Store, item: () => NavItem) {
+  /** A pane chosen in place (mobile swipe / pane map) over the item's own. */
+  const override = signal<string | null>(null);
+  const name = computed(() => {
+    const it = item();
+    return it.kind === "agent" ? it.name : "";
+  });
+  const pane = computed(() => {
+    const list = store.panes();
+    const o = override();
+    return (o && list.find((p) => p.id === o)) || resolvePane(list, item());
+  });
+  const agent = computed(() => agentOf(store, pane(), name()));
+  const isAgent = computed(() => !!pane()?.agent || !!agent());
+  const label = computed(() => pane()?.agent?.name ?? agent()?.name ?? pane()?.title ?? name());
+  const task = computed(() => (isAgent() ? taskOf(store.tasks(), label()) : null));
+  const status = computed(() => paneStatus(pane(), agent()));
+  const phrase = computed(() => statusPhrase(status(), task()));
+  const text = computed(() => {
+    const p = pane();
+    return p ? store.paneText()[p.id] ?? "" : "";
+  });
+  const question = computed(() => yesNoPrompt(text()));
+  const tabPanes = computed(() => siblings(store.panes(), pane()));
+  const canAct = computed(() => store.canAct() && !!pane());
+  const approvable = computed(() => task()?.status === "approval");
+
+  // Poll while mounted; mark visible (union with the other mounted views).
+  effect(() => {
+    const p = pane();
+    if (!p) return;
+    const id = p.id;
+    const unwatch = store.watchPane(id);
+    untracked(() => store.setVisiblePanes([...store.visiblePanes().filter((x) => x !== id), id]));
+    return () => {
+      unwatch();
+      untracked(() => store.setVisiblePanes(store.visiblePanes().filter((x) => x !== id)));
+    };
+  });
+
+  const ignore = () => {}; // errors reach store.lastError (shown by Overlays)
+  let buffer = "";
+  let timer: number | undefined;
+
+  function flushText(enter: boolean): void {
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    const p = pane();
+    const t = buffer;
+    buffer = "";
+    if (!p) return;
+    if (t) store.paneSend(p.id, t, enter).catch(ignore);
+    else if (enter) store.paneKeys(p.id, ["enter"]).catch(ignore);
+  }
+
+  /** Sends parsed terminal input: text batched, keys immediately. */
+  function send(steps: PaneInput[]): void {
+    const p = pane();
+    if (!p || !store.canAct()) return;
+    for (const s of coalesce(steps)) {
+      if ("text" in s) {
+        buffer += s.text;
+        if (timer !== undefined) clearTimeout(timer);
+        timer = setTimeout(() => flushText(false), TYPE_FLUSH_MS);
+      } else if (s.key === "enter") flushText(true);
+      else {
+        if (buffer) flushText(false);
+        store.paneKeys(p.id, [s.key]).catch(ignore);
+      }
+    }
+  }
+
+  return {
+    override,
+    pane,
+    agent,
+    isAgent,
+    label,
+    task,
+    status,
+    phrase,
+    text,
+    question,
+    tabPanes,
+    canAct,
+    approvable,
+    /** What the Terminal reports (`onData`). */
+    onData: (data: string) => send(parseTerminalData(data)),
+    /** A named key (key bar, Esc button). */
+    key: (k: string) => send([{ key: k }]),
+    /** Literal text (paste), not followed by Enter. */
+    typeText: (t: string) => {
+      const p = pane();
+      if (p && t && store.canAct()) store.paneSend(p.id, t, false).catch(ignore);
+    },
+    esc: () => {
+      const p = pane();
+      if (p) store.paneKeys(p.id, ["esc"]).catch(ignore);
+    },
+    answer: (yes: boolean) => {
+      const p = pane();
+      if (p) store.paneKeys(p.id, [yes ? "y" : "n"]).catch(ignore);
+    },
+    approve: () => {
+      const t = task();
+      if (t) store.reviewApprove(t.id).catch(ignore);
+    },
+    /** Composer: agent_prompt for agents, pane_send + Enter for shells. */
+    prompt: async (body: string): Promise<boolean> => {
+      const p = pane();
+      const t = body.trim();
+      if (!p || !t) return false;
+      try {
+        if (isAgent()) await store.agentPrompt(label(), t);
+        else await store.paneSend(p.id, t, true);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    restart: () => store.agentRestart(label()).catch(ignore),
+    stop: () => store.agentStop(label()).catch(ignore),
+    zoom: () => {
+      const p = pane();
+      if (p) store.paneZoom(p.id, "toggle").catch(ignore);
+    },
+    /** Moves to the previous / next pane of the host tab (mobile swipe). */
+    step: (delta: number) => {
+      const list = tabPanes();
+      const cur = pane();
+      if (list.length < 2 || !cur) return;
+      const i = list.findIndex((p) => p.id === cur.id);
+      override.set(list[(i + delta + list.length) % list.length].id);
+    },
+    dispose: () => {
+      if (buffer) flushText(false);
+    },
+  };
+}
