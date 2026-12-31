@@ -544,6 +544,18 @@ export function groupChanges(files: ChangeFile[], leases: LeaseIn[], tasks: Task
   return out;
 }
 
+const STATUS_ORDER: Record<FileStatus, number> = { conflict: 0, modified: 1, renamed: 2, deleted: 3, added: 4, untracked: 5 };
+
+/** Within a group, files in change order as in design v3 (modified, then deleted, then added); stable, never staged-first. */
+export function orderChanges(files: ChangeFile[]): ChangeFile[] {
+  return files.map((f, i) => ({ f, i })).sort((a, b) => STATUS_ORDER[a.f.status] - STATUS_ORDER[b.f.status] || a.i - b.i).map((x) => x.f);
+}
+
+/** The groups with their files in change order (the list and the phone's continuous diff use this). */
+export function orderedGroups(groups: ChangeGroup[]): ChangeGroup[] {
+  return groups.map((g) => ({ ...g, files: orderChanges(g.files) }));
+}
+
 /** `src/login/Form.tsx` → dir `src/login`, name `Form.tsx`. */
 export function splitPath(path: string): { dir: string; name: string } {
   const i = path.lastIndexOf("/");

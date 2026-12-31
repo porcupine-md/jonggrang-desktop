@@ -125,11 +125,11 @@ function HunkHeader(props: { header: string; testID: string }) {
 
 function UnifiedRow(props: { row: DiffRow; compact?: boolean }) {
   return (
-    <View class={`flex-row ${rowBg(props.row)}`}>
+    <View class={`flex-row ${props.compact ? "pr-3" : "pr-6"} ${rowBg(props.row)}`}>
       <Text class={`${props.compact ? "w-7" : "w-12"} text-right pr-2 ${CODE} text-faint`}>{num(props.row.oldNo)}</Text>
       <Text class={`${props.compact ? "w-7" : "w-12"} text-right pr-2 ${CODE} text-faint`}>{num(props.row.newNo)}</Text>
       <Text class={`w-4 ${CODE} ${signTone(props.row)}`}>{sign(props.row)}</Text>
-      <Text class={`flex-1 pr-3 ${CODE} ${props.row.kind === "meta" ? "text-muted-foreground" : "text-foreground"}`}>{props.row.text}</Text>
+      <Text class={`flex-1 ${CODE} ${props.row.kind === "meta" ? "text-muted-foreground" : "text-foreground"}`}>{props.row.text}</Text>
     </View>
   );
 }
@@ -137,10 +137,10 @@ function UnifiedRow(props: { row: DiffRow; compact?: boolean }) {
 function SplitSide(props: { row: DiffRow | null; side: "left" | "right" }) {
   const no = () => (props.row ? (props.side === "left" ? props.row.oldNo : props.row.newNo) : null);
   return (
-    <View class={`flex-1 flex-row ${rowBg(props.row)} ${props.side === "left" ? "border-r border-hairline" : ""}`}>
+    <View class={`flex-1 flex-row pr-4 ${rowBg(props.row)} ${props.side === "left" ? "border-r border-hairline" : ""}`}>
       <Text class={`w-12 text-right pr-2 ${CODE} text-faint`}>{num(no())}</Text>
       <Text class={`w-4 ${CODE} ${props.row ? signTone(props.row) : "text-faint"}`}>{props.row ? sign(props.row) : " "}</Text>
-      <Text class={`flex-1 pr-2 ${CODE} text-foreground`}>{props.row?.text ?? ""}</Text>
+      <Text class={`flex-1 ${CODE} text-foreground`}>{props.row?.text ?? ""}</Text>
     </View>
   );
 }

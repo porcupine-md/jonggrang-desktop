@@ -4,18 +4,25 @@
 // section, next to a diff pane (Unified | Split, Open in editor, lease/gate
 // footer). The ▤ button browses the tree (files_list, or the partial tree, G5).
 // Mobile: Changes · N / By task / Browse, a file card, an inline diff and a
-// floating Prev · i of n · Next. Stage / unstage / commit show when the device
-// may act (control or full mode); the branch picker sits in Commits.
+// Phone: its own header (‹, centred "Changes" over project · machine · branch,
+// ⋯), Changes · N / By task / Browse, a file card, then every changed file's diff
+// one after another; the floating Prev · i of n · Next jumps between them.
+// Stage / unstage / commit live in a Commit sheet (desktop "Commit…", phone ⋯)
+// when the device may act (control or full mode); the branch picker sits in Commits.
 import { computed, signal, Text, View, Scroll } from "nsh";
 import { Button as BaseButton, Editor, Input, TextView, Tree, type TreeItem } from "nsh/base";
 import {
   ActionButton,
   Badge,
+  CardSheet,
   EmptyState,
   IconButton,
   InsetCard,
   Label,
+  Menu,
   Mono,
+  RoundButton,
+  Sheet,
   StatusIndicator,
   TASK_STATUS,
   TEXT_SIZE,
@@ -37,6 +44,7 @@ import {
   groupChanges,
   isMarkdown,
   mergeChanges,
+  orderedGroups,
   parseDiff,
   shortSha,
   splitPath,
@@ -104,7 +112,9 @@ export function FilesScreen(props: ScreenProps) {
   const changesError = signal<string | null>(null);
   const changesLoaded = signal(false);
   const changes = computed<ChangeFile[]>(() => (useGit() ? mergeChanges(store.gitStatus(), headFiles()) : diffChanges(oldChanges())));
-  const groups = computed(() => groupChanges(changes(), store.board()?.leases ?? [], store.tasks() as TaskIn[]));
+  const groups = computed(() => orderedGroups(groupChanges(changes(), store.board()?.leases ?? [], store.tasks() as TaskIn[])));
+  /** Every changed file in list order: by task group, then modified before added (never staged-first). */
+  const ordered = computed(() => groups().flatMap((g) => g.files));
   const groupOf = (path: string) => groups().find((g) => g.files.some((f) => f.path === path)) ?? null;
   const totalAdded = () => sum(changes(), "added");
   const totalRemoved = () => sum(changes(), "removed");
@@ -218,7 +228,7 @@ export function FilesScreen(props: ScreenProps) {
     if (s?.kind === "file" && changes().some((f) => f.path === s.path)) return s;
     if (s?.kind === "group" && groups().some((g) => groupKey(g) === s.key)) return s;
     if (s?.kind === "task") return s;
-    const first = changes()[0];
+    const first = ordered()[0];
     return first ? { kind: "file", path: first.path } : null;
   });
   const agentNote = (g: ChangeGroup | null, many: boolean) => {
@@ -349,10 +359,37 @@ export function FilesScreen(props: ScreenProps) {
     }
   };
 
-  // --- mobile: the file shown inline, Prev / Next ---
+  // --- mobile: every file's diff one after another; Prev / Next jump between them ---
   const mIndex = signal(0);
-  const mPos = () => Math.min(mIndex(), Math.max(0, changes().length - 1));
-  const mFile = computed(() => changes()[mPos()] ?? null);
+  const mPos = () => Math.min(mIndex(), Math.max(0, ordered().length - 1));
+  const sectionRefs = new Map<string, { reveal(o?: { vertical?: "start" | "end" | "nearest"; animated?: boolean }): void }>();
+  const sectionTops = new Map<string, number>();
+  let diffTop = 0;
+  /** Until then, scroll events come from a jump and do not move the position. */
+  let jumpUntil = 0;
+  const jumpTo = (i: number) => {
+    const files = ordered();
+    if (!files.length) return;
+    const n = Math.max(0, Math.min(files.length - 1, i));
+    mIndex.set(n);
+    jumpUntil = Date.now() + 700;
+    sectionRefs.get(files[n].path)?.reveal({ vertical: "start" });
+  };
+  const onDiffScroll = (y: number) => {
+    if (Date.now() < jumpUntil) return;
+    const files = ordered();
+    let at = 0;
+    files.forEach((f, i) => {
+      const top = sectionTops.get(f.path);
+      if (top !== undefined && diffTop + top <= y + 48) at = i;
+    });
+    if (at !== mIndex()) mIndex.set(at);
+  };
+
+  // --- the Commit sheet (desktop "Commit…", phone ⋯) ---
+  const commitOpen = signal(false);
+  const machine = () => store.conn().machine ?? null;
+  const branch = () => store.gitStatus()?.branch ?? null;
 
   const project = () => (props.item.kind === "view" ? props.item.project : null) ?? store.currentProject() ?? null;
 
@@ -400,9 +437,7 @@ export function FilesScreen(props: ScreenProps) {
       <FileBadge status={f().status} />
       <Label tone="strong" medium truncate class="shrink">{splitPath(f().path).name}</Label>
       <Label size="sm" tone="faint" truncate class="flex-1">{splitPath(f().path).dir}</Label>
-      {stagedMark(f)}
       <Counts added={f().added} removed={f().removed} />
-      {stageButton(f)}
     </View>
   );
 
@@ -449,38 +484,66 @@ export function FilesScreen(props: ScreenProps) {
     </View>
   );
 
-  const commitBox = () => (
-    <If when={canStage()}>
-      <View testID="commit-box" class={`flex-col gap-1.5 ${mobile() ? "" : "p-3 border-t border-hairline"}`}>
-        <Input
-          testID="commit-message"
-          class={`h-8 px-2 rounded-[6px] bg-surface font-sans text-[13px] text-foreground`}
-          placeholder={stagedCount() ? `Commit message (${plural(stagedCount(), "staged file")})` : "Stage files to commit"}
-          value={commitMsg()}
-          onChange={(e) => commitMsg.set(e.value)}
-          onSubmit={() => void commit()}
+  /** One file of the Commit sheet: badge, path, staged mark, stage / unstage. */
+  const stageRow = (f: () => ChangeFile) => (
+    <View testID={`commit-file-${testKey(f().path)}`} class="flex-row items-center gap-2 h-9">
+      <FileBadge status={f().status} />
+      <PathText path={f().path} />
+      {stagedMark(f)}
+      <Counts added={f().added} removed={f().removed} />
+      {stageButton(f)}
+    </View>
+  );
+
+  /** Stage / unstage, message, Commit: the body of the Commit sheet. */
+  const commitBody = () => (
+    <View testID="commit-box" class="flex-col gap-2">
+      <Label size="sm" tone="muted">{stagedCount() ? `${plural(stagedCount(), "file")} staged` : "Stage the files to commit."}</Label>
+      <View class="flex-col">
+        <Each of={ordered()}>{(f) => stageRow(f)}</Each>
+      </View>
+      <Input
+        testID="commit-message"
+        class={`${mobile() ? "h-10" : "h-8"} px-2 rounded-[6px] bg-surface font-sans text-[13px] text-foreground`}
+        placeholder={stagedCount() ? `Commit message (${plural(stagedCount(), "staged file")})` : "Stage files to commit"}
+        value={commitMsg()}
+        onChange={(e) => commitMsg.set(e.value)}
+        onSubmit={() => void commit()}
+      />
+      <View class="flex-row items-center gap-2">
+        <ActionButton
+          testID="commit-go"
+          label="Commit"
+          kind="primary"
+          busy={committing()}
+          disabled={!commitMsg().trim() || stagedCount() === 0 || committing()}
+          onPress={() => void commit()}
         />
-        <View class="flex-row items-center gap-2">
-          <ActionButton
-            testID="commit-go"
-            label="Commit"
-            kind="primary"
-            size={mobile() ? "lg" : "md"}
-            busy={committing()}
-            disabled={!commitMsg().trim() || stagedCount() === 0 || committing()}
-            onPress={() => void commit()}
-          />
-          <If when={committing()}>
-            <Label testID="commit-pending" size="sm" tone="amber" class="flex-1">{store.mode() !== "full" ? "Waiting for approval on host…" : "Committing…"}</Label>
-          </If>
-          <If when={!committing() && committedSha()}>
-            <Label testID="commit-done" size="sm" tone="green" class="flex-1">{`Committed ${committedSha() ?? ""}`}</Label>
-          </If>
-        </View>
-        <If when={actionError()}>
-          <ErrorLine testID="changes-action-error" error={actionError()!} />
+        <If when={committing()}>
+          <Label testID="commit-pending" size="sm" tone="amber" class="flex-1">{store.mode() !== "full" ? "Waiting for approval on host…" : "Committing…"}</Label>
+        </If>
+        <If when={!committing() && committedSha()}>
+          <Label testID="commit-done" size="sm" tone="green" class="flex-1">{`Committed ${committedSha() ?? ""}`}</Label>
         </If>
       </View>
+      <If when={actionError()}>
+        <ErrorLine testID="changes-action-error" error={actionError()!} />
+      </If>
+    </View>
+  );
+
+  const commitSheet = () => (
+    <If when={canStage()}>
+      <If when={mobile()}>
+        <CardSheet testID="commit-sheet" open={commitOpen()} onClose={() => commitOpen.set(false)} title="Commit" detents={[{ fraction: 0.6 }, "large"] as any}>
+          <Scroll class="flex-1">{commitBody()}</Scroll>
+        </CardSheet>
+      </If>
+      <If when={!mobile()}>
+        <Sheet testID="commit-sheet" side="right" open={commitOpen()} onClose={() => commitOpen.set(false)} title="Commit">
+          <Scroll class="flex-1" contentClass="p-4">{commitBody()}</Scroll>
+        </Sheet>
+      </If>
     </If>
   );
 
@@ -695,8 +758,8 @@ export function FilesScreen(props: ScreenProps) {
               kind="ghost"
               onPress={() => {
                 sel.set({ kind: "file", path: selectedPath()! });
-                mIndex.set(Math.max(0, changes().findIndex((f) => f.path === selectedPath())));
                 segment.set("changes");
+                jumpTo(Math.max(0, ordered().findIndex((f) => f.path === selectedPath())));
               }}
             />
           </If>
@@ -723,10 +786,13 @@ export function FilesScreen(props: ScreenProps) {
 
   const desktop = (
     <View class="flex-1 flex-row">
-      <View testID="changes-column" class="w-[320px] flex-col border-r border-hairline">
+      <View testID="changes-column" class="w-[340px] flex-col border-r border-hairline">
         <View class="flex-row items-center gap-1 px-4 pt-4 pb-2">
           <Label testID="changes-title" size="xl" tone="strong" class="flex-1">{segment() === "browse" ? "Files" : "Changes"}</Label>
           <Counts testID="changes-total" added={totalAdded()} removed={totalRemoved()} />
+          <If when={canStage() && changes().length > 0}>
+            <ActionButton testID="commit-open" label="Commit…" kind="ghost" size="sm" onPress={() => commitOpen.set(true)} />
+          </If>
           <IconButton
             testID="files-browse"
             icon="▤"
@@ -754,7 +820,6 @@ export function FilesScreen(props: ScreenProps) {
         </View>
         <If when={segment() === "changes"}>
           {workingList}
-          {commitBox()}
         </If>
         <If when={segment() === "tasks"}>
           <Scroll testID="task-list" class="flex-1" contentClass="pb-3">{taskList()}</Scroll>
@@ -774,79 +839,123 @@ export function FilesScreen(props: ScreenProps) {
 
   // ------------------------------------------------------------ mobile
 
-  /** A mobile file row: big badge, path (folder muted), agent, +/-. */
+  /** A mobile file row: big badge, path (folder muted), agent, +/- (staging is in the Commit sheet). */
   const mobileRow = (f: () => ChangeFile, i: () => number) => (
     <View
       testID={`change-${testKey(f().path)}`}
       role="button"
       accessibilityLabel={f().path}
-      onPress={() => mIndex.set(i())}
-      class={`flex-row items-center gap-3 px-3 py-2 ${i() < changes().length - 1 ? "border-b border-hairline" : ""} ${mPos() === i() ? "bg-raised" : ""}`}
+      onPress={() => jumpTo(i())}
+      class={`flex-row items-center gap-3 px-3 py-2 ${i() < ordered().length - 1 ? "border-b border-hairline" : ""} ${mPos() === i() ? "bg-raised" : ""}`}
     >
       <FileBadge status={f().status} large />
       <View class="flex-1 flex-col">
         <PathText path={f().path} />
         <Label size="sm" tone="faint" truncate>{groupOf(f().path)?.agent ?? "not leased"}</Label>
       </View>
-      {stagedMark(f)}
       <Counts added={f().added} removed={f().removed} />
-      {stageButton(f)}
+    </View>
+  );
+
+  const ownerOf = (path: string) => {
+    const g = groupOf(path);
+    return g?.task ? [g.agent, g.task].filter(Boolean).join(" · ") : (g?.agent ?? "not leased");
+  };
+
+  /** One file of the continuous phone diff: its name line, then its hunks. */
+  const mobileSection = (f: () => ChangeFile, i: () => number) => (
+    <View
+      testID={`mobile-diff-${testKey(f().path)}`}
+      ref={(n) => sectionRefs.set(f().path, n)}
+      onLayout={(e) => sectionTops.set(f().path, e.bounds.origin.y)}
+      class="flex-col gap-2"
+    >
+      <View class="flex-row items-center gap-2 pt-1">
+        <Text testID={`mobile-diff-name-${testKey(f().path)}`} class="shrink font-mono text-[15px] leading-[20px] font-semibold text-strong line-clamp-1">{splitPath(f().path).name}</Text>
+        <If when={i() === 0} else={<Counts added={f().added} removed={f().removed} />}>
+          <Label size="sm" tone="muted" truncate class="shrink">{ownerOf(f().path)}</Label>
+        </If>
+        <View class="flex-1" />
+        <If when={i() === 0}>
+          <Label size="sm" tone="blue">Unified</Label>
+        </If>
+      </View>
+      <View class="flex-col overflow-hidden rounded-[12px] bg-surface">
+        <FileDiff file={f()} layout="unified" compact testID={`mobile-diff-body-${testKey(f().path)}`} />
+      </View>
     </View>
   );
 
   const mobileChanges = (
     <View class="flex-1">
-      <Scroll testID="mobile-changes" class="flex-1" contentClass="px-4 pb-24 gap-3">
+      <Scroll testID="mobile-changes" class="flex-1" contentClass="px-4 pb-24 gap-3" onScroll={(e) => onDiffScroll(e.offset.y)} scrollEventThrottle={50}>
         {changesState()}
-        <If when={changes().length > 0}>
+        <If when={ordered().length > 0}>
           <InsetCard testID="changes-list">
-            <Each of={changes()}>{(f, i) => mobileRow(f, i)}</Each>
+            <Each of={ordered()}>{(f, i) => mobileRow(f, i)}</Each>
           </InsetCard>
-        </If>
-        {commitBox()}
-        <If when={mFile()}>
-          <View testID="mobile-diff" class="flex-col gap-2">
-            <View class="flex-row items-center gap-2">
-              <Text testID="mobile-diff-name" class="shrink font-mono text-[15px] leading-[20px] font-semibold text-strong line-clamp-1">{splitPath(mFile()?.path ?? "").name}</Text>
-              <Label size="sm" tone="muted" truncate class="flex-1">
-                {(() => {
-                  const g = groupOf(mFile()?.path ?? "");
-                  return g?.task ? [g.agent, g.task].filter(Boolean).join(" · ") : (g?.agent ?? "not leased");
-                })()}
-              </Label>
-              <Label size="sm" tone="blue">Unified</Label>
-            </View>
-            <View class="flex-col overflow-hidden rounded-[12px] bg-surface">
-              <FileDiff file={mFile()!} layout="unified" compact testID="mobile-diff-body" />
-            </View>
+          <View testID="mobile-diff" class="flex-col gap-4" onLayout={(e) => (diffTop = e.bounds.origin.y)}>
+            <Each of={ordered()}>{(f, i) => mobileSection(f, i)}</Each>
           </View>
         </If>
       </Scroll>
-      <If when={changes().length > 1}>
+      <If when={ordered().length > 1}>
         <View class="absolute bottom-4 left-0 right-0 items-center">
           <View testID="diff-nav" class="flex-row items-center gap-1 p-1 rounded-full bg-raised">
             <BaseButton
               testID="diff-prev"
               accessibilityLabel="Previous file"
               disabled={mPos() === 0}
-              onPress={() => mIndex.set(Math.max(0, mPos() - 1))}
+              onPress={() => jumpTo(mPos() - 1)}
               class={`h-10 px-4 flex-row items-center rounded-full ${mPos() === 0 ? "opacity-50" : ""}`}
             >
               <Label tone="muted">‹ Prev</Label>
             </BaseButton>
-            <Label testID="diff-pos" tone="muted" class="px-2">{`${mPos() + 1} of ${changes().length}`}</Label>
+            <Label testID="diff-pos" tone="muted" class="px-2">{`${mPos() + 1} of ${ordered().length}`}</Label>
             <BaseButton
               testID="diff-next"
               accessibilityLabel="Next file"
-              disabled={mPos() >= changes().length - 1}
-              onPress={() => mIndex.set(Math.min(changes().length - 1, mPos() + 1))}
-              class={`h-10 px-4 flex-row items-center rounded-full bg-surface1 ${mPos() >= changes().length - 1 ? "opacity-50" : ""}`}
+              disabled={mPos() >= ordered().length - 1}
+              onPress={() => jumpTo(mPos() + 1)}
+              class={`h-10 px-4 flex-row items-center rounded-full bg-surface1 ${mPos() >= ordered().length - 1 ? "opacity-50" : ""}`}
             >
               <Label tone="strong" medium>Next ›</Label>
             </BaseButton>
           </View>
         </View>
       </If>
+    </View>
+  );
+
+  const moreItems = () => [
+    ...(canStage() && changes().length > 0 ? [{ id: "commit", label: "Commit…" }] : []),
+    { id: "refresh", label: "Refresh" },
+  ];
+  const onMore = (id: string) => {
+    if (id === "commit") commitOpen.set(true);
+    else if (id === "refresh") void load();
+  };
+
+  /** The phone header (design v3 mobile-04): ‹, centred title over project · machine · branch, ⋯. */
+  const mobileHeader = () => (
+    <View testID="files-header" class="flex-row items-center gap-2 px-3 pt-1 pb-2">
+      <RoundButton testID="files-back" label="Back" onPress={props.shell.back}>
+        <Text class="font-sans text-[22px] leading-[24px] text-strong">‹</Text>
+      </RoundButton>
+      <View class="flex-1 flex-col items-center">
+        <Label testID="files-title" size="lg" tone="strong" truncate>{segment() === "browse" ? "Files" : "Changes"}</Label>
+        <Label testID="files-subtitle" size="sm" tone="muted" truncate>{[project(), machine(), branch()].filter(Boolean).join(" · ")}</Label>
+      </View>
+      <Menu
+        testID="files-menu"
+        trigger={
+          <BaseButton testID="files-more" accessibilityLabel="More" class="h-10 w-10 items-center justify-center rounded-full bg-raised hover:bg-surface1">
+            <Text class="font-sans text-[18px] leading-[20px] text-strong">⋯</Text>
+          </BaseButton>
+        }
+        items={moreItems()}
+        onSelect={onMore}
+      />
     </View>
   );
 
@@ -868,7 +977,8 @@ export function FilesScreen(props: ScreenProps) {
   const mobileView = (
     <View class="flex-1 flex-col">
       <If when={segment() !== "browse" || !selectedPath()}>
-        <View class="px-4 pt-2 pb-3">
+        {mobileHeader()}
+        <View class="px-4 pt-3 pb-3">
           <Segmented testID="files-seg" label="Files view" large items={mobileSegments()} value={segment()} onChange={(id) => setSegment(id as Segm)} />
         </View>
       </If>
@@ -885,6 +995,7 @@ export function FilesScreen(props: ScreenProps) {
     <View testID="screen-files" class="flex-1 flex-col bg-background">
       <If when={!mobile()}>{desktop}</If>
       <If when={mobile()}>{mobileView}</If>
+      {commitSheet()}
     </View>
   );
 }

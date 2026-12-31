@@ -1,6 +1,6 @@
 // Files, Diff, Git and Memory screens over a mock store (files.entry.tsx).
 import { expect, open, test } from "nsh/test";
-import { buildTree, errorInfo, globBase, globMatch, groupChanges, hunkRows, isDirty, mergeChanges, parseDiff, patchHunks, porcelainStatus, splitRows, statusEntries, toMemoryNodes } from "./model";
+import { buildTree, errorInfo, globBase, globMatch, groupChanges, hunkRows, isDirty, mergeChanges, orderChanges, orderedGroups, parseDiff, patchHunks, porcelainStatus, splitRows, statusEntries, toMemoryNodes } from "./model";
 import { WORKING_DIFF } from "./fixtures";
 
 const ENTRY = "./files.entry.tsx";
@@ -67,6 +67,9 @@ test("v3 model: glob match, grouping per task, hunks, split rows", () => {
   ]);
   const groups = groupChanges(files, [{ glob: "src/login/**", holder: "worker-1", task: "login-form" }], [{ id: "login-form", title: "Login form" }]);
   expect(groups.map((g) => `${g.task}:${g.title}:${g.agent}:${g.files.length}`)).toEqual(["login-form:Login form:worker-1:2", "null:Not leased:null:1"]);
+  // Change order inside a group: modified before added, never staged-first.
+  expect(orderChanges(files).map((f) => f.path)).toEqual(["src/login/Form.tsx", "src/login/Form.test.tsx", "NOTES.txt"]);
+  expect(orderedGroups(groups)[0].files.map((f) => f.path)).toEqual(["src/login/Form.tsx", "src/login/Form.test.tsx"]);
   const hunks = patchHunks(WORKING_DIFF);
   expect(hunks.map((h) => `${h.old_start}/${h.new_start}:${h.lines.length}`)).toEqual(["1/1:3", "0/1:1"]);
   const split = splitRows(hunkRows({ old_start: 1, new_start: 1, lines: [" a", "-b", "-c", "+B", " d"] }));
@@ -83,6 +86,10 @@ test("desktop: changes grouped per task, committed, unified/split diff, footer",
   expect(app.shows("id:change-group-ui-field")).toBe(true);
   expect(app.shows("id:change-group-unleased")).toBe(true);
   expect(app.shows("id:change-NOTES-txt")).toBe(true);
+  // The list has no staging controls and no commit block.
+  expect(app.shows("id:stage-src-login-Form-tsx")).toBe(false);
+  expect(app.shows("id:staged-src-login-Form-test-tsx")).toBe(false);
+  expect(app.shows("id:commit-box")).toBe(false);
   // Committed section from the report.
   await app.waitFor("id:committed-api-auth");
   expect(app.texts("id:committed-api-auth").join(" ")).toContain("abcdef1");
@@ -151,6 +158,9 @@ test("desktop: by task, commits with branches, browse with grep and markdown", a
 test("control: stage, unstage, commit waits for the host, dirty branch switch by code", async () => {
   const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
   await app.press("id:entry-control");
+  await app.waitFor("id:commit-open");
+  await app.press("id:commit-open");
+  await app.waitFor("id:commit-box");
   await app.waitFor("id:stage-src-login-Form-tsx");
   await app.press("id:stage-src-login-Form-tsx");
   await app.waitFor("id:unstage-src-login-Form-tsx");
@@ -162,7 +172,9 @@ test("control: stage, unstage, commit waits for the host, dirty branch switch by
   await app.waitFor("id:commit-pending");
   expect(app.texts("id:commit-pending").join(" ")).toContain("Waiting for approval on host");
   await app.waitFor("id:commit-done");
-  await app.waitUntil(() => !app.shows("id:change-src-login-Form-test-tsx"));
+  await app.waitUntil(() => !app.shows("id:commit-file-src-login-Form-test-tsx"));
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:commit-box"));
   // A dirty tree: the host refuses the switch; the error shows by its code.
   await app.press("id:files-seg-commits");
   await app.waitFor("id:branch-dirty");
@@ -177,7 +189,8 @@ test("read-only: no stage, commit or branch switch", async () => {
   const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
   await app.press("id:entry-readonly");
   await app.waitFor("id:change-src-login-Form-tsx");
-  await app.waitUntil(() => !app.shows("id:commit-box"));
+  await app.waitUntil(() => !app.shows("id:commit-open"));
+  expect(app.shows("id:commit-box")).toBe(false);
   expect(app.shows("id:stage-src-login-Form-tsx")).toBe(false);
   expect(app.shows("id:unstage-src-login-Form-test-tsx")).toBe(false);
   await app.press("id:files-seg-commits");
@@ -203,22 +216,39 @@ test("old host: diff-based changes, partial tree, history gap", async () => {
   await app.waitFor("id:files-viewer-source");
 });
 
-test("phone: changes card, inline diff, prev/next, by task, browse", async () => {
-  const app = await open(ENTRY, { width: 390, height: 844 });
+test("phone: own header, changes card, continuous diff, prev/next, commit sheet, by task, browse", async () => {
+  const app = await open(ENTRY, { width: 390, height: 844, platform: "linux" });
   await app.waitFor("id:change-src-login-Form-tsx");
+  // Header: ‹, centred Changes over project · machine · branch, ⋯.
+  expect(app.texts("id:files-title").join(" ")).toContain("Changes");
+  await app.waitUntil(() => app.texts("id:files-subtitle").join(" ").includes("app · devbox"));
+  expect(app.shows("id:files-back")).toBe(true);
+  expect(app.shows("id:files-more")).toBe(true);
   expect(app.texts("id:files-seg").join(" ")).toContain("Changes · 4");
   expect(app.shows("id:files-seg-commits")).toBe(false);
+  // No staging and no commit box in the list.
+  expect(app.shows("id:stage-src-login-Form-tsx")).toBe(false);
+  expect(app.shows("id:commit-box")).toBe(false);
+  // Every file's diff, one after another.
   await app.waitFor("id:mobile-diff");
+  expect(app.shows("id:mobile-diff-src-login-Form-tsx")).toBe(true);
+  expect(app.shows("id:mobile-diff-src-login-Form-test-tsx")).toBe(true);
+  expect(app.shows("id:mobile-diff-src-ui-Field-tsx")).toBe(true);
   expect(app.texts("id:diff-pos").join(" ")).toContain("1 of 4");
-  const first = app.texts("id:mobile-diff-name").join(" ");
   await app.press("id:diff-next");
   await app.waitUntil(() => app.texts("id:diff-pos").join(" ").includes("2 of 4"));
-  expect(app.texts("id:mobile-diff-name").join(" ")).not.toBe(first);
   await app.press("id:diff-prev");
   await app.waitUntil(() => app.texts("id:diff-pos").join(" ").includes("1 of 4"));
-  await app.press("id:change-src-login-Form-tsx");
-  await app.waitUntil(() => app.texts("id:mobile-diff-name").join(" ").includes("Form.tsx"));
-  await app.waitFor("id:mobile-diff-body-lines-hunk-0");
+  await app.press("id:change-NOTES-txt");
+  await app.waitUntil(() => app.texts("id:diff-pos").join(" ").includes("4 of 4"));
+  await app.waitFor("id:mobile-diff-body-src-login-Form-tsx-lines-hunk-0");
+  // ⋯ → Commit… opens the sheet with the staging controls.
+  await app.press("id:files-more");
+  await app.press("text:Commit…");
+  await app.waitFor("id:commit-box");
+  await app.waitFor("id:commit-file-src-login-Form-tsx");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:commit-box"));
   // By task.
   await app.press("id:files-seg-tasks");
   await app.press("id:task-group-login-form");
