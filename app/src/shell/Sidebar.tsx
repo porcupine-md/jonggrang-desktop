@@ -1,15 +1,16 @@
-// The source-list sidebar (docs/design/README.md §4.4): Inbox, Activity, then
-// Machines > Projects > Agents (and a collapsed Shells group). Used docked on
-// desktop and as an overlay on tablet.
-import { Scroll, signal, Text, View, type JSX } from "nsh";
+// The v3 sidebar (design/previews/v3/desktop-main.png): Inbox / Board / Files,
+// then Spaces grouped by machine (small grey label, project rows with a letter
+// avatar and branch · count), then the connected project's Agents at the
+// bottom (harness, name, task, status, age). Docked on desktop, an overlay on
+// tablet.
+import { Scroll, signal, View, type JSX } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { Store } from "../store";
 import { itemKey, type NavItem, type OpenMode, type ShellApi } from "../screens";
-import { activityFeed } from "../screens/activity";
 import { ItemContextMenu } from "../screens/overlays";
-import { Badge, IconButton, Mono, SourceListHeader, SourceListItem, TEXT_SIZE, type AgentStatus } from "../ui";
+import { AgentRow, IconButton, Label, Pill, ProjectRow, SidebarRow, v3Status, V3_RADIUS } from "../ui";
 import { toastCounts } from "./Toasts";
-import { agentEntries, counts, shellPanes, currentProjectName } from "./status";
+import { agentAge, agentEntries, agentTaskTitle, counts, currentBranch, currentProjectName, harnessOf, shellPanes } from "./status";
 
 export interface SidebarProps {
   store: Store;
@@ -24,14 +25,18 @@ export interface SidebarProps {
 
 const slug = (s: string) => s.replace(/[^A-Za-z0-9_-]+/g, "-");
 
+/** A small leading glyph for the nav rows (Inbox, Board, Files). */
+function NavIcon(props: { glyph: string }) {
+  return (
+    <View class="h-4 w-4 items-center justify-center">
+      <Label size="sm" tone="muted">{props.glyph}</Label>
+    </View>
+  );
+}
+
 export function Sidebar(props: SidebarProps) {
   const store = props.store;
-  const collapsed = signal<Record<string, boolean>>({});
-  const isOpen = (key: string) => !collapsed()[key];
-  const toggle = (key: string) => collapsed.set({ ...collapsed(), [key]: isOpen(key) });
-  // Shells groups start collapsed (§4.4).
-  const shellsOpen = signal<Record<string, boolean>>({});
-  const toggleShells = (project: string) => shellsOpen.set({ ...shellsOpen(), [project]: !shellsOpen()[project] });
+  const shellsOpen = signal(false);
   const sel = (item: NavItem) => props.selected === itemKey(item);
   /** Right-click / long-press: the item's context menu (§5.8). */
   const ctx = (id: string, item: NavItem, row: JSX.Element) => (
@@ -41,49 +46,44 @@ export function Sidebar(props: SidebarProps) {
   );
 
   const connected = (machine: string) => store.conn().machine === machine && store.online();
-  const machineStatus = (machine: string): AgentStatus => {
-    if (store.conn().machine !== machine) return "idle";
-    const s = store.conn().state;
-    if (s === "online") return "done";
-    if (s === "connecting") return "working";
-    return s === "offline" || s === "revoked" ? "error" : "idle";
-  };
   const currentProject = () => currentProjectName(store);
+  const machine = () => store.conn().machine;
 
   const openMachine = (name: string) => {
     if (store.conn().machine !== name || !store.online()) store.connect(name).catch(() => {});
     props.open({ kind: "machine", name });
   };
-  const openProject = (machine: string, name: string) => {
+  const openProject = (m: string, name: string) => {
     if (currentProject() !== name) store.setProject(name).catch(() => {});
-    props.open({ kind: "project", name, machine });
+    props.open({ kind: "project", name, machine: m });
   };
+  /** `main · 6` for the connected project (branch when known, agent count); nothing we don't know. */
+  const projectMeta = (name: string) => {
+    if (name !== currentProject()) return undefined;
+    const n = agentEntries(store).length;
+    return [currentBranch(store), String(n)].filter(Boolean).join(" · ");
+  };
+  const agentItem = (name: string, pane: string | null): NavItem => ({ kind: "agent", name, pane, project: currentProject(), machine: machine() });
 
   const inbox: NavItem = { kind: "view", view: "inbox" };
-  const activity: NavItem = { kind: "view", view: "activity" };
-  const feed = activityFeed(store);
+  const board: NavItem = { kind: "view", view: "board" };
+  const files: NavItem = { kind: "view", view: "files" };
   const machinesView: NavItem = { kind: "view", view: "machines" };
 
   return (
     <View testID={props.testID ?? "sidebar"} class={`flex-col bg-sidebar ${props.class ?? ""}`}>
       <Scroll class="flex-1">
-        <View class="flex-col gap-0.5 py-2">
-          <InboxItem store={store} selected={sel(inbox)} onPress={() => props.open(inbox)} />
-          <SourceListItem
-            testID="side-activity"
-            icon="⟳"
-            label="Activity"
-            unread={feed.unseen() > 0 && !sel(activity)}
-            selected={sel(activity)}
-            onPress={() => props.open(activity)}
-          />
+        <View class="flex-col gap-0.5 px-2 py-2">
+          <InboxRow store={store} selected={sel(inbox)} onPress={() => props.open(inbox)} />
+          <SidebarRow testID="side-board" label="Board" leading={<NavIcon glyph="▦" />} selected={sel(board)} onPress={() => props.open(board)} />
+          <SidebarRow testID="side-files" label="Files" leading={<NavIcon glyph="▤" />} selected={sel(files)} onPress={() => props.open(files)} />
 
-          <SourceListHeader
-            label="Machines"
-            trailing={<IconButton testID="side-pair" icon="＋" label="Pair machine" size="sm" onPress={() => props.open(machinesView)} />}
-          />
+          <View class="mt-4 h-6 flex-row items-center justify-between px-2">
+            <Label size="sm" tone="muted" medium>Spaces</Label>
+            <IconButton testID="side-pair" icon="+" label="Pair machine" size="sm" onPress={() => props.open(machinesView)} />
+          </View>
           <If when={store.machines().length === 0}>
-            <SourceListItem testID="side-machines" icon="＋" label="Pair machine" selected={sel(machinesView)} onPress={() => props.open(machinesView)} />
+            <SidebarRow testID="side-machines" label="Pair a machine" leading={<NavIcon glyph="+" />} selected={sel(machinesView)} onPress={() => props.open(machinesView)} />
           </If>
           <Each of={store.machines()}>
             {(m) => (
@@ -91,87 +91,37 @@ export function Sidebar(props: SidebarProps) {
                 {ctx(
                   `machine-${slug(m().name)}`,
                   { kind: "machine", name: m().name },
-                  <SourceListItem
+                  <BaseButton
                     testID={`side-machine-${slug(m().name)}`}
-                    label={m().name}
-                    status={machineStatus(m().name)}
-                    detail={m().mode !== "full" ? m().mode : undefined}
-                    expanded={connected(m().name) ? isOpen(`m:${m().name}`) : undefined}
-                    onToggle={() => toggle(`m:${m().name}`)}
+                    accessibilityLabel={m().name}
                     selected={sel({ kind: "machine", name: m().name })}
                     onPress={() => openMachine(m().name)}
-                  />,
+                    class={`mt-1 h-6 flex-row items-center gap-1.5 px-2 ${V3_RADIUS.row} hover:bg-surface`}
+                  >
+                    <Label size="sm" tone="faint" medium>{m().name}</Label>
+                    <If when={m().mode !== "full"}>
+                      <Label size="sm" tone="faint">{`· ${m().mode}`}</Label>
+                    </If>
+                    <If when={store.conn().machine === m().name && !store.online()}>
+                      <Label size="sm" tone="faint">· offline</Label>
+                    </If>
+                  </BaseButton>,
                 )}
-                <If when={connected(m().name) && isOpen(`m:${m().name}`)}>
+                <If when={connected(m().name)}>
                   <Each of={store.projects()}>
-                    {(p) => (
-                      <View class="flex-col gap-0.5">
-                        {ctx(
-                          `project-${slug(p().name)}`,
-                          { kind: "project", name: p().name, machine: m().name },
-                          <SourceListItem
-                            testID={`side-project-${slug(p().name)}`}
-                            depth={1}
-                            icon={p().running ? "▸" : "○"}
-                            label={p().running ? p().name : `${p().name} (stopped)`}
-                            count={p().name === currentProject() ? store.reviews().length || undefined : undefined}
-                            countTone="review"
-                            expanded={p().name === currentProject() ? isOpen(`p:${p().name}`) : undefined}
-                            onToggle={() => toggle(`p:${p().name}`)}
-                            selected={sel({ kind: "project", name: p().name, machine: m().name })}
-                            onPress={() => openProject(m().name, p().name)}
-                          />,
-                        )}
-                        <If when={p().name === currentProject() && isOpen(`p:${p().name}`)}>
-                          <Each of={agentEntries(store)}>
-                            {(a) => ctx(
-                              `agent-${slug(a().name)}`,
-                              { kind: "agent", name: a().name, pane: a().pane?.id ?? null, project: p().name, machine: m().name },
-                              <SourceListItem
-                                testID={`side-agent-${slug(a().name)}`}
-                                depth={2}
-                                label={a().name}
-                                status={a().status}
-                                unread={a().pane ? store.unread().includes(a().pane!.id) : false}
-                                selected={sel({ kind: "agent", name: a().name, project: p().name, machine: m().name })}
-                                onPress={() =>
-                                  props.open({ kind: "agent", name: a().name, pane: a().pane?.id ?? null, project: p().name, machine: m().name })
-                                }
-                              />,
-                            )}
-                          </Each>
-                          <If when={shellPanes(store).length > 0}>
-                            <SourceListItem
-                              testID="side-shells"
-                              depth={2}
-                              icon="$"
-                              label={`Shells (${shellPanes(store).length})`}
-                              expanded={!!shellsOpen()[p().name]}
-                              onToggle={() => toggleShells(p().name)}
-                              onPress={() => toggleShells(p().name)}
-                            />
-                            <If when={shellsOpen()[p().name]}>
-                              <Each of={shellPanes(store)}>
-                                {(s) => ctx(
-                                  `shell-${slug(s().id)}`,
-                                  { kind: "agent", name: s().title ?? s().id, pane: s().id, project: p().name, machine: m().name },
-                                  <SourceListItem
-                                    testID={`side-shell-${slug(s().id)}`}
-                                    depth={3}
-                                    icon="$"
-                                    label={s().title ?? s().id}
-                                    selected={sel({ kind: "agent", name: s().title ?? s().id, pane: s().id, project: p().name, machine: m().name })}
-                                    onPress={() =>
-                                      props.open({ kind: "agent", name: s().title ?? s().id, pane: s().id, project: p().name, machine: m().name })
-                                    }
-                                  />,
-                                )}
-                              </Each>
-                            </If>
-                          </If>
-                        </If>
-                      </View>
-                    )}
+                    {(p) =>
+                      ctx(
+                        `project-${slug(p().name)}`,
+                        { kind: "project", name: p().name, machine: m().name },
+                        <ProjectRow
+                          testID={`side-project-${slug(p().name)}`}
+                          name={p().name}
+                          meta={p().running ? projectMeta(p().name) : "stopped"}
+                          selected={sel({ kind: "project", name: p().name, machine: m().name })}
+                          onPress={() => openProject(m().name, p().name)}
+                        />,
+                      )
+                    }
                   </Each>
                 </If>
               </View>
@@ -179,12 +129,67 @@ export function Sidebar(props: SidebarProps) {
           </Each>
         </View>
       </Scroll>
+
+      <If when={store.online() && (agentEntries(store).length > 0 || shellPanes(store).length > 0)}>
+        <View testID="side-agents" class="flex-col border-t border-hairline">
+          <View class="h-8 flex-row items-center gap-1.5 px-4">
+            <Label size="sm" tone="muted" medium>Agents</Label>
+            <Label class="flex-1" size="sm" tone="faint" truncate>{currentProject() ?? ""}</Label>
+            <Label size="sm" tone="faint">{String(agentEntries(store).length)}</Label>
+          </View>
+          <View class="flex-col gap-0.5 px-2 pb-2">
+              <Each of={agentEntries(store)}>
+                {(a) =>
+                  ctx(
+                    `agent-${slug(a().name)}`,
+                    agentItem(a().name, a().pane?.id ?? null),
+                    <AgentRow
+                      testID={`side-agent-${slug(a().name)}`}
+                      name={a().name}
+                      harness={harnessOf(a().agent) ?? undefined}
+                      task={agentTaskTitle(store, a().agent) ?? a().role ?? undefined}
+                      status={v3Status(a().status)}
+                      age={agentAge(a().agent) || undefined}
+                      selected={sel(agentItem(a().name, a().pane?.id ?? null))}
+                      onPress={() => props.open(agentItem(a().name, a().pane?.id ?? null))}
+                    />,
+                  )
+                }
+              </Each>
+              <If when={shellPanes(store).length > 0}>
+                <SidebarRow
+                  testID="side-shells"
+                  label={`Shells (${shellPanes(store).length})`}
+                  leading={<NavIcon glyph={shellsOpen() ? "▾" : "▸"} />}
+                  onPress={() => shellsOpen.set(!shellsOpen())}
+                />
+                <If when={shellsOpen()}>
+                  <Each of={shellPanes(store)}>
+                    {(s) =>
+                      ctx(
+                        `shell-${slug(s().id)}`,
+                        agentItem(s().title ?? s().id, s().id),
+                        <SidebarRow
+                          testID={`side-shell-${slug(s().id)}`}
+                          label={s().title ?? s().id}
+                          leading={<NavIcon glyph="$" />}
+                          selected={sel(agentItem(s().title ?? s().id, s().id))}
+                          onPress={() => props.open(agentItem(s().title ?? s().id, s().id))}
+                        />,
+                      )
+                    }
+                  </Each>
+                </If>
+              </If>
+          </View>
+        </View>
+      </If>
     </View>
   );
 }
 
-/** The Inbox row: a source-list item with a needs-you count and a done (unread) count. */
-function InboxItem(props: { store: Store; selected: boolean; onPress: () => void }) {
+/** The Inbox row: needs-you count (red pill) and finished-unread count (blue pill). */
+function InboxRow(props: { store: Store; selected: boolean; onPress: () => void }) {
   const needs = () => counts(props.store).needs;
   const done = () => toastCounts(props.store).done;
   return (
@@ -193,19 +198,16 @@ function InboxItem(props: { store: Store; selected: boolean; onPress: () => void
       selected={props.selected}
       onPress={props.onPress}
       accessibilityLabel="Inbox"
-      class="group mx-2 flex-col rounded-(--radius) px-2 py-0.5 hover:bg-sidebar-accent/50 selected:bg-sidebar-accent"
-      style={{ marginLeft: 8 }}
+      class={`h-7 flex-row items-center gap-2 px-2 ${V3_RADIUS.row} ${props.selected ? "bg-raised" : "hover:bg-surface"}`}
     >
-      <View class="h-6 flex-row items-center gap-1.5">
-        <Mono tone="muted">●</Mono>
-        <Text class={`flex-1 ${TEXT_SIZE.sm} text-sidebar-foreground line-clamp-1 group-selected:font-semibold`}>Inbox</Text>
-        <If when={needs() > 0}>
-          <Badge testID="side-inbox-needs" label={String(needs())} tone="error" variant="solid" />
-        </If>
-        <If when={done() > 0}>
-          <Badge testID="side-inbox-done" label={`✔${done()}`} tone="ok" variant="solid" />
-        </If>
-      </View>
+      <NavIcon glyph="▭" />
+      <Label class="flex-1" tone={props.selected ? "strong" : "text"} truncate>Inbox</Label>
+      <If when={done() > 0}>
+        <Pill testID="side-inbox-done" label={`${done()} done`} tone="blue" />
+      </If>
+      <If when={needs() > 0}>
+        <Pill testID="side-inbox-needs" label={String(needs())} tone="red" />
+      </If>
     </BaseButton>
   );
 }

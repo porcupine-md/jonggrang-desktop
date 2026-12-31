@@ -7,7 +7,7 @@ import type { Store } from "../store";
 import { itemKey, Overlays, type NavItem, type OpenMode, type ShellApi } from "../screens";
 import { activityFeed } from "../screens/activity";
 import { overlays, type PaletteCommand } from "../screens/overlays";
-import { DesktopBody, MainArea, OverlayPanel, selectedKey, ShellToolbar } from "./Desktop";
+import { DesktopBody, MainArea, OverlayPanel, selectedKey, ShellToolbar, StatusBar } from "./Desktop";
 import { InspectorPanel } from "./InspectorPanel";
 import { buildMenu, isMac, SHORTCUTS, type MenuCommands } from "./menu";
 import { createMobileNav, MobileShell } from "./Mobile";
@@ -189,6 +189,7 @@ export function Shell(props: ShellProps) {
       shell={shell}
       tablet={tablet}
       onMenu={!isMac() && !tablet ? popupMenu : undefined}
+      windowControls={isMac()}
       onToggleSidebar={toggleSidebar}
       onToggleInspector={nav.toggleInspector}
       inspectorShown={nav.inspectorOpen()}
@@ -209,6 +210,7 @@ export function Shell(props: ShellProps) {
             inspector={<InspectorPanel store={store} item={inspectorItem()} />}
             inspectorDocked={docked()}
           />
+          <StatusBar store={store} shell={shell} />
           <If when={nav.inspectorOpen() && !docked()}>
             <OverlayPanel side="right" testID="inspector-overlay" onClose={() => nav.inspectorOpen.set(false)}>
               <InspectorPanel store={store} item={inspectorItem()} />
@@ -221,6 +223,7 @@ export function Shell(props: ShellProps) {
         <View testID="tablet" class="flex-1 flex-col">
           {toolbar(true)}
           <MainArea store={store} nav={nav} shell={shell} single />
+          <StatusBar store={store} shell={shell} />
           <If when={tabletSidebar()}>
             <OverlayPanel side="left" testID="sidebar-overlay" onClose={() => tabletSidebar.set(false)}>
               {sidebar("sidebar")}

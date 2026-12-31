@@ -10,7 +10,7 @@ import type { JSX } from "nsh";
 import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Tab as BaseTab } from "nsh/base";
 import type { LayoutInfo, LayoutNode, Pane, Store, Tab } from "../store";
 import type { NavItem, ShellApi } from "../screens";
-import { ConfirmDialog, TEXT_SIZE, TONE_TEXT, type ConfirmSpec } from "../ui";
+import { ConfirmDialog, resolveAgentStatus, StatusIndicator, TEXT_SIZE, TONE_TEXT, v3Status, V3_RADIUS, worstStatus, type ConfirmSpec, type V3Status } from "../ui";
 import type { Nav } from "./nav";
 import { ScreenHost } from "./ScreenHost";
 
@@ -53,6 +53,14 @@ export function paneItem(store: Store, pane: Pane | undefined, id: string): NavI
 }
 
 export const tabLabel = (t: Tab) => t.label || t.id;
+
+/** The most urgent v3 state among a host tab's panes (a tab that needs you gets the amber pill). */
+export function tabState(store: Store, tab: string): V3Status {
+  const ids = new Set(tabPanes(store, tab));
+  const panes = store.panes().filter((p) => ids.has(p.id) && (p.agent || p.program_status));
+  const team = (p: Pane) => store.agents().find((a) => a.name === p.agent?.name)?.status;
+  return v3Status(worstStatus(panes.map((p) => resolveAgentStatus(p, team(p)))));
+}
 
 /** Tooltip element for a disabled edit. */
 function Tip(props: { text: string }) {
@@ -101,7 +109,7 @@ export function HostTabs(props: { store: Store; nav: Nav }) {
   };
 
   return (
-    <View testID="host-tabs" class="flex-row items-end gap-0.5 border-l border-border pl-1.5" tooltip={canEdit() ? undefined : <Tip text={READ_ONLY_TIP} />}>
+    <View testID="host-tabs" class="flex-row items-center gap-1" tooltip={canEdit() ? undefined : <Tip text={READ_ONLY_TIP} />}>
       <Each of={tabs()} key={(t) => t.id}>
         {(t) => (
           <View
@@ -109,19 +117,21 @@ export function HostTabs(props: { store: Store; nav: Nav }) {
             dragValue={canEdit() ? { hostTab: t().id } : undefined}
             canDrop={(v) => canEdit() && sameWs(v, t())}
             onDrop={(e) => move((e.value as { hostTab: string }).hostTab, t())}
-            class="data-drag-over:bg-primary/20 rounded-t-(--radius)"
+            class={`data-drag-over:bg-primary/20 ${V3_RADIUS.row}`}
           >
             <BaseTab
               testID={`htab-${slug(t().id)}`}
               selected={props.nav.activeHost() === t().id}
               onPress={() => open(t())}
               accessibilityLabel={`Host tab ${many() ? `${wsLabel(t())} › ` : ""}${tabLabel(t())}`}
-              class="group h-7 min-w-[100px] max-w-[200px] flex-row items-center gap-1.5 rounded-t-(--radius) px-2.5 hover:bg-accent selected:bg-background"
+              class={`group h-7 max-w-[220px] flex-row items-center gap-2 px-2.5 ${V3_RADIUS.row} ${props.nav.activeHost() === t().id ? "bg-raised" : "hover:bg-surface"}`}
             >
-              <Text class={`font-mono ${TEXT_SIZE.sm} text-muted-foreground`}>⧉</Text>
-              <Text class={`flex-1 ${TEXT_SIZE.sm} text-subtext group-selected:text-foreground line-clamp-1`}>
+              <Text class={`font-sans text-[13px] leading-[18px] line-clamp-1 ${props.nav.activeHost() === t().id ? "font-medium text-strong" : "text-muted-foreground"}`}>
                 {many() ? `${wsLabel(t())} · ${tabLabel(t())}` : tabLabel(t())}
               </Text>
+              <If when={tabState(props.store, t().id) !== "idle"}>
+                <StatusIndicator testID={`htab-status-${slug(t().id)}`} status={tabState(props.store, t().id)} showIdle={false} />
+              </If>
               <If when={props.nav.activeHost() === t().id}>
                 <BaseButton
                   testID={`htab-rename-${slug(t().id)}`}
@@ -177,7 +187,7 @@ function HostPane(props: { ctx: TreeCtx; pane: string }) {
           const i = props.ctx.nav.activeTab()?.items.findIndex((x) => x.kind === "agent" && x.pane === props.pane) ?? -1;
           if (i >= 0) props.ctx.nav.focusIndex(i);
         }}
-        class={`h-7 flex-row items-center gap-1.5 border-b border-border px-2 ${focused() ? "border-t-2 border-t-ring" : ""}`}
+        class={`h-7 flex-row items-center gap-1.5 border-b border-hairline px-2 ${focused() ? "bg-surface" : ""}`}
       >
         <Text class={`font-mono ${TEXT_SIZE.sm} ${TONE_TEXT[pane()?.agent ? "info" : "muted"]}`}>{pane()?.agent ? "◆" : "$"}</Text>
         <Text class={`flex-1 ${TEXT_SIZE.sm} text-foreground line-clamp-1`}>{(item() as { name: string }).name}</Text>
@@ -237,7 +247,7 @@ function HostNode(props: { ctx: TreeCtx; node: LayoutNode }): JSX.Element {
         axis={dir()}
         disabled={!ctx.store.canAct()}
         tooltip={ctx.store.canAct() ? undefined : <Tip text={READ_ONLY_TIP} />}
-        handleClass="bg-border"
+        handleClass="bg-hairline"
         handleAccessibilityLabel="Resize host split"
         onResize={(e) => onResize(e.sizes)}
       >
@@ -283,7 +293,7 @@ export function HostTabView(props: { store: Store; nav: Nav; shell: ShellApi; ta
             <View testID="host-flat" class="flex-1 flex-row">
               <Each of={tabPanes(s, props.tab)}>
                 {(id) => (
-                  <View class="flex-1 flex-col border-r border-border">
+                  <View class="flex-1 flex-col border-r border-hairline">
                     <HostPane ctx={{ ...ctx, layout: () => ({ tab: props.tab, panes: [], root: { type: "split" } }) }} pane={id()} />
                   </View>
                 )}

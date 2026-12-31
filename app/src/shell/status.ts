@@ -63,3 +63,46 @@ export function currentProjectName(store: Store): string | null {
   const path = store.board()?.project;
   return store.projects().find((p) => p.path === path || p.name === path)?.name ?? null;
 }
+
+/** Status bar counts in the v3 states (needs you = blocked/needs-you; failed = error). */
+export function v3Counts(store: Store): { working: number; done: number; failed: number; needs: number } {
+  const list = agentEntries(store);
+  return {
+    working: list.filter((a) => a.status === "working").length,
+    done: list.filter((a) => a.status === "done").length,
+    failed: list.filter((a) => a.status === "error").length,
+    needs: list.filter((a) => a.status === "blocked" || a.status === "needs-you").length,
+  };
+}
+
+/** The harness of an agent (team_status `harness`, else `kind`). */
+export function harnessOf(a: Agent): string | null {
+  const h = typeof a.harness === "string" && a.harness ? a.harness : a.kind;
+  return h ?? null;
+}
+
+/** The title of the agent's current task (team_status `task` id → board task), else null. */
+export function agentTaskTitle(store: Store, a: Agent): string | null {
+  const id = typeof a.task === "string" ? a.task : null;
+  if (!id) return null;
+  const t = store.tasks().find((x) => x.id === id);
+  return t?.title ?? id;
+}
+
+/** `4m`, `2h` since the agent was last seen (team_status `last_seen`, epoch ms); "" when unknown. */
+export function agentAge(a: Agent, now = Date.now()): string {
+  const since = typeof a.last_seen === "number" && Number.isFinite(a.last_seen) ? a.last_seen : null;
+  if (!since) return "";
+  const s = Math.max(0, Math.floor((now - since) / 1000));
+  if (s < 30) return "now";
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m`;
+  if (s < 86400) return `${Math.round(s / 3600)}h`;
+  return `${Math.round(s / 86400)}d`;
+}
+
+/** The connected project's branch, when git_status has been read. */
+export function currentBranch(store: Store): string | null {
+  const g = store.gitStatus() as { branch?: string | null; detached?: boolean } | null;
+  if (!g || g.detached) return null;
+  return g.branch ?? null;
+}

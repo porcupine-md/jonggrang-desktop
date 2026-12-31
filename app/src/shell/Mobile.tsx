@@ -1,10 +1,13 @@
-// Mobile (< 640pt, docs/design/README.md §6): bottom tabs Inbox / Board /
-// Files / Machines, each with its own NavStack. Detail opens as a pushed page.
+// Mobile (< 640pt, design/previews/v3/mobile-01): a floating pill tab bar with
+// Inbox (badge) and Machines, each with its own NavStack; Board and Files are
+// reached from a project and open as pushed pages. Settings is a round button
+// at the top right of a tab's root page.
 import { effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton, createNavStack, NavPage, NavStack, Tab as BaseTab, Tabs, type NavStackState } from "nsh/base";
 import type { Store } from "../store";
-import { itemLabel, VIEW_GLYPHS, type NavItem, type ShellApi, type ViewId } from "../screens";
-import { Badge, IconButton, TEXT_SIZE } from "../ui";
+import { itemLabel, type NavItem, type ShellApi, type ViewId } from "../screens";
+import { CardSheet, IconButton, Label, Pill, RoundButton, TEXT_SIZE, V3_RADIUS } from "../ui";
+import { ThemeSetting } from "../settings";
 import { counts } from "./status";
 import { ScreenHost } from "./ScreenHost";
 import { toastCounts } from "./Toasts";
@@ -53,16 +56,14 @@ export function MobilePanes(props: { store: Store; route: NavItem; onPick: (item
   );
 }
 
-export type MobileTab = "inbox" | "board" | "files" | "machines";
+export type MobileTab = "inbox" | "machines";
 export const MOBILE_TABS: { id: MobileTab; label: string }[] = [
   { id: "inbox", label: "Inbox" },
-  { id: "board", label: "Board" },
-  { id: "files", label: "Files" },
   { id: "machines", label: "Machines" },
 ];
 
-/** Where an item lands on the phone: a tab root, or pushed on the current tab. */
-const TAB_OF: Partial<Record<ViewId, MobileTab>> = { inbox: "inbox", activity: "inbox", board: "board", files: "files", memory: "files", machines: "machines" };
+/** Where an item lands on the phone: a tab root (Activity under Inbox), else pushed on the current tab. */
+const TAB_OF: Partial<Record<ViewId, MobileTab>> = { inbox: "inbox", activity: "inbox", machines: "machines" };
 
 export interface MobileNav {
   tab: () => MobileTab;
@@ -102,7 +103,9 @@ export function createMobileNav(initial: MobileTab): MobileNav {
 }
 
 export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileNav }) {
-  const badge = (id: MobileTab) => (id === "inbox" ? counts(props.store).needs : id === "board" ? counts(props.store).approval : 0);
+  const needs = () => counts(props.store).needs;
+  const done = () => toastCounts(props.store).done;
+  const settings = signal(false);
   return (
     <View testID="mobile" class="flex-1 flex-col bg-background">
       <View class="flex-1">
@@ -114,18 +117,26 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
                   <NavPage
                     testID={`page-${t().id}-${index()}`}
                     header={
-                      <View class="h-11 flex-row items-center gap-2 border-b border-border bg-card px-2">
-                        <If when={index() > 0}>
+                      index() > 0 ? (
+                        <View class="h-11 flex-row items-center gap-2 border-b border-hairline bg-background px-2">
                           <IconButton testID="mobile-back" icon="‹" label="Back" size="lg" onPress={() => props.nav.stacks[t().id].pop()} />
-                        </If>
-                        <Text class={`flex-1 ${TEXT_SIZE.base} font-semibold text-foreground line-clamp-1 ${index() > 0 ? "" : "px-2"}`}>{itemLabel(route)}</Text>
-                        <IconButton testID="mobile-search" icon="⌕" label="Go to anything" size="lg" onPress={props.shell.openPalette} />
-                      </View>
+                          <Label class="flex-1" size="lg" tone="strong" truncate>{itemLabel(route)}</Label>
+                          <IconButton testID="mobile-search" icon="⌕" label="Go to anything" size="lg" onPress={props.shell.openPalette} />
+                        </View>
+                      ) : undefined
                     }
                     class="flex-1"
                   >
+                    <If when={index() === 0}>
+                      {/* A tab root: the screen draws its own large title; settings sits at the top right. */}
+                      <View class="flex-row items-center justify-end px-4 pt-2">
+                        <RoundButton testID="mobile-settings" label="Settings" onPress={() => settings.set(true)}>
+                          <Text class={`${TEXT_SIZE.base} text-foreground`}>⚙</Text>
+                        </RoundButton>
+                      </View>
+                    </If>
                     <MobilePanes store={props.store} route={route} onPick={(item) => props.nav.stacks[t().id].replace(item)} />
-                    <View testID="content" class="flex-1 flex-col">
+                    <View testID="content" class="flex-1 flex-col pb-20">
                       <ScreenHost store={props.store} shell={props.shell} item={route} />
                     </View>
                   </NavPage>
@@ -135,32 +146,34 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
           )}
         </Each>
       </View>
-      <View testID="bottombar" class="border-t border-border bg-card" style={{ paddingBottom: "env(safe-area-inset-bottom)" }}>
-        <Tabs class="flex-row" accessibilityLabel="Sections">
-          <Each of={MOBILE_TABS}>
-            {(t) => (
-              <BaseTab
-                testID={`bottom-${t().id}`}
-                selected={props.nav.tab() === t().id}
-                onPress={() => props.nav.selectTab(t().id)}
-                accessibilityLabel={t().label}
-                class="group flex-1 items-center gap-0.5 py-2"
-              >
-                <View class="flex-row items-center gap-1">
-                  <Text class={`font-mono ${TEXT_SIZE.base} text-subtext group-selected:text-primary`}>{VIEW_GLYPHS[t().id]}</Text>
-                  <If when={badge(t().id) > 0}>
-                    <Badge testID={`bottom-${t().id}-badge`} label={String(badge(t().id))} tone={t().id === "board" ? "review" : "error"} variant="solid" />
+      <View class="absolute bottom-4 left-0 right-0 items-center" style={{ marginBottom: "env(safe-area-inset-bottom)" }}>
+        <View testID="bottombar" class={`h-[52px] flex-row items-center gap-1 bg-surface p-1 ${V3_RADIUS.pill}`}>
+          <Tabs class="flex-row items-center gap-1" accessibilityLabel="Sections">
+            <Each of={MOBILE_TABS}>
+              {(t) => (
+                <BaseTab
+                  testID={`bottom-${t().id}`}
+                  selected={props.nav.tab() === t().id}
+                  onPress={() => props.nav.selectTab(t().id)}
+                  accessibilityLabel={t().label}
+                  class={`h-11 flex-row items-center gap-2 px-5 ${V3_RADIUS.pill} ${props.nav.tab() === t().id ? "bg-raised" : ""}`}
+                >
+                  <Label tone={props.nav.tab() === t().id ? "strong" : "muted"} medium>{t().label}</Label>
+                  <If when={t().id === "inbox" && needs() > 0}>
+                    <Pill testID="bottom-inbox-badge" label={String(needs())} tone="red" />
                   </If>
-                  <If when={t().id === "inbox" && toastCounts(props.store).done > 0}>
-                    <Badge testID="bottom-inbox-done" label={`✔${toastCounts(props.store).done}`} tone="ok" variant="solid" />
+                  <If when={t().id === "inbox" && done() > 0}>
+                    <Pill testID="bottom-inbox-done" label={`${done()} done`} tone="blue" />
                   </If>
-                </View>
-                <Text class={`${TEXT_SIZE.xs} text-subtext group-selected:text-primary`}>{t().label}</Text>
-              </BaseTab>
-            )}
-          </Each>
-        </Tabs>
+                </BaseTab>
+              )}
+            </Each>
+          </Tabs>
+        </View>
       </View>
+      <CardSheet testID="mobile-settings-sheet" open={settings()} onClose={() => settings.set(false)} title="Settings">
+        <ThemeSetting testID="mobile-theme" />
+      </CardSheet>
     </View>
   );
 }

@@ -8,13 +8,23 @@ import { agentEntries } from "./status";
 
 const ENTRY = "./shell.entry.tsx";
 
-test("phone: bottom tabs, Machines when no machine is connected", async () => {
+test("phone: floating pill tabs (Inbox, Machines), settings button, Machines when no machine is connected", async () => {
   const app = await open(ENTRY, { width: 390, height: 844 });
   expect(app.shows("id:bottombar")).toBe(true);
   expect(app.shows("id:toolbar")).toBe(false);
   expect(app.shows("id:screen-machines")).toBe(true);
-  await app.press("id:bottom-board");
-  expect(app.shows("id:screen-board")).toBe(true);
+  // Only Inbox and Machines are top-level; Board and Files come from a project.
+  expect(app.shows("id:bottom-board")).toBe(false);
+  expect(app.shows("id:bottom-files")).toBe(false);
+  // The bar floats: it does not span the screen width.
+  const bar = app.layout("id:bottombar")!;
+  expect(bar.width).toBeLessThan(390 - 40);
+  await app.press("id:bottom-inbox");
+  expect(app.shows("id:screen-inbox")).toBe(true);
+  await app.press("id:bottom-machines");
+  expect(app.shows("id:screen-machines")).toBe(true);
+  await app.press("id:mobile-settings");
+  await app.waitFor("text:Appearance");
 });
 
 test("tablet: toolbar, overlay sidebar, no tab strip", async () => {
@@ -40,13 +50,17 @@ test("desktop: sidebar tree, tabs, inspector, shortcuts", async () => {
   await app.waitFor("id:side-agent-worker-1");
   await app.press("id:side-agent-worker-1");
   expect(app.shows("id:screen-panes")).toBe(true);
-  expect(app.texts("id:toolbar").join(" ")).toContain("app › worker-1");
-  // Views open as tabs; the tab strip shows with two tabs.
-  await app.keyboard.press("mod+shift+3");
+  // One top bar: tab chips, no breadcrumb band.
+  expect(app.texts("id:tabstrip").join(" ")).toContain("worker-1");
+  expect(app.texts("id:toolbar").join(" ")).not.toContain("›");
+  // Status bar: machine · project, and counts.
+  expect(app.texts("id:status-where").join(" ")).toContain("devbox · app");
+  // Views open as tabs (the Board row too).
+  await app.press("id:side-board");
   expect(app.shows("id:screen-board")).toBe(true);
-  expect(app.shows("id:tabstrip")).toBe(true);
+  expect(app.texts("id:tabstrip").join(" ")).toContain("Board");
   // Back returns to the agent.
-  await app.press("id:toolbar-back");
+  await app.keyboard.press("alt+left");
   expect(app.shows("id:screen-panes")).toBe(true);
   // Inspector (docked at >= 1280).
   await app.keyboard.press("ctrl+alt+i");
@@ -142,25 +156,26 @@ test("desktop: needs-you and done toasts on any screen, inbox badges", async () 
   await app.press("id:app-toast-worker-2-close");
   expect(app.shows("id:app-toast-worker-2")).toBe(false);
 
-  // The Activity feed started with the shell: it has the event, and the sidebar shows a dot.
-  expect(app.texts("id:side-activity").join(" ")).toContain("•");
-  await app.press("id:side-activity");
+  // The status bar counts the agent that needs you (amber pill).
+  await app.waitFor("id:status-needs");
+  expect(app.texts("id:status-needs").join(" ")).toContain("1 needs you");
+  // The Activity feed started with the shell: it has the event.
+  await app.keyboard.press("mod+shift+2");
   await app.waitUntil(() => app.texts("id:activity-list").join("|").includes("worker-1 needs you"));
-  await app.waitUntil(() => !app.texts("id:side-activity").join(" ").includes("•"));
   await app.keyboard.press("mod+shift+3");
 
   // Clicking a toast opens that agent's pane view.
   await app.press("id:app-toast-worker-1-body");
   expect(app.shows("id:app-toast-worker-1")).toBe(false);
   expect(app.shows("id:screen-panes")).toBe(true);
-  expect(app.texts("id:toolbar").join(" ")).toContain("worker-1");
+  expect(app.texts("id:tabstrip").join(" ")).toContain("worker-1");
 });
 
 test("phone: toast over any tab, done badge on the Inbox tab", async () => {
   const app = await open(ENTRY, { width: 390, height: 844 });
   await app.press("id:hook-connect");
-  await app.press("id:bottom-board");
-  await app.waitUntil(() => app.shows("id:screen-board"));
+  await app.press("id:bottom-machines");
+  await app.waitUntil(() => app.shows("id:screen-machines"));
   await app.press("id:hook-done-w2");
   await app.waitFor("id:app-toast-worker-2");
   await app.waitFor("id:bottom-inbox-done");
@@ -212,7 +227,7 @@ test("desktop: a failed action shows an error toast on any screen; dedupes; dism
 test("phone: error toast sits above the tab bar", async () => {
   const app = await open(ENTRY, { width: 390, height: 844 });
   await app.press("id:hook-connect");
-  await app.press("id:bottom-board");
+  await app.press("id:bottom-machines");
   await app.press("id:hook-fail");
   await app.waitFor("id:error-toasts");
   const toast = app.layout("id:error-toasts")!;
@@ -237,15 +252,15 @@ test("resize: the layout follows the window both ways (desktop, tablet, phone)",
   await app.setViewport(1440, 900);
   expect(app.shows("id:desktop")).toBe(true);
   // What the desktop shows carries over to the phone and back.
-  await app.press("id:side-activity");
-  expect(app.shows("id:screen-activity")).toBe(true);
+  await app.press("id:side-inbox");
+  expect(app.shows("id:screen-inbox")).toBe(true);
   await app.setViewport(390, 844);
   expect(app.shows("id:bottombar")).toBe(true);
   expect(app.shows("id:desktop")).toBe(false);
-  expect(app.shows("id:screen-activity")).toBe(true);
+  expect(app.shows("id:screen-inbox")).toBe(true);
   await app.setViewport(1440, 900);
   expect(app.shows("id:desktop")).toBe(true);
-  expect(app.shows("id:screen-activity")).toBe(true);
+  expect(app.shows("id:screen-inbox")).toBe(true);
 });
 
 test("desktop: host tabs draw the host's split tree; resize, zoom, rename, reorder follow the host", async () => {
@@ -262,8 +277,11 @@ test("desktop: host tabs draw the host's split tree; resize, zoom, rename, reord
   for (const p of ["w1-p1", "w1-p2", "w1-p3"]) expect(app.shows(`id:hpane-${p}`)).toBe(true);
   expect(app.shows("id:hsplit-w1-p1")).toBe(true);
   expect(app.shows("id:hsplit-w1-p2")).toBe(true);
-  // The mirror tab's selection is a pane of the tab: the toolbar names it.
-  expect(app.texts("id:toolbar").join(" ")).toContain("lead");
+  // The mirror tab's panes are named in their headers.
+  expect(app.texts("id:host-tab-view").join(" ")).toContain("lead");
+  // A host tab whose pane needs you gets the amber pill on its chip.
+  await app.press("id:hook-block-w1");
+  await app.waitUntil(() => app.texts("id:htab-status-w1-t1").join(" ").includes("Needs you"));
 
   // Dragging a divider: one debounced split_resize for the pane left of it.
   await app.drag("label:Resize host split >> nth=1", { x: 120 });
@@ -336,8 +354,8 @@ test("phone: one pane at a time, its tab's panes listed in tree order", async ()
   const app = await open(ENTRY, { width: 390, height: 844 });
   await app.press("id:hook-connect");
   await app.press("id:bottom-inbox");
-  await app.waitFor("text:worker-1");
-  await app.press("text:worker-1");
+  await app.waitFor("text:worker-1: building the login form");
+  await app.press("text:worker-1: building the login form");
   await app.waitFor("id:mobile-panes");
   const order = app.texts("id:mobile-panes").join("");
   expect(order.indexOf("lead")).toBeLessThan(order.indexOf("worker-1"));

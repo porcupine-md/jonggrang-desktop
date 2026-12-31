@@ -1,19 +1,21 @@
-// Desktop and tablet chrome (docs/design/README.md §4, §7): toolbar, native
-// tab strip, main area with app-side splits, docked or overlay panels.
+// Desktop and tablet chrome, v3 (design/previews/v3/desktop-main.png): one top
+// bar (app name, sidebar toggle, tabs as rounded chips, "+", the Jump field,
+// split and inspector toggles), main area with app-side splits, docked or
+// overlay panels, and a status bar (machine · project · branch, counts).
 import { Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Tab as BaseTab, Tabs } from "nsh/base";
 import type { Store } from "../store";
 import { itemKey, itemLabel, VIEW_GLYPHS, type NavItem, type ShellApi } from "../screens";
-import { BOARD_STATUS, IconButton, Mono, TEXT_SIZE, TONE_TEXT, Toolbar, type Tone } from "../ui";
+import { BOARD_STATUS, HarnessIcon, IconButton, Label, Pill, StatusIndicator, TEXT_SIZE, TONE_TEXT, v3Status, V3_RADIUS, type Tone, type V3Status } from "../ui";
 import type { Nav } from "./nav";
 import { SHORTCUTS, shortcutLabel } from "./menu";
-import { agentEntries, counts } from "./status";
+import { agentEntries, currentBranch, currentProjectName, harnessOf, v3Counts } from "./status";
 import { ItemContextMenu } from "../screens/overlays";
 import { ScreenHost } from "./ScreenHost";
 import { HostTabs, HostTabView, hostTabsOn } from "./HostLayout";
 
-/** Glyph and tone of an item (tab label, split header). */
+/** Glyph and tone of an item (split header). */
 export function itemGlyph(store: Store, item: NavItem): { glyph: string; tone: Tone } {
   if (item.kind === "view") return { glyph: VIEW_GLYPHS[item.view], tone: "muted" };
   if (item.kind === "machine") return { glyph: "⌂", tone: "muted" };
@@ -24,28 +26,11 @@ export function itemGlyph(store: Store, item: NavItem): { glyph: string; tone: T
   return { glyph: spec.glyph, tone: spec.tone };
 }
 
-/** `machine › project › agent` for the toolbar. */
-export function breadcrumb(store: Store, item: NavItem | null): string {
-  if (!item) return "Jonggrang";
-  const parts: string[] = [];
-  const many = store.machines().length > 1;
-  if (item.kind === "agent") {
-    if (many && item.machine) parts.push(item.machine);
-    if (item.project) parts.push(item.project);
-  } else if (item.kind === "project" && many && item.machine) parts.push(item.machine);
-  parts.push(itemLabel(item));
-  return parts.join(" › ");
-}
-
-function Pill(props: { testID: string; glyph: string; count: number; tone: Tone; label: string; onPress: () => void }) {
-  return (
-    <If when={props.count > 0}>
-      <BaseButton testID={props.testID} accessibilityLabel={`${props.count} ${props.label}`} onPress={props.onPress} class="h-6 flex-row items-center gap-1 rounded-sm px-1.5 hover:bg-accent">
-        <Text class={`font-mono ${TEXT_SIZE.sm} ${TONE_TEXT[props.tone]}`}>{props.glyph}</Text>
-        <Text class={`font-mono ${TEXT_SIZE.sm} text-foreground`}>{String(props.count)}</Text>
-      </BaseButton>
-    </If>
-  );
+/** The v3 state and harness of an item's agent (tab chips); idle for views and pages. */
+export function itemState(store: Store, item: NavItem): { status: V3Status; harness: string | null } {
+  if (item.kind !== "agent") return { status: "idle", harness: null };
+  const a = agentEntries(store).find((x) => x.name === item.name);
+  return a ? { status: v3Status(a.status), harness: harnessOf(a.agent) } : { status: "idle", harness: null };
 }
 
 export interface ShellToolbarProps {
@@ -55,6 +40,8 @@ export interface ShellToolbarProps {
   tablet: boolean;
   /** Linux / tablet: the ☰ menu (the application menu tree). */
   onMenu?: () => void;
+  /** macOS: leave room for the native window controls. */
+  windowControls?: boolean;
   onToggleSidebar: () => void;
   onToggleInspector: () => void;
   inspectorShown: boolean;
@@ -62,88 +49,164 @@ export interface ShellToolbarProps {
   onSplit: () => void;
 }
 
-/** The unified toolbar row (§4.2). */
+/** The one top bar (no breadcrumb band): app, tabs as chips, Jump field, toggles. */
 export function ShellToolbar(props: ShellToolbarProps) {
-  const c = () => counts(props.store);
-  const mode = () => props.store.mode();
-  const offline = () => props.store.conn().machine !== null && !props.store.online();
   return (
-    <Toolbar
-      testID="toolbar"
-      title={breadcrumb(props.store, props.nav.selection())}
-      leading={
-        <View class="flex-row items-center gap-1">
-          <If when={props.onMenu}>
-            <IconButton testID="toolbar-menu" icon="☰" label="Menu" size="sm" onPress={props.onMenu} />
-          </If>
-          <IconButton testID="toolbar-sidebar" icon={props.tablet ? "☰" : "◧"} label={`Toggle sidebar (${shortcutLabel(SHORTCUTS.toggleSidebar())})`} size="sm" onPress={props.onToggleSidebar} />
-          <IconButton testID="toolbar-back" icon="‹" label="Back" size="sm" disabled={!props.nav.canGoBack()} onPress={props.nav.back} />
-          <IconButton testID="toolbar-forward" icon="›" label="Forward" size="sm" disabled={!props.nav.canGoForward()} onPress={props.nav.forward} />
+    <View testID="toolbar" class="h-10 flex-row items-center gap-1 border-b border-hairline bg-sidebar px-2">
+      <If when={props.windowControls}>
+        <View class="w-[68px]" />
+      </If>
+      <If when={props.onMenu}>
+        <IconButton testID="toolbar-menu" icon="☰" label="Menu" size="sm" onPress={props.onMenu} />
+      </If>
+      <View class="flex-row items-center gap-2 px-1">
+        <View class={`h-5 w-5 items-center justify-center bg-strong ${V3_RADIUS.sm}`}>
+          <Text class="font-sans text-[12px] leading-[14px] font-bold text-background">j</Text>
         </View>
-      }
-      trailing={
-        <View class="flex-row items-center gap-2">
-          <BaseButton testID="toolbar-search" accessibilityLabel="Search or run" onPress={props.shell.openPalette} class="h-7 w-56 flex-row items-center gap-2 rounded-(--radius) border border-border bg-background px-2 hover:bg-accent">
-            <Text class={`font-mono ${TEXT_SIZE.sm} text-muted-foreground`}>⌕</Text>
-            <Text class={`flex-1 ${TEXT_SIZE.sm} text-muted-foreground`}>Search or run…</Text>
-            <Text class={`font-mono ${TEXT_SIZE.xs} text-muted-foreground`}>{shortcutLabel(SHORTCUTS.palette())}</Text>
-          </BaseButton>
-          <If when={offline()}>
-            <Mono testID="toolbar-offline" size="xs" tone="muted">○ offline · reconnecting…</Mono>
-          </If>
-          <If when={!offline() && mode() && mode() !== "full"}>
-            <Mono testID="toolbar-mode" size="xs" tone="warn">{mode() ?? ""}</Mono>
-          </If>
-          <Pill testID="pill-working" glyph="◐" count={c().working} tone="info" label="working" onPress={() => props.shell.open({ kind: "view", view: "activity" })} />
-          <Pill testID="pill-needs" glyph="●" count={c().needs} tone="error" label="need you" onPress={() => props.shell.open({ kind: "view", view: "inbox" })} />
-          <Pill testID="pill-approval" glyph="◇" count={c().approval} tone="review" label="awaiting approval" onPress={() => props.shell.open({ kind: "view", view: "board" })} />
-          <If when={!props.tablet}>
-            <IconButton
-              testID="toolbar-split"
-              icon="⊟"
-              label={`Split right (${shortcutLabel(SHORTCUTS.splitRight())})`}
-              size="sm"
-              disabled={props.nav.selection()?.kind !== "agent"}
-              onPress={props.onSplit}
-            />
-          </If>
-          <IconButton testID="toolbar-inspector" icon="◨" label={`Toggle inspector (${shortcutLabel(SHORTCUTS.toggleInspector())})`} size="sm" selected={props.inspectorShown} onPress={props.onToggleInspector} />
+        <Label tone="strong" medium>jonggrang</Label>
+      </View>
+      <IconButton testID="toolbar-palette" icon="⌕" label="Search" size="sm" onPress={props.shell.openPalette} />
+      <IconButton
+        testID="toolbar-sidebar"
+        icon={props.tablet ? "☰" : "◧"}
+        label={`Toggle sidebar (${shortcutLabel(SHORTCUTS.toggleSidebar())})`}
+        size="sm"
+        onPress={props.onToggleSidebar}
+      />
+      <View class="flex-1 flex-row items-center gap-1 pl-2">
+        <If when={!props.tablet}>
+          <TabStrip store={props.store} nav={props.nav} shell={props.shell} />
+        </If>
+      </View>
+      <BaseButton
+        testID="toolbar-search"
+        accessibilityLabel="Jump to an agent or run"
+        onPress={props.shell.openPalette}
+        class={`h-7 w-64 flex-row items-center gap-2 bg-surface px-2 ${V3_RADIUS.row} hover:bg-raised`}
+      >
+        <Label size="sm" tone="faint">⌕</Label>
+        <Label class="flex-1" size="sm" tone="faint" truncate>Jump to an agent or run…</Label>
+        <View class={`h-[18px] items-center justify-center bg-raised px-1 ${V3_RADIUS.sm}`}>
+          <Text class="font-mono text-[10px] leading-[12px] text-muted-foreground">{shortcutLabel(SHORTCUTS.palette())}</Text>
         </View>
-      }
-    />
+      </BaseButton>
+      <If when={!props.tablet}>
+        <IconButton
+          testID="toolbar-split"
+          icon="◫"
+          label={`Split right (${shortcutLabel(SHORTCUTS.splitRight())})`}
+          size="sm"
+          disabled={props.nav.selection()?.kind !== "agent"}
+          onPress={props.onSplit}
+        />
+      </If>
+      <IconButton
+        testID="toolbar-inspector"
+        icon="◨"
+        label={`Toggle inspector (${shortcutLabel(SHORTCUTS.toggleInspector())})`}
+        size="sm"
+        selected={props.inspectorShown}
+        onPress={props.onToggleInspector}
+      />
+    </View>
   );
 }
 
-/** The native tab strip (§4.5): one tab per open item, then the host's tabs (0.48); hidden with one tab and no host tabs. Right-click: the item's menu. */
+/** One app tab as a rounded chip: harness, label, a "Needs you" pill (or another status mark), close. */
+function AppTabChip(props: { store: Store; nav: Nav; shell: ShellApi; id: string; items: NavItem[]; focus: number; pinned: boolean }) {
+  const first = () => props.items[0];
+  const active = () => props.nav.active() === props.id && !props.nav.activeHost();
+  const state = () => {
+    // A split tab shows its most urgent agent.
+    const states = props.items.map((i) => itemState(props.store, i));
+    return states.find((s) => s.status === "needs-you") ?? states.find((s) => s.status === "failed") ?? states[0];
+  };
+  const label = () => (props.items.length > 1 ? `${itemLabel(first())} +${props.items.length - 1}` : itemLabel(first()));
+  return (
+    <ItemContextMenu testID={`ctx-tab-${props.id}`} store={props.store} shell={props.shell} item={props.items[props.focus] ?? first()}>
+      <BaseTab
+        testID={`tab-${props.id}`}
+        selected={active()}
+        onPress={() => props.nav.active.set(props.id)}
+        accessibilityLabel={props.items.map(itemLabel).join(" | ")}
+        class={`group h-7 max-w-[220px] flex-row items-center gap-2 px-2.5 ${V3_RADIUS.row} ${active() ? "bg-raised" : "hover:bg-surface"}`}
+      >
+        <If when={state().harness}>
+          <HarnessIcon harness={state().harness!} />
+        </If>
+        <Text class={`font-sans text-[13px] leading-[18px] line-clamp-1 ${active() ? "font-medium text-strong" : "text-muted-foreground"} ${props.pinned ? "" : "italic"}`}>
+          {label()}
+        </Text>
+        <If when={state().status !== "idle"}>
+          <StatusIndicator testID={`tab-${props.id}-status`} status={state().status} showIdle={false} />
+        </If>
+        <If when={active()}>
+          <BaseButton testID={`tab-close-${props.id}`} accessibilityLabel="Close tab" onPress={() => props.nav.closeTab(props.id)} class={`h-4 w-4 items-center justify-center ${V3_RADIUS.sm} hover:bg-surface1`}>
+            <Text class={`${TEXT_SIZE.xs} text-muted-foreground`}>×</Text>
+          </BaseButton>
+        </If>
+      </BaseTab>
+    </ItemContextMenu>
+  );
+}
+
+/** The tab chips in the top bar: the app's tabs, then the host's tabs (0.48), then "+". Right-click: the item's menu. */
 export function TabStrip(props: { store: Store; nav: Nav; shell: ShellApi }) {
   return (
-    <View testID="tabstrip" class="h-8 flex-row items-end border-b border-border bg-card px-2">
-      <Tabs accessibilityLabel="Open items" class="flex-row items-end gap-0.5">
+    <View testID="tabstrip" class="flex-1 flex-row items-center gap-1">
+      <Tabs accessibilityLabel="Open items" class="flex-row items-center gap-1">
         <Each of={props.nav.appTabs()}>
-          {(t) => (
-            <ItemContextMenu testID={`ctx-tab-${t().id}`} store={props.store} shell={props.shell} item={t().items[t().focus] ?? t().items[0]}>
-              <BaseTab
-                testID={`tab-${t().id}`}
-                selected={props.nav.active() === t().id}
-                onPress={() => props.nav.active.set(t().id)}
-                accessibilityLabel={t().items.map(itemLabel).join(" | ")}
-                class="group h-7 min-w-[120px] max-w-[220px] flex-row items-center gap-1.5 rounded-t-(--radius) px-2.5 hover:bg-accent selected:bg-background"
-              >
-                <Text class={`font-mono ${TEXT_SIZE.sm} ${TONE_TEXT[itemGlyph(props.store, t().items[0]).tone]}`}>{itemGlyph(props.store, t().items[0]).glyph}</Text>
-                <Text class={`flex-1 ${TEXT_SIZE.sm} text-subtext group-selected:text-foreground line-clamp-1 ${t().pinned ? "" : "italic"}`}>
-                  {t().items.length > 1 ? `${itemLabel(t().items[0])} +${t().items.length - 1}` : itemLabel(t().items[0])}
-                </Text>
-                <BaseButton testID={`tab-close-${t().id}`} accessibilityLabel="Close tab" onPress={() => props.nav.closeTab(t().id)} class="h-4 w-4 items-center justify-center rounded-sm hover:bg-surface1">
-                  <Text class={`${TEXT_SIZE.xs} text-muted-foreground`}>×</Text>
-                </BaseButton>
-              </BaseTab>
-            </ItemContextMenu>
-          )}
+          {(t) => <AppTabChip store={props.store} nav={props.nav} shell={props.shell} id={t().id} items={t().items} focus={t().focus} pinned={t().pinned} />}
         </Each>
       </Tabs>
       <If when={hostTabsOn(props.store)}>
         <HostTabs store={props.store} nav={props.nav} />
       </If>
+      <IconButton testID="tab-new" icon="+" label="New tab" size="sm" onPress={props.shell.openPalette} />
+    </View>
+  );
+}
+
+/** One status-bar count: drawn mark + text; hidden at zero. */
+function Count(props: { testID: string; n: number; label: string; status: V3Status }) {
+  return (
+    <If when={props.n > 0}>
+      <View testID={props.testID} accessibilityLabel={`${props.n} ${props.label}`} class="flex-row items-center gap-1.5">
+        <If
+          when={props.status === "working" || props.status === "done"}
+          else={<Pill label={`${props.n} ${props.label}`} tone={props.status === "failed" ? "red" : "amber"} />}
+        >
+          <StatusIndicator status={props.status} />
+          <Label size="sm" tone="muted">{`${props.n} ${props.label}`}</Label>
+        </If>
+      </View>
+    </If>
+  );
+}
+
+/** The bottom status bar: `devbox · app · main`, then working / done / failed / needs you. */
+export function StatusBar(props: { store: Store; shell: ShellApi }) {
+  const s = props.store;
+  const c = () => v3Counts(s);
+  const where = () => [s.conn().machine, currentProjectName(s), currentBranch(s)].filter(Boolean).join(" · ") || "not connected";
+  const offline = () => s.conn().machine !== null && !s.online();
+  const mode = () => s.mode();
+  return (
+    <View testID="statusbar" class="h-7 flex-row items-center gap-3 border-t border-hairline bg-sidebar px-3">
+      <Label testID="status-where" size="sm" tone="faint" truncate>{where()}</Label>
+      <If when={offline()}>
+        <Label testID="status-offline" size="sm" tone="amber">offline · reconnecting…</Label>
+      </If>
+      <If when={!offline() && mode() && mode() !== "full"}>
+        <Pill testID="status-mode" label={mode() ?? ""} tone="neutral" />
+      </If>
+      <View class="flex-1" />
+      <BaseButton testID="status-counts" accessibilityLabel="Open the Inbox" onPress={() => props.shell.open({ kind: "view", view: "inbox" })} class="flex-row items-center gap-3">
+        <Count testID="status-working" n={c().working} label="working" status="working" />
+        <Count testID="status-done" n={c().done} label="done" status="done" />
+        <Count testID="status-failed" n={c().failed} label="failed" status="failed" />
+        <Count testID="status-needs" n={c().needs} label="needs you" status="needs-you" />
+      </BaseButton>
     </View>
   );
 }
@@ -175,7 +238,7 @@ export function MainArea(props: { store: Store; nav: Nav; shell: ShellApi; singl
           </Each>
         }
       >
-        <ResizablePanelGroup testID="splits" axis={tab()?.axis ?? "horizontal"} handleClass="bg-border" handleAccessibilityLabel="Resize split">
+        <ResizablePanelGroup testID="splits" axis={tab()?.axis ?? "horizontal"} handleClass="bg-hairline" handleAccessibilityLabel="Resize split">
           <Each of={items()}>
             {(item, i) => (
               <ResizablePanel minSize={200}>
@@ -184,7 +247,7 @@ export function MainArea(props: { store: Store; nav: Nav; shell: ShellApi; singl
                     testID={`split-header-${i()}`}
                     accessibilityLabel={itemLabel(item())}
                     onPress={() => props.nav.focusIndex(i())}
-                    class={`h-7 flex-row items-center gap-1.5 border-b border-border px-2 ${tab()?.focus === i() ? "border-t-2 border-t-ring" : ""}`}
+                    class={`h-7 flex-row items-center gap-1.5 border-b border-hairline px-2 ${tab()?.focus === i() ? "bg-surface" : ""}`}
                   >
                     <Text class={`font-mono ${TEXT_SIZE.sm} ${TONE_TEXT[itemGlyph(props.store, item()).tone]}`}>{itemGlyph(props.store, item()).glyph}</Text>
                     <Text class={`flex-1 ${TEXT_SIZE.sm} text-foreground line-clamp-1`}>{itemLabel(item())}</Text>
@@ -221,7 +284,7 @@ export function OverlayPanel(props: { side: "left" | "right"; testID: string; on
       <If when={props.side === "right"}>
         <BaseButton testID={`${props.testID}-scrim`} accessibilityLabel="Close" onPress={props.onClose} class="flex-1 bg-crust/40" />
       </If>
-      <View testID={props.testID} class={`w-80 flex-col bg-sidebar ${props.side === "left" ? "border-r" : "border-l"} border-border`}>
+      <View testID={props.testID} class={`w-80 flex-col bg-sidebar ${props.side === "left" ? "border-r" : "border-l"} border-hairline`}>
         {props.children}
       </View>
       <If when={props.side === "left"}>
@@ -241,15 +304,12 @@ export function DesktopBody(props: {
   inspectorDocked: boolean;
 }) {
   return (
-    <ResizablePanelGroup testID="desktop-panels" class="flex-1" handleClass="bg-sidebar-border" handleAccessibilityLabel="Resize panel">
+    <ResizablePanelGroup testID="desktop-panels" class="flex-1" handleClass="bg-hairline" handleAccessibilityLabel="Resize panel">
       <ResizablePanel size={240} minSize={200} maxSize={360} fixed visible={props.nav.sidebarOpen()}>
         {props.sidebar}
       </ResizablePanel>
       <ResizablePanel minSize={560}>
         <View class="flex-1 flex-col">
-          <If when={props.nav.tabs().length > 1 || hostTabsOn(props.store)}>
-            <TabStrip store={props.store} nav={props.nav} shell={props.shell} />
-          </If>
           <MainArea store={props.store} nav={props.nav} shell={props.shell} />
         </View>
       </ResizablePanel>
