@@ -18,6 +18,7 @@ import {
   type MenuEntry,
 } from "../../ui";
 import type { NavItem, ShellApi } from "../types";
+import { ConfirmDialog, stopSpec, type ConfirmSpec } from "./ConfirmDialog";
 import type { PaneController } from "./controller";
 import { agentOf, lastLine, paneLabel, paneStatus } from "./model";
 import { PaneView } from "./PaneView";
@@ -34,7 +35,7 @@ export const SWIPE_MIN = 48;
 
 const MORE: MenuEntry[] = [
   { id: "restart", label: "Restart agent" },
-  { id: "stop", label: "Stop agent", destructive: true },
+  { id: "stop", label: "Stop agent…", destructive: true },
   { id: "zoom", label: "Zoom on host", separator: true },
   { id: "task", label: "Open task" },
   { id: "copy", label: "Copy screen" },
@@ -46,6 +47,8 @@ export function LivePane(props: LivePaneProps) {
   const mapOpen = signal(false);
   const draft = signal("");
   const sending = signal(false);
+  const sendError = signal<string | null>(null);
+  const confirm = signal<ConfirmSpec | null>(null);
   const ctrl = signal(false);
 
   const onKey = (k: string) => {
@@ -59,16 +62,21 @@ export function LivePane(props: LivePaneProps) {
   const submit = async () => {
     if (sending()) return;
     sending.set(true);
-    const ok = await c.prompt(draft());
-    sending.set(false);
-    if (ok) {
-      draft.set("");
-      composeOpen.set(false);
+    sendError.set(null);
+    try {
+      if (await c.prompt(draft())) {
+        draft.set("");
+        composeOpen.set(false);
+      }
+    } catch (e) {
+      sendError.set(e instanceof Error ? e.message : String(e));
+    } finally {
+      sending.set(false);
     }
   };
   const onMore = (id: string) => {
     if (id === "restart") c.restart();
-    else if (id === "stop") c.stop();
+    else if (id === "stop") confirm.set(stopSpec(c.label(), c.task()?.id, c.stop));
     else if (id === "zoom") c.zoom();
     else if (id === "task") props.shell.open({ kind: "view", view: "board", project: c.pane()?.project ?? null });
     else if (id === "copy") void Clipboard.writeText(c.text());
@@ -156,7 +164,12 @@ export function LivePane(props: LivePaneProps) {
           value={draft()}
           onChange={(e) => draft.set(e.value)}
         />
+        <If when={sendError()}>
+          <Mono testID="compose-error" size="xs" tone="error">{`✖ ${sendError()}`}</Mono>
+        </If>
       </BottomSheet>
+
+      <ConfirmDialog spec={confirm()} onClose={() => confirm.set(null)} />
 
       <Sheet testID="pane-map" side="bottom" open={mapOpen()} onClose={() => mapOpen.set(false)} title="Panes in this tab">
         <View class="flex-row flex-wrap gap-2">

@@ -16,6 +16,7 @@ import {
   type MenuEntry,
 } from "../../ui";
 import type { NavItem, ShellApi } from "../types";
+import { ConfirmDialog, stopSpec, type ConfirmSpec } from "./ConfirmDialog";
 import type { PaneController } from "./controller";
 import { paneItem, paneLabel } from "./model";
 import { PaneView } from "./PaneView";
@@ -29,7 +30,7 @@ export interface AgentViewProps {
 
 const AGENT_MENU: MenuEntry[] = [
   { id: "restart", label: "Restart Agent" },
-  { id: "stop", label: "Stop Agent", destructive: true },
+  { id: "stop", label: "Stop Agent…", destructive: true },
   { id: "zoom", label: "Zoom on Host", separator: true },
   { id: "copy", label: "Copy Pane Id" },
 ];
@@ -43,6 +44,8 @@ export function AgentView(props: AgentViewProps) {
   const composerOpen = signal(true);
   const draft = signal("");
   const sending = signal(false);
+  const sendError = signal<string | null>(null);
+  const confirm = signal<ConfirmSpec | null>(null);
   const item = props.item;
   const where = () => {
     const parts: string[] = [];
@@ -61,13 +64,18 @@ export function AgentView(props: AgentViewProps) {
   const submit = async () => {
     if (sending()) return;
     sending.set(true);
-    const ok = await c.prompt(draft());
-    sending.set(false);
-    if (ok) draft.set("");
+    sendError.set(null);
+    try {
+      if (await c.prompt(draft())) draft.set("");
+    } catch (e) {
+      sendError.set(e instanceof Error ? e.message : String(e));
+    } finally {
+      sending.set(false);
+    }
   };
   const onMenu = (id: string) => {
     if (id === "restart") c.restart();
-    else if (id === "stop") c.stop();
+    else if (id === "stop") confirm.set(stopSpec(c.label(), c.task()?.id, c.stop));
     else if (id === "zoom") c.zoom();
     else if (id === "copy") {
       const p = c.pane();
@@ -174,6 +182,11 @@ export function AgentView(props: AgentViewProps) {
           <Button testID="composer-send" label="Send" keyHint="⏎" variant="primary" size="sm" busy={sending()} disabled={!draft().trim()} onPress={() => void submit()} />
         </View>
       </If>
+      <If when={sendError() && composerOpen() && c.pane()}>
+        <Mono testID="composer-error" class="bg-card px-3 pb-2" size="xs" tone="error">{`✖ ${sendError()}`}</Mono>
+      </If>
+
+      <ConfirmDialog spec={confirm()} onClose={() => confirm.set(null)} />
     </View>
   );
 }

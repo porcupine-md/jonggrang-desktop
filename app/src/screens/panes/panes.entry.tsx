@@ -39,6 +39,9 @@ function Controls() {
       <View testID="ctl-text" role="button" onPress={() => mock.setPaneText("w1:p2", "worker-1: all tests pass\n")}>
         <Text class="text-foreground">text</Text>
       </View>
+      <View testID="ctl-fail-prompt" role="button" onPress={() => (mock.failures.agentPrompt = "worker-1 is not running")}>
+        <Text class="text-foreground">failprompt</Text>
+      </View>
       <View testID="ctl-readonly" role="button" onPress={() => mock.setConn({ mode: "read-only" })}>
         <Text class="text-foreground">ro</Text>
       </View>

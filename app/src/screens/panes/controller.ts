@@ -130,21 +130,19 @@ export function createPaneController(store: Store, item: () => NavItem) {
       const t = task();
       if (t) store.reviewApprove(t.id).catch(ignore);
     },
-    /** Composer: agent_prompt for agents, pane_send + Enter for shells. */
+    /** Composer: agent_prompt for agents, pane_send + Enter for shells.
+     *  False when there is nothing to send; a host error rejects (shown by the composer). */
     prompt: async (body: string): Promise<boolean> => {
       const p = pane();
       const t = body.trim();
       if (!p || !t) return false;
-      try {
-        if (isAgent()) await store.agentPrompt(label(), t);
-        else await store.paneSend(p.id, t, true);
-        return true;
-      } catch {
-        return false;
-      }
+      if (isAgent()) await store.agentPrompt(label(), t);
+      else await store.paneSend(p.id, t, true);
+      return true;
     },
     restart: () => store.agentRestart(label()).catch(ignore),
-    stop: () => store.agentStop(label()).catch(ignore),
+    /** Rejects on a host error: the confirm dialog shows it. */
+    stop: () => store.agentStop(label()),
     zoom: () => {
       const p = pane();
       if (p) store.paneZoom(p.id, "toggle").catch(ignore);

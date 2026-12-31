@@ -110,3 +110,60 @@ test("phone: live pane, key bar, compose sheet, swipe and pane map", async () =>
   await app.press("id:map-w1-p1");
   expect(app.texts("id:live-name")).toContain("lead");
 });
+
+test("desktop: Stop Agent… confirms first; cancel keeps the agent", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
+  await app.waitFor("id:agent-actions");
+  await app.press("id:action-more");
+  await app.press("label:Stop Agent…");
+  await app.waitFor("id:confirm-dialog");
+  expect(app.texts("id:confirm-title").join("")).toBe("Stop worker-1?");
+  expect(app.texts("id:confirm-message").join("")).toContain("api-auth");
+  expect(app.texts("id:confirm-message").join("")).toContain("loses its context");
+  await app.press("id:confirm-cancel");
+  expect(app.shows("id:confirm-dialog")).toBe(false);
+  expect(await calls(app)).not.toContain("agentStop");
+  // Again, and confirm.
+  await app.press("id:action-more");
+  await app.press("label:Stop Agent…");
+  await app.waitFor("id:confirm-dialog");
+  await app.press("id:confirm-ok");
+  await app.waitUntil(() => !app.shows("id:confirm-dialog"));
+  expect(await calls(app)).toContain('agentStop(["worker-1"');
+});
+
+test("desktop: a refused prompt shows the error and keeps the draft", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
+  await app.waitFor("id:composer-input");
+  await app.press("id:ctl-fail-prompt");
+  await app.type("id:composer-input", "run the tests");
+  await app.press("id:composer-send");
+  await app.waitFor("id:composer-error");
+  expect(app.texts("id:composer-error").join("")).toContain("worker-1 is not running");
+});
+
+test("phone: Stop agent… confirms; a refused compose shows the error", async () => {
+  const app = await open(ENTRY, { width: 390, height: 844 });
+  await app.waitFor("id:keybar");
+  await app.press("id:live-more");
+  await app.press("label:Stop agent…");
+  await app.waitFor("id:confirm-dialog");
+  expect(app.texts("id:confirm-title").join("")).toBe("Stop worker-1?");
+  await app.press("id:confirm-cancel");
+  expect(await calls(app)).not.toContain("agentStop");
+  await app.press("id:live-more");
+  await app.press("label:Stop agent…");
+  await app.waitFor("id:confirm-dialog");
+  await app.press("id:confirm-ok");
+  await app.waitUntil(() => !app.shows("id:confirm-dialog"));
+  expect(await calls(app)).toContain('agentStop(["worker-1"');
+  // Compose sheet with a refused prompt: the sheet stays open with the error.
+  await app.press("id:ctl-fail-prompt");
+  await app.press("id:keybar-compose");
+  await app.waitFor("id:compose-input");
+  await app.type("id:compose-input", "hello");
+  await app.press("id:compose-send");
+  await app.waitFor("id:compose-error");
+  expect(app.texts("id:compose-error").join("")).toContain("worker-1 is not running");
+  expect(app.shows("id:compose-input")).toBe(true);
+});
