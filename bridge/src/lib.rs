@@ -1,0 +1,59 @@
+//! # jg-bridge
+//!
+//! A UI-friendly async layer over [`jonggrang_sdk`] for the native jonggrang
+//! desktop app. No UI code: the app calls these from its own runtime
+//! (tokio) and renders what they return.
+//!
+//! - [`Bridge`]: the device key and paired machines (jonggrang's tunnel dir
+//!   by default), pairing by ticket + code, by `jonggrang://pair` URI, or by
+//!   lite address, and connecting.
+//! - [`Connection`]: a reconnecting connection, publishing [`ConnState`]
+//!   (connecting / online / offline / revoked / not paired / mode too low)
+//!   and the current [`Remote`] on watch channels. Its logic is the pure
+//!   state machine [`Fsm`].
+//! - [`Remote`]: typed snapshot calls (board, tasks, agents, reviews, candi
+//!   workspaces/tabs/panes, pane text, diffs, files, memory) and actions
+//!   (tasks, agents, reviews, pane input), plus [`Remote::subscribe`] for
+//!   events as typed [`Event`]s with cursor and reset handling.
+//! - [`Transport`]: the seam to the wire; [`MockTransport`] answers from
+//!   canned replies for tests.
+//!
+//! ```no_run
+//! # async fn demo() -> jg_bridge::Result<()> {
+//! use jg_bridge::{Bridge, ConnectOptions, EventFilter};
+//!
+//! let bridge = Bridge::open_default("jonggrang-desktop")?;
+//! let conn = bridge.connection("work", ConnectOptions::default())?;
+//! let remote = conn.wait_online().await?.with_project("my-app");
+//! let mut events = remote.subscribe(EventFilter::default(), None);
+//! let board = remote.team_status().await?;
+//! println!("{} tasks", board.tasks.len());
+//! while let Some(batch) = events.next().await {
+//!     let batch = batch?;
+//!     if batch.reset { /* re-fetch the snapshot */ }
+//!     for e in batch.events { println!("{e:?}"); }
+//! }
+//! # Ok(()) }
+//! ```
+
+mod bridge;
+mod conn;
+mod events;
+mod remote;
+mod transport;
+
+pub use bridge::{Bridge, MachineEntry, PairOffer};
+pub use conn::{
+    effective_mode, is_connection_error, Backoff, ConnState, ConnectOptions, Connected,
+    Connection, Connector, Effect, Fsm, Input, SdkConnector,
+};
+pub use events::{
+    CandiAction, Event, EventBatch, EventFilter, LedgerEvent, LedgerFamily, Subscription,
+};
+pub use remote::{Remote, Snapshot};
+pub use transport::{BoxFut, MockReply, MockTransport, SdkTransport, Transport, TransportKind};
+
+/// The SDK, for its argument structs (`api::TaskAddArgs`, ...) and types.
+pub use jonggrang_sdk;
+pub use jonggrang_sdk::api;
+pub use jonggrang_sdk::{Error, Machine, Mode, Result, Value};

@@ -1,0 +1,100 @@
+jg-bridge: gaps in jonggrang-sdk / the operator API for a fully native UI
+==========================================================================
+
+What a native desktop UI needs that the SDK (jonggrang-sdk 0.47, client
+protocol 1) or the operator API (docs/api.md) does not offer today. Each
+entry: the gap, what the bridge does meanwhile, what would close it.
+
+TERMINAL / PANES
+----------------
+1. No per-pane live output stream. pane_read returns a snapshot of plain
+   text (no ANSI colours or attributes, no cursor position, no alternate
+   screen state); a native pane view can only poll it. The only live stream
+   is Session::terminal, which is the whole composited candi UI (one
+   terminal for all panes), not one pane, and only over iroh.
+   Bridge: Remote::pane_read (polling). Needed: a pane output stream
+   (raw PTY bytes with ANSI, or cell grid deltas) per pane id, with resize.
+2. Terminal is not served over the lite transport (Session::terminal fails).
+   A LAN/VPN-only machine gets no terminal at all.
+3. pane_read has no paging (only `lines` from the end, or `screen`):
+   scrolling back through a long history needs an offset/cursor.
+4. pane_keys key names are not enumerated in the spec (which names are
+   valid: ctrl+c, enter, up, f1 ...?). A native key mapper needs the list.
+
+LAYOUT
+------
+5. No layout geometry in control mode: pane_list/tab_list give ids, titles
+   and focus but no split tree, sizes/positions, zoom state or the tab's
+   layout preset. A native UI cannot reproduce candi's arrangement; it can
+   only apply presets (layout, layout_apply). Needed: a layout tree per tab
+   (splits with direction and ratio, leaf pane ids, zoomed pane).
+6. PaneInfo.agent is an untyped Value; the pane <-> agent mapping (which
+   pane shows which agent id) should be typed, and AgentSummary should name
+   its pane.
+
+EVENTS
+------
+7. No program status in events: nothing says a pane's foreground process
+   started/exited (exit code), its title or cwd changed, or a shell is busy
+   vs idle. Only pane.agent_status_changed (agents) and pane.output_matched
+   (a one-shot regex) exist.
+8. No pane.output events (there is no "new output in pane X" signal, so
+   polling pane_read cannot be driven by events either).
+9. Events are long-poll only (events_wait, at most 60 s per call), not
+   server push: protocol 1 has no server->client notifications (the SDK's
+   read loop drops them). Each long-poll ties up a request.
+10. The SDK's own Operator::events stream drops `reset`, so a client cannot
+    tell it missed events. Bridge: reimplemented on events_wait
+    (Remote::subscribe) and surfaces EventBatch::reset.
+11. Ledger events carry ids only: after any task.*/agent.*/lease.* event the
+    UI must re-fetch team_status (no delta / patch / new state in `data`).
+12. Event filter takes one project (or all in scope); no list of projects.
+    The cursor is opaque with no documented retention, so after a long
+    disconnect `reset` is the only signal.
+13. No events for project open/close or team up/down beyond operator.*
+    (whose `data` shape is undocumented), and none for host notifications
+    (the `notify` tool, confirm prompts).
+
+MODES / CONNECTION
+------------------
+14. initialize does not report the granted mode. After the host changes it
+    (ModeChanged close) the client only learns the new mode by guessing from
+    tools/list. Bridge: effective_mode() infers read-only vs write from the
+    listed tools; full vs control cannot be told apart (candi_call is only
+    listed when the host enables it). Needed: `mode` in the initialize
+    result (and in the ModeChanged close reason, machine-readable).
+15. machines.json stores one transport per host: a host reachable both by
+    iroh and lite has no place for its lite addresses, and an iroh pairing
+    URI carries no lite addrs. Bridge: keeps lite fallbacks in its own
+    lite-fallbacks.json and lite machines in its own dir (the CLI cannot
+    dial lite machines).
+16. No host info call: host name, jonggrang version, OS, uptime, other
+    paired devices. The UI can only show the label chosen at pairing.
+17. Error is not Clone and tool refusals are free text: no machine-readable
+    codes (confirm denied vs project not found vs bad argument). Bridge:
+    clone_error() copies by variant.
+
+PAIRING / CONFIRMS
+------------------
+18. Client::pair blocks until the host approves or times out: no progress
+    ("waiting for approval", "denied") and no cancel except dropping the
+    future.
+19. Control-mode confirm tools (team_down, task_cancel, ...) block up to
+    ~150 s while the host user decides; nothing tells the client a confirm
+    is pending (no id, no event), so the UI can only show a spinner.
+
+TYPED RESULTS
+-------------
+20. Untyped (serde_json::Value) results in the spec: memory_search,
+    memory_get, agent_add/stop/restart/prompt, task_retry, team_get,
+    BoardStatus.approvals, PaneInfo.agent. Reviews have no tool of their
+    own: Remote::reviews is task_list(status=approval), with no review lanes
+    or reviewer per lane.
+21. AgentSummary lacks the current task, model/harness details and
+    cost/token use beyond context_used.
+
+FILES
+-----
+22. No directory listing / file tree and no git status: only files_read of
+    a known path. diff is plain unified text (no structured hunks or file
+    list), size-limited by max_bytes with no way to page.
