@@ -1,15 +1,63 @@
-// Placeholder entry for overlays (dialogs, sheets, toasts; §4.8, §5.8): the
-// shell mounts <Overlays> once over the whole window. The overlays task
-// replaces the body; keep the export name and props stable.
+// Window-level overlays (§4.8, §5.7, §5.8), mounted once over the window by
+// the shell: the Cmd/Ctrl+K palette (Go to Anything), the sessions/projects
+// switcher and the Keyboard Shortcuts sheet. Context menus wrap rows in place
+// (<ItemContextMenu>). Open them through a controller: the app-wide `overlays`
+// (overlays.openPalette(), openGoToAgent(), openSessions(), openShortcuts()).
+//
+// Shell wiring: pass `menu={() => buildMenu(cmds())}` so the palette lists
+// every menu command and the sheet shows the live key map, and point the
+// Help ▸ Keyboard Shortcuts / Cmd+P items at `overlays.openShortcuts` /
+// `overlays.openGoToAgent`.
+import type { MenuItem } from "nsh/desktop";
 import type { Store } from "../../store";
 import type { ShellApi } from "../types";
+import { overlays, type OverlayController } from "./controller";
+import type { PaletteCommand } from "./entries";
+import { GoToAnything } from "./GoToAnything";
+import { SessionsSwitcher } from "./SessionsSwitcher";
+import { ShortcutsSheet } from "./ShortcutsSheet";
 
 export interface OverlaysProps {
   store: Store;
   shell: ShellApi;
+  /** Defaults to the app-wide `overlays`. */
+  controller?: OverlayController;
+  /** The shell's application menu (its key map). */
+  menu?: () => readonly (MenuItem | null | undefined | false)[];
+  /** Extra palette commands from the shell. */
+  commands?: () => PaletteCommand[];
 }
 
-/** Window-level overlays: toasts, New Agent/Task dialogs, confirmations. Renders nothing yet. */
-export function Overlays(_props: OverlaysProps) {
-  return null;
+export function Overlays(props: OverlaysProps) {
+  const c = () => props.controller ?? overlays;
+  const menu = () => props.menu?.() ?? [];
+  const state = () => c().current();
+  return (
+    <>
+      <If when={state()?.kind === "palette"}>
+        <GoToAnything
+          store={props.store}
+          shell={props.shell}
+          controller={c()}
+          menu={menu()}
+          commands={props.commands?.()}
+          initialQuery={(state() as { query?: string } | null)?.query ?? ""}
+          onClose={c().close}
+        />
+      </If>
+      <If when={state()?.kind === "sessions"}>
+        <SessionsSwitcher store={props.store} shell={props.shell} onClose={c().close} />
+      </If>
+      <ShortcutsSheet open={state()?.kind === "shortcuts"} menu={menu()} onClose={c().close} />
+    </>
+  );
 }
+
+export { overlays, createOverlayController, PREFIXES, type OverlayController, type OverlayState, type Prefix } from "./controller";
+export { paletteEntries, visibleEntries, seenPaths, type PaletteCommand, type PaletteEntry, type EntryContext } from "./entries";
+export { formatShortcut, shortcutGroups, menuCommands, filterGroups, type ShortcutGroup, type ShortcutRow, type MenuCommand } from "./keymap";
+export { menuEntries, runMenu, isShell, type MenuContext } from "./menus";
+export { GoToAnything, type GoToAnythingProps } from "./GoToAnything";
+export { SessionsSwitcher, switchEntries, type SessionsSwitcherProps } from "./SessionsSwitcher";
+export { ShortcutsSheet, type ShortcutsSheetProps } from "./ShortcutsSheet";
+export { ItemContextMenu, type ItemContextMenuProps } from "./ItemContextMenu";

@@ -1,0 +1,61 @@
+// Right-click / long-press menu for an agent, shell pane, project or machine
+// (§5.8). Screens and the sidebar wrap a row in it:
+//   <ItemContextMenu store={store} shell={shell} item={item}>{row}</ItemContextMenu>
+// Built on base ContextMenu: `items` is the iOS/Android system menu, the drawn
+// children are the menu on desktops (ui's ContextMenu passes only `items`).
+import { Text, type JSX } from "nsh";
+import { ContextMenu, MenuItem, MenuSeparator, type MenuButtonItem } from "nsh/base";
+import type { Store } from "../../store";
+import { TEXT_SIZE, type MenuEntry } from "../../ui";
+import { itemLabel, type NavItem, type ShellApi } from "../types";
+import { menuEntries, runMenu } from "./menus";
+
+export interface ItemContextMenuProps {
+  store: Store;
+  shell: ShellApi;
+  item: NavItem;
+  children: JSX.Element;
+  testID?: string;
+}
+
+const toButtonItems = (list: MenuEntry[]): MenuButtonItem[] =>
+  list.map((m) => ({ id: m.id, label: m.label, destructive: m.destructive, disabled: m.disabled }));
+
+export function ItemContextMenu(props: ItemContextMenuProps) {
+  const entries = () => menuEntries(props, props.item);
+  const choose = (id: string) => void runMenu(props, props.item, id);
+  return (
+    <ContextMenu
+      testID={props.testID}
+      title={itemLabel(props.item)}
+      items={toButtonItems(entries())}
+      onSelect={(e) => choose(e.id)}
+      popupClass="min-w-48 flex-col rounded-(--radius) border border-ring bg-popover py-1 shadow-md"
+      trigger={props.children}
+    >
+      <Each of={entries()}>
+        {(m) => (
+          <>
+            <If when={m().separator}>
+              <MenuSeparator class="my-1 h-px bg-border" />
+            </If>
+            <MenuItem
+              testID={props.testID ? `${props.testID}-${m().id}` : undefined}
+              disabled={m().disabled}
+              destructive={m().destructive}
+              accessibilityLabel={m().label}
+              onSelect={() => choose(m().id)}
+              class="group h-6 flex-row items-center px-3 focus:bg-primary hover:bg-primary"
+            >
+              <Text
+                class={`${TEXT_SIZE.sm} ${m().destructive ? "text-destructive" : "text-popover-foreground"} group-focus:text-primary-foreground group-hover:text-primary-foreground`}
+              >
+                {m().label}
+              </Text>
+            </MenuItem>
+          </>
+        )}
+      </Each>
+    </ContextMenu>
+  );
+}

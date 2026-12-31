@@ -1,0 +1,131 @@
+// Overlays over the mock store: palette, sessions switcher, shortcuts sheet, context menus.
+import { expect, open, test } from "nsh/test";
+
+const ENTRY = "./overlays.entry.tsx";
+const desktop = { width: 1200, height: 900, platform: "linux" as const };
+
+async function connected(opts: object = desktop) {
+  const app = await open(ENTRY, opts);
+  await app.waitUntil(() => app.texts("id:agents").join("").includes("worker-1"));
+  return app;
+}
+
+const log = (app: { texts(s: string): string[] }) => app.texts("id:log").join("\n");
+
+test("palette lists agents, shells, tasks, files, projects, machines and commands", async () => {
+  const app = await connected();
+  await app.press("id:btn-palette");
+  await app.waitFor("id:goto");
+  const t = app.texts("id:goto").join(" ");
+  for (const s of ["worker-1", "zsh", "login-form", "src/login/**", "app", "devbox", "Board", "Search Memory…"]) expect(t).toContain(s);
+  await app.press("id:goto >> text:worker-2");
+  await app.waitFor("id:goto", { state: "gone" });
+  expect(log(app)).toContain("open agent:devbox:app:worker-2 pin");
+});
+
+test("palette: '>' lists commands with their shortcuts", async () => {
+  const app = await connected();
+  await app.press("id:btn-commands");
+  await app.waitFor("id:goto");
+  const t = app.texts("id:goto").join(" ");
+  for (const s of ["Toggle Inspector", "Toggle Sidebar", "Keyboard Shortcuts", "Switch Session or Project…", "Inbox"]) expect(t).toContain(s);
+  expect(t).not.toContain("worker-1");
+  // Menu commands carry their shortcut, formatted for Linux.
+  expect(t).toContain("Ctrl+Shift+B");
+  expect(t).toContain("Ctrl+Alt+I");
+});
+
+test("palette: recent first, prefix scopes, split toggle, commands run", async () => {
+  const app = await connected();
+  await app.press("id:btn-palette");
+  await app.press("id:goto >> text:worker-1");
+  await app.press("id:btn-palette");
+  expect(app.texts("id:goto").join(" ")).toContain("RECENT");
+  await app.press("id:goto-split");
+  await app.press("id:goto >> text:worker-2");
+  expect(log(app)).toContain("open agent:devbox:app:worker-2 split");
+
+  // Go to Agent… pre-fills "@": only agents and shells.
+  await app.press("id:btn-agent");
+  const t = app.texts("id:goto").join(" ");
+  expect(t).toContain("worker-1");
+  expect(t).not.toContain("login-form");
+  expect(t).not.toContain("Toggle Inspector");
+  await app.press("id:goto >> text:zsh");
+  expect(log(app)).toContain("open agent:devbox::zsh pin");
+
+  // Commands: shell extras and menu items run their handlers.
+  await app.press("id:btn-commands");
+  await app.press("id:goto >> text:Toggle Inspector");
+  expect(log(app)).toContain("cmd inspector");
+  await app.press("id:btn-commands");
+  await app.press("id:goto >> text:Machines › devbox");
+  expect(log(app)).toContain("menu machine devbox");
+
+  // A task opens the board.
+  await app.press("id:btn-palette");
+  await app.press("id:goto >> text:login-form Login form");
+  expect(log(app)).toContain("open view:board:app pin");
+
+  // Keyboard Shortcuts from the palette.
+  await app.press("id:btn-commands");
+  await app.press("id:goto >> text:Keyboard Shortcuts");
+  await app.waitFor("id:shortcuts-list");
+});
+
+test("shortcuts sheet: generated from the menu, grouped and searchable", async () => {
+  const app = await connected();
+  await app.press("id:btn-shortcuts");
+  await app.waitFor("id:shortcuts-list");
+  expect(app.shows("id:shortcuts-group-view")).toBe(true);
+  expect(app.shows("id:shortcuts-group-go")).toBe(true);
+  expect(app.shows("id:shortcuts-group-help")).toBe(true);
+  // Roles with no label/shortcut leave Edit out.
+  expect(app.shows("id:shortcuts-group-edit")).toBe(false);
+  expect(app.texts("id:shortcut-toggle-sidebar").join(" ")).toContain("Ctrl+Shift+B");
+  expect(app.texts("id:shortcut-go-to-anything").join(" ")).toContain("Ctrl+K");
+  await app.type("id:shortcuts-search", "split");
+  expect(app.shows("id:shortcut-split-right")).toBe(true);
+  expect(app.shows("id:shortcut-toggle-sidebar")).toBe(false);
+  await app.clear("id:shortcuts-search");
+  await app.type("id:shortcuts-search", "zzz");
+  expect(app.shows("id:shortcuts-empty")).toBe(true);
+});
+
+test("sessions switcher: projects by session, then machines", async () => {
+  const app = await connected();
+  await app.press("id:btn-sessions");
+  await app.waitFor("id:sessions");
+  await app.waitUntil(() => app.texts("id:sessions").join(" ").toUpperCase().includes("SESSION MAIN"));
+  const t = app.texts("id:sessions").join(" ");
+  expect(t).toContain("app");
+  expect(t).toContain("devbox");
+  await app.press("id:sessions >> text:app");
+  expect(log(app)).toContain("open view:board:app pin");
+});
+
+test("agent context menu: open, split, inspect, actions", async () => {
+  const app = await connected();
+  await app.rightClick("id:row-worker-1");
+  await app.waitFor("text:Show in Inspector");
+  await app.press("text:Show in Inspector");
+  expect(log(app)).toContain("inspect agent:devbox:app:worker-1");
+  await app.rightClick("id:row-worker-1");
+  await app.waitFor("text:Open as Split");
+  await app.press("text:Open as Split");
+  expect(log(app)).toContain("open agent:devbox:app:worker-1 split");
+  await app.rightClick("id:row-worker-1");
+  await app.waitFor("text:Open in New Tab");
+  const labels = app.texts().join(" ");
+  for (const s of ["Open in New Tab", "Send Esc", "Restart", "Stop…", "Open Task login-form", "Copy Pane ID"]) expect(labels).toContain(s);
+  await app.press("text:Open Task login-form");
+  expect(log(app)).toContain("open view:board:app pin");
+});
+
+test("phone: palette is full screen", async () => {
+  const app = await connected({ width: 390, height: 844 });
+  await app.press("id:btn-palette");
+  await app.waitFor("id:goto");
+  expect(app.shows("id:goto-split")).toBe(false);
+  expect(app.layout("id:overlay-palette")?.width).toBe(390);
+});
