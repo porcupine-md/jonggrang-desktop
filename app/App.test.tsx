@@ -13,3 +13,13 @@ test("desktop width: toolbar and sidebar", async () => {
   expect(app.shows("id:sidebar")).toBe(true);
   expect(app.shows("id:bottombar")).toBe(false);
 });
+
+test("dark by default under a light system; the stored choice applies", async () => {
+  const desktop = { width: 1200, height: 800, platform: "linux" as const };
+  const app = await open("./App.tsx", { ...desktop, colorScheme: "light" });
+  expect(app.viewStyle("id:shell")?.backgroundColor).toBe("#1e1e2eff");
+  const light = await open("./App.tsx", { ...desktop, colorScheme: "dark", storage: { "jonggrang.theme": "light" } });
+  await light.waitUntil(() => light.viewStyle("id:shell")?.backgroundColor === "#e6e9efff");
+  const system = await open("./App.tsx", { ...desktop, colorScheme: "light", storage: { "jonggrang.theme": "system" } });
+  await system.waitUntil(() => system.viewStyle("id:shell")?.backgroundColor === "#e6e9efff");
+});
