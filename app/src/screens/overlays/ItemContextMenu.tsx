@@ -3,10 +3,12 @@
 //   <ItemContextMenu store={store} shell={shell} item={item}>{row}</ItemContextMenu>
 // Built on base ContextMenu: `items` is the iOS/Android system menu, the drawn
 // children are the menu on desktops (ui's ContextMenu passes only `items`).
+// v3: radius 6 on raised, no border or shadow, Inter rows, hover surface1 (no
+// blue fill), destructive in tone-red.
 import { Text, type JSX } from "nsh";
 import { ContextMenu, MenuItem, MenuSeparator, type MenuButtonItem } from "nsh/base";
 import type { Store } from "../../store";
-import { TEXT_SIZE, type MenuEntry } from "../../ui";
+import type { MenuEntry } from "../../ui";
 import { itemLabel, type NavItem, type ShellApi } from "../types";
 import { menuEntries, runMenu } from "./menus";
 
@@ -30,14 +32,14 @@ export function ItemContextMenu(props: ItemContextMenuProps) {
       title={itemLabel(props.item)}
       items={toButtonItems(entries())}
       onSelect={(e) => choose(e.id)}
-      popupClass="min-w-48 flex-col rounded-(--radius) border border-ring bg-popover py-1 shadow-md"
+      popupClass="min-w-48 flex-col rounded-[6px] bg-raised p-1"
       trigger={props.children}
     >
       <Each of={entries()}>
         {(m) => (
           <>
             <If when={m().separator}>
-              <MenuSeparator class="my-1 h-px bg-border" />
+              <MenuSeparator class="mx-1 my-1 h-px bg-surface1" />
             </If>
             <MenuItem
               testID={props.testID ? `${props.testID}-${m().id}` : undefined}
@@ -45,10 +47,10 @@ export function ItemContextMenu(props: ItemContextMenuProps) {
               destructive={m().destructive}
               accessibilityLabel={m().label}
               onSelect={() => choose(m().id)}
-              class="group h-6 flex-row items-center px-3 focus:bg-primary hover:bg-primary"
+              class="group h-7 flex-row items-center rounded-[4px] px-2 focus:bg-surface1 hover:bg-surface1"
             >
               <Text
-                class={`${TEXT_SIZE.sm} ${m().destructive ? "text-destructive" : "text-popover-foreground"} group-focus:text-primary-foreground group-hover:text-primary-foreground`}
+                class={`font-sans text-[13px] leading-[18px] ${m().destructive ? "text-tone-red" : "text-foreground group-focus:text-strong group-hover:text-strong"} ${m().disabled ? "opacity-50" : ""}`}
               >
                 {m().label}
               </Text>

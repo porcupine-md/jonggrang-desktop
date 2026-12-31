@@ -5,9 +5,11 @@
 // which open the shared ConfirmDialog (kill is confirmed on the host as well).
 import { signal, View } from "nsh";
 import type { Project, Store } from "../../store";
-import { CommandPalette, ConfirmDialog, type ConfirmSpec, type PaletteItem } from "../../ui";
+import { ConfirmDialog, type ConfirmSpec } from "../../ui";
 import { canManageSessions, createSessionSpec, killSessionSpec, renameSessionSpec } from "../machines";
 import type { ShellApi } from "../types";
+import type { PaletteRow } from "./entries";
+import { V3Palette } from "./Palette";
 import { projectName } from "./status";
 
 export interface SessionsSwitcherProps {
@@ -16,7 +18,7 @@ export interface SessionsSwitcherProps {
   onClose: () => void;
 }
 
-export interface SwitchEntry extends PaletteItem {
+export interface SwitchEntry extends PaletteRow {
   run: () => void;
   /** Session actions open this dialog instead of running and closing. */
   dialog?: () => ConfirmSpec;
@@ -43,8 +45,7 @@ export function switchEntries(store: Store, shell: ShellApi): SwitchEntry[] {
         id: `project:${p.name}`,
         label: p.name,
         section,
-        glyph: p.name === current ? "●" : p.running ? "▸" : "▹",
-        glyphTone: p.name === current ? "accent" : p.running ? "ok" : "muted",
+        mark: { kind: "avatar", name: p.name },
         hint: p.name === current ? "current" : p.running ? "running" : p.path,
         keywords: [p.path, s],
         run: () => {
@@ -56,11 +57,11 @@ export function switchEntries(store: Store, shell: ShellApi): SwitchEntry[] {
   }
   if (canManageSessions(store)) {
     const noop = () => {};
-    out.push({ id: "session-new", label: "New session…", section: "Session actions", glyph: "＋", glyphTone: "accent", keywords: ["create", "session"], run: noop, dialog: () => createSessionSpec(store) });
+    out.push({ id: "session-new", label: "New session…", section: "Session actions", mark: { kind: "letter", letter: "+" }, keywords: ["create", "session"], run: noop, dialog: () => createSessionSpec(store) });
     for (const x of sessions) {
-      out.push({ id: `session-rename:${x.name}`, label: `Rename session ${x.name}…`, section: "Session actions", glyph: "✎", glyphTone: "muted", keywords: ["rename", "session", x.name], run: noop, dialog: () => renameSessionSpec(store, x.name) });
+      out.push({ id: `session-rename:${x.name}`, label: `Rename session ${x.name}…`, section: "Session actions", keywords: ["rename", "session", x.name], run: noop, dialog: () => renameSessionSpec(store, x.name) });
       if (x.running) {
-        out.push({ id: `session-kill:${x.name}`, label: `Kill session ${x.name}…`, section: "Session actions", glyph: "✖", glyphTone: "error", keywords: ["kill", "stop", "session", x.name], run: noop, dialog: () => killSessionSpec(store, x.name) });
+        out.push({ id: `session-kill:${x.name}`, label: `Kill session ${x.name}…`, section: "Session actions", destructive: true, keywords: ["kill", "stop", "session", x.name], run: noop, dialog: () => killSessionSpec(store, x.name) });
       }
     }
   }
@@ -70,8 +71,7 @@ export function switchEntries(store: Store, shell: ShellApi): SwitchEntry[] {
       id: `machine:${m.name}`,
       label: m.name,
       section: "Machines",
-      glyph: "⌂",
-      glyphTone: here && store.online() ? "ok" : "muted",
+      mark: { kind: "letter", letter: m.name.charAt(0).toUpperCase() },
       hint: here ? store.conn().state : "connect",
       run: () => {
         if (!here) void store.connect(m.name).catch(() => {});
@@ -93,21 +93,24 @@ export function SessionsSwitcher(props: SessionsSwitcherProps) {
     e?.run();
   };
   return (
-    <View testID="overlay-sessions" class="absolute inset-0 items-center bg-crust/40 pt-[20%]">
+    <View testID="overlay-sessions" class="absolute inset-0 items-center bg-background/60 pt-[18%]">
       <ConfirmDialog testID="sessions-dialog" spec={dialog()} onClose={() => {
         dialog.set(null);
         props.onClose();
       }} />
       <View class={`w-[560px] max-w-full px-4 ${dialog() ? "hidden" : ""}`}>
-        <CommandPalette
+        <V3Palette
           testID="sessions"
           title="Switch session or project"
           items={entries()}
           onSelect={select}
           onCancel={props.onClose}
           placeholder="Project, session or machine"
-          emptyText="no projects: pair or connect a machine"
-          footer="↵ switch   esc close"
+          emptyText="No projects: pair or connect a machine"
+          hints={[
+            { key: "↵", label: "switch" },
+            { key: "esc", label: "close" },
+          ]}
         />
       </View>
     </View>

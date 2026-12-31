@@ -54,7 +54,8 @@ export function Overlays(props: OverlaysProps) {
 }
 
 export { overlays, createOverlayController, PREFIXES, type OverlayController, type OverlayState, type Prefix } from "./controller";
-export { paletteEntries, visibleEntries, seenPaths, type PaletteCommand, type PaletteEntry, type EntryContext } from "./entries";
+export { paletteEntries, visibleEntries, seenPaths, taskV3Status, type PaletteCommand, type PaletteEntry, type PaletteRow, type PaletteMark, type EntryContext } from "./entries";
+export { V3Palette, KeyHint, PaletteMarkView, type V3PaletteProps, type PaletteHint } from "./Palette";
 export { formatShortcut, shortcutGroups, menuCommands, filterGroups, type ShortcutGroup, type ShortcutRow, type MenuCommand } from "./keymap";
 export { menuEntries, runMenu, isShell, type MenuContext } from "./menus";
 export { GoToAnything, type GoToAnythingProps } from "./GoToAnything";

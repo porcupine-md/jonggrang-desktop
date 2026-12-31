@@ -1,9 +1,11 @@
 // Keyboard Shortcuts (§5.8, Cmd+/ and Help menu): a searchable sheet grouped
 // like the menus, generated from the shell's key map (its application menu).
+// v3: a surface sheet with Inter rows; the search field and each group sit one
+// tone step up (raised) instead of nested borders; keys are borderless mono caps.
 import { Scroll, signal, Text, View } from "nsh";
-import { Input } from "nsh/base";
+import { Input, Sheet as BaseSheet } from "nsh/base";
 import type { MenuItem } from "nsh/desktop";
-import { Mono, Sheet, TEXT_SIZE } from "../../ui";
+import { Label, V3_RADIUS } from "../../ui";
 import { filterGroups, shortcutGroups } from "./keymap";
 
 export interface ShortcutsSheetProps {
@@ -19,28 +21,41 @@ export function ShortcutsSheet(props: ShortcutsSheetProps) {
   const query = signal("");
   const groups = () => filterGroups(shortcutGroups(props.menu), query());
   return (
-    <Sheet testID="shortcuts" open={props.open} onClose={props.onClose} title="Keyboard Shortcuts" side="right">
-      <View class="flex-1 flex-col gap-2">
+    <BaseSheet
+      testID="shortcuts"
+      open={props.open}
+      side="right"
+      accessibilityLabel="Keyboard Shortcuts"
+      onOpenChange={(e) => {
+        if (!e.open) props.onClose();
+      }}
+      backdropClass="bg-background/60"
+      popupClass="w-96 flex-col bg-surface"
+    >
+      <View class="flex-1 flex-col gap-3 p-4">
+        <Label size="lg" tone="strong">Keyboard Shortcuts</Label>
         <Input
           testID="shortcuts-search"
           value={query()}
           placeholder="Search shortcuts"
           accessibilityLabel="Search shortcuts"
           onChange={(e) => query.set(e.value)}
-          class={`h-8 rounded-sm border border-input bg-background px-2 font-mono ${TEXT_SIZE.sm} text-foreground`}
+          class={`h-8 bg-raised px-2.5 font-sans text-[13px] leading-[18px] text-strong ${V3_RADIUS.row}`}
         />
         <Scroll class="flex-1">
-          <View testID="shortcuts-list" class="flex-col gap-3">
+          <View testID="shortcuts-list" class="flex-col gap-4">
             <Each of={groups()}>
               {(g) => (
-                <View testID={`shortcuts-group-${slug(g().title)}`} class="flex-col">
-                  <Text class={`${TEXT_SIZE.xs} font-semibold text-muted-foreground`}>{g().title.toUpperCase()}</Text>
+                <View testID={`shortcuts-group-${slug(g().title)}`} class="flex-col gap-1">
+                  <View class="h-5 justify-center px-2">
+                    <Label size="xs" tone="faint">{g().title.toUpperCase()}</Label>
+                  </View>
                   <Each of={g().rows}>
                     {(r) => (
-                      <View testID={`shortcut-${slug(r().label)}`} class="h-6 flex-row items-center gap-2">
-                        <Text class={`flex-1 ${TEXT_SIZE.sm} ${r().disabled ? "text-muted-foreground" : "text-popover-foreground"}`}>{r().label}</Text>
-                        <View class="rounded-sm border border-border bg-mantle px-1">
-                          <Text class={`font-mono ${TEXT_SIZE.xs} text-foreground`}>{r().display}</Text>
+                      <View testID={`shortcut-${slug(r().label)}`} class={`h-7 flex-row items-center gap-2 px-2 hover:bg-raised ${V3_RADIUS.row}`}>
+                        <Label class="flex-1" tone={r().disabled ? "faint" : "text"} truncate>{r().label}</Label>
+                        <View class={`h-5 items-center justify-center bg-raised px-1.5 ${V3_RADIUS.sm}`}>
+                          <Text class="font-mono text-[11px] leading-[14px] text-foreground">{r().display}</Text>
                         </View>
                       </View>
                     )}
@@ -49,11 +64,13 @@ export function ShortcutsSheet(props: ShortcutsSheetProps) {
               )}
             </Each>
             <If when={groups().length === 0}>
-              <Mono testID="shortcuts-empty" tone="muted">no shortcuts match</Mono>
+              <View class="px-2 py-3">
+                <Label testID="shortcuts-empty" tone="muted">No shortcuts match</Label>
+              </View>
             </If>
           </View>
         </Scroll>
       </View>
-    </Sheet>
+    </BaseSheet>
   );
 }

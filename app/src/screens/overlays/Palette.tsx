@@ -1,0 +1,149 @@
+// The v3 palette panel shared by Go to Anything and the sessions switcher
+// (design/refs/ANALYSIS.md Adopt: herdr's quiet surfaces; no mockup exists).
+// A 12pt rounded surface, Inter rows 28pt high, the highlighted row on raised,
+// faint uppercase section labels, shortcuts as mono keycaps, and marks drawn
+// from the entry (HarnessIcon, LetterAvatar, StatusIndicator), never glyphs.
+// ui's CommandPalette stays the v2 mono one for screens not yet on v3.
+import { Text, View } from "nsh";
+import { Command, type CommandItem } from "nsh/base";
+import { HarnessIcon, Label, LetterAvatar, StatusIndicator, V3_RADIUS } from "../../ui";
+import type { PaletteMark, PaletteRow } from "./entries";
+
+/** One footer hint: a key and what it does (`↵` open). */
+export interface PaletteHint {
+  key: string;
+  label: string;
+}
+
+export interface V3PaletteProps {
+  items: PaletteRow[];
+  onSelect: (id: string) => void;
+  onCancel?: () => void;
+  placeholder?: string;
+  /** A small heading above the search field. */
+  title?: string;
+  hints?: PaletteHint[];
+  emptyText?: string;
+  query?: string;
+  onQueryChange?: (q: string) => void;
+  /** Full height (phones): the list grows instead of capping at 360pt. */
+  fill?: boolean;
+  testID?: string;
+}
+
+/** A shortcut or key as a borderless mono keycap on raised. */
+export function KeyHint(props: { label: string; testID?: string }) {
+  return (
+    <View testID={props.testID} class={`h-[18px] min-w-[18px] items-center justify-center bg-raised px-1 ${V3_RADIUS.sm}`}>
+      <Text class="font-mono text-[11px] leading-[14px] text-muted-foreground">{props.label}</Text>
+    </View>
+  );
+}
+
+/** The drawn mark of a row. */
+export function PaletteMarkView(props: { mark: PaletteMark }) {
+  const m = () => props.mark;
+  return (
+    <View class="w-5 items-center justify-center">
+      <If when={m().kind === "harness"}>
+        <HarnessIcon harness={(m() as { harness: string }).harness} />
+      </If>
+      <If when={m().kind === "avatar"}>
+        <LetterAvatar name={(m() as { name: string }).name} />
+      </If>
+      <If when={m().kind === "status"}>
+        <StatusIndicator status={(m() as { status: "idle" }).status} />
+      </If>
+      <If when={m().kind === "letter"}>
+        <View class={`h-4 w-4 items-center justify-center bg-raised ${V3_RADIUS.sm}`}>
+          <Text class={`${(m() as { mono?: boolean }).mono ? "font-mono" : "font-sans font-semibold"} text-[9px] leading-[12px] text-muted-foreground`}>
+            {(m() as { letter: string }).letter}
+          </Text>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+export function V3Palette(props: V3PaletteProps) {
+  const byId = () => new Map(props.items.map((i) => [i.id, i]));
+  const items = (): CommandItem[] =>
+    props.items.map((i) => ({ id: i.id, label: i.label, group: i.section, keywords: i.keywords, disabled: i.disabled }));
+  return (
+    <View testID={props.testID} class={`flex-col overflow-hidden bg-surface ${V3_RADIUS.card} ${props.fill ? "flex-1" : ""}`}>
+      <Command
+        items={items()}
+        query={props.query}
+        onQueryChange={props.onQueryChange ? (e) => props.onQueryChange!(e.query) : undefined}
+        placeholder={props.placeholder ?? "Search"}
+        accessibilityLabel={props.title ?? "Jump to"}
+        autoFocus
+        separator={false}
+        onSelect={(e) => props.onSelect(e.id)}
+        onCancel={props.onCancel}
+        header={
+          props.title ? (
+            <View class="px-3 pt-3">
+              <Label size="sm" tone="muted" medium>{props.title}</Label>
+            </View>
+          ) : undefined
+        }
+        searchBarClass="h-11 flex-row items-center px-3"
+        searchClass="flex-1 font-sans text-[15px] leading-[20px] text-strong"
+        listClass={props.fill ? "flex-1 px-1.5 pb-1.5" : "max-h-[360px] px-1.5 pb-1.5"}
+        itemClass={`group h-7 flex-row items-center gap-2 px-2 ${V3_RADIUS.row} focus:bg-raised`}
+        renderItem={(e) => {
+          const row = () => byId().get(e.id);
+          return (
+            <View class={`flex-1 flex-row items-center gap-2 ${e.disabled ? "opacity-50" : ""}`}>
+              <If when={row()?.mark}>
+                <PaletteMarkView mark={row()!.mark!} />
+              </If>
+              <Text
+                class={`font-sans text-[13px] leading-[18px] line-clamp-1 ${row()?.destructive ? "text-tone-red" : "text-foreground group-focus:text-strong"}`}
+              >
+                {e.label}
+              </Text>
+              <If when={row()?.hint}>
+                <Text class="flex-1 font-sans text-[12px] leading-[16px] text-faint line-clamp-1">{row()!.hint!}</Text>
+              </If>
+              <If when={!row()?.hint}>
+                <View class="flex-1" />
+              </If>
+              <If when={row()?.status && row()!.status !== "idle"}>
+                <StatusIndicator status={row()!.status!} showIdle={false} />
+              </If>
+              <If when={row()?.shortcut}>
+                <KeyHint label={row()!.shortcut!} />
+              </If>
+            </View>
+          );
+        }}
+        renderGroup={(g) => (
+          <View class="h-7 justify-end px-2 pb-1">
+            <Label size="xs" tone="faint">{g.heading.toUpperCase()}</Label>
+          </View>
+        )}
+        empty={
+          <View class="px-3 py-4">
+            <Label tone="muted">{props.emptyText ?? "No matches"}</Label>
+          </View>
+        }
+        footer={
+          props.hints && props.hints.length > 0 ? (
+            <View class="h-8 flex-row items-center gap-3 bg-raised/40 px-3">
+              <Each of={props.hints}>
+                {(h) => (
+                  <View class="flex-row items-center gap-1">
+                    <KeyHint label={h().key} />
+                    <Label size="sm" tone="faint">{h().label}</Label>
+                  </View>
+                )}
+              </Each>
+            </View>
+          ) : undefined
+        }
+      />
+    </View>
+  );
+}

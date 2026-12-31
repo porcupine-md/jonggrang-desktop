@@ -2,8 +2,7 @@
 import { mount, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { initTheme, ThemeSetting } from "./index";
-import "../../assets/fonts/JetBrainsMono-Regular.ttf";
-import "../../assets/fonts/JetBrainsMono-Bold.ttf";
+import "../ui/fonts";
 
 initTheme();
 mount(() => (

@@ -1,9 +1,10 @@
-// Cmd/Ctrl+K Go to Anything (§5.7): a 640pt Command centred 20% from the top
-// on desktop, full screen on phones (§6.7). Prefixes scope it (`>` `@` `#` `/` `?`).
-import { signal, Text, View } from "nsh";
-import { CommandPalette, TEXT_SIZE } from "../../ui";
+// Cmd/Ctrl+K Go to Anything (§5.7): the v3 'Jump to…' panel (Palette.tsx), 600pt,
+// centred under the top on desktop, full screen on phones (§6.7). Prefixes scope it (`>` `@` `#` `/` `?`).
+import { signal, View } from "nsh";
+import { Label, V3_RADIUS } from "../../ui";
 import type { OpenMode } from "../types";
 import { entryId, paletteEntries, visibleEntries, type EntryContext } from "./entries";
+import { V3Palette } from "./Palette";
 
 export interface GoToAnythingProps extends EntryContext {
   /** The query it opens with (`"@"` for Go to Agent…). */
@@ -32,32 +33,38 @@ export function GoToAnything(props: GoToAnythingProps) {
   return (
     <View
       testID="overlay-palette"
-      class={phone() ? "absolute inset-0 bg-background pt-2" : "absolute inset-0 items-center bg-crust/40 pt-[20%]"}
+      class={phone() ? "absolute inset-0 flex-col bg-background p-2" : "absolute inset-0 items-center bg-background/60 pt-[18%]"}
     >
-      <View class={phone() ? "flex-1 px-2" : "w-[640px] max-w-full px-4"}>
-        <CommandPalette
+      <View class={phone() ? "flex-1 flex-col" : "w-[600px] max-w-full flex-col gap-1.5 px-4"}>
+        <V3Palette
           testID="goto"
+          fill={phone()}
           items={shown()}
           query={query()}
           onQueryChange={(q) => query.set(q)}
           onSelect={select}
           onCancel={props.onClose}
-          placeholder="Search agents, tasks, files…  > commands  @ agents  # tasks  / files  ? memory"
-          footer={asSplit() ? "↵ open as split   esc close" : "↵ open   esc close"}
+          placeholder="Jump to…"
+          hints={[
+            { key: "↵", label: asSplit() ? "open as split" : "open" },
+            { key: ">", label: "commands" },
+            { key: "@", label: "agents" },
+            { key: "#", label: "tasks" },
+            { key: "esc", label: "close" },
+          ]}
         />
         <If when={props.shell.layout() === "desktop"}>
-          <View class="flex-row justify-end pt-1">
+          <View class="flex-row justify-end">
             <View
               testID="goto-split"
               role="button"
               accessibilityLabel="Open as split"
               accessibilityState={{ pressed: asSplit() }}
               onPress={() => asSplit.set(!asSplit())}
-              class={`rounded-sm px-2 py-0.5 ${asSplit() ? "bg-primary" : "bg-popover"}`}
+              class={`h-6 flex-row items-center gap-1.5 px-2 ${V3_RADIUS.row} ${asSplit() ? "bg-tone-blue" : "bg-surface hover:bg-raised"}`}
             >
-              <View class="flex-row">
-                <SplitLabel on={asSplit()} />
-              </View>
+              <SplitIcon on={asSplit()} />
+              <Label size="sm" tone={asSplit() ? "on" : "muted"} medium={asSplit()}>{asSplit() ? "Split: on" : "Open as split"}</Label>
             </View>
           </View>
         </If>
@@ -66,10 +73,13 @@ export function GoToAnything(props: GoToAnythingProps) {
   );
 }
 
-function SplitLabel(props: { on: boolean }) {
+/** Two side-by-side panes, drawn (no ⊟ glyph). */
+function SplitIcon(props: { on: boolean }) {
+  const line = () => (props.on ? "border-on-tone" : "border-muted-foreground");
   return (
-    <Text class={`font-mono ${TEXT_SIZE.xs} ${props.on ? "text-primary-foreground" : "text-muted-foreground"}`}>
-      {props.on ? "⊟ split: on" : "⊟ split"}
-    </Text>
+    <View class={`h-[10px] w-[12px] flex-row rounded-[2px] border ${line()}`}>
+      <View class={`flex-1 border-r ${line()}`} />
+      <View class="flex-1" />
+    </View>
   );
 }

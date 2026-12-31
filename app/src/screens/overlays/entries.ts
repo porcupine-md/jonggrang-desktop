@@ -4,8 +4,8 @@
 // overlays' own). Pure over the store: no UI.
 import type { MenuItem } from "nsh/desktop";
 import type { Store } from "../../store";
-import { BOARD_STATUS, TASK_STATUS, type PaletteItem, type TaskStatus } from "../../ui";
-import { VIEW_GLYPHS, type NavItem, type OpenMode, type ShellApi, type ViewId } from "../types";
+import { BOARD_STATUS, TASK_STATUS, v3Status, type PaletteItem, type TaskStatus, type V3Status } from "../../ui";
+import type { NavItem, OpenMode, ShellApi, ViewId } from "../types";
 import type { OverlayController, Prefix } from "./controller";
 import { formatShortcut, menuCommands } from "./keymap";
 import { agentRows, needsYou, projectName, shellPanes } from "./status";
@@ -19,7 +19,29 @@ export interface PaletteCommand {
   run: () => void;
 }
 
-export interface PaletteEntry extends PaletteItem {
+/**
+ * What a v3 palette row draws at its left, from the entry's data (never a font
+ * glyph): a harness icon, a project's letter avatar, a status mark, or a small
+ * raised letter square (shells, files, views, machines).
+ */
+export type PaletteMark =
+  | { kind: "harness"; harness: string }
+  | { kind: "avatar"; name: string }
+  | { kind: "status"; status: V3Status }
+  | { kind: "letter"; letter: string; mono?: boolean };
+
+/** A row of a v3 palette (Go to Anything, the sessions switcher). `glyph` is unused in v3. */
+export interface PaletteRow extends PaletteItem {
+  mark?: PaletteMark;
+  /** A status drawn at the right (StatusIndicator; idle draws nothing). */
+  status?: V3Status;
+  /** A shortcut, already formatted (`Ctrl+Shift+B`), drawn as a mono keycap. */
+  shortcut?: string;
+  /** A red label (Kill session…). */
+  destructive?: boolean;
+}
+
+export interface PaletteEntry extends PaletteRow {
   /** Opens / runs it. `mode` is how to open an item (Return: tab, the split row: split). */
   run: (mode: OpenMode) => void;
 }
@@ -55,6 +77,25 @@ const VIEWS: [ViewId, string][] = [
 
 const taskSpec = (s?: string | null) => TASK_STATUS[(s ?? "queued") as TaskStatus] ?? TASK_STATUS.queued;
 
+/** A task's status as the one v3 mark: running = spinner, gate failed = red, blocked/approval = amber. */
+export function taskV3Status(s?: string | null): V3Status {
+  switch (s) {
+    case "running":
+    case "claimed":
+      return "working";
+    case "done":
+      return "done";
+    case "review":
+      return "failed";
+    case "blocked":
+    case "approval":
+    case "waiting":
+      return "needs-you";
+    default:
+      return "idle";
+  }
+}
+
 /** Paths the board has seen: leases and the open task's paths (no file listing in the API). */
 export function seenPaths(store: Store): string[] {
   const set = new Set<string>();
@@ -79,9 +120,9 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       id: `agent:${a.name}`,
       label: a.name,
       section: needsYou(a.status) ? "Needs you" : "Agents",
-      glyph: spec.glyph,
-      glyphTone: spec.tone,
-      hint: [project, spec.label].filter(Boolean).join(" · "),
+      mark: a.kind ? { kind: "harness", harness: a.kind } : { kind: "letter", letter: a.name.charAt(0).toUpperCase() },
+      status: v3Status(a.status),
+      hint: project ?? undefined,
       keywords: [a.role ?? "", a.kind ?? "", spec.label],
       run: open(item),
     });
@@ -92,8 +133,7 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       id: `pane:${p.id}`,
       label: name,
       section: "Shells",
-      glyph: "$",
-      glyphTone: "muted",
+      mark: { kind: "letter", letter: "$", mono: true },
       hint: p.cwd ?? p.id,
       keywords: [p.id, p.cwd ?? ""],
       run: open({ kind: "agent", name, pane: p.id, project: p.project ?? null, machine }),
@@ -105,8 +145,7 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       id: `task:${t.id}`,
       label: `${t.id} ${t.title}`,
       section: "Tasks",
-      glyph: spec.glyph,
-      glyphTone: spec.tone,
+      mark: { kind: "status", status: taskV3Status(t.status) },
       hint: t.assignee ? `${spec.label} · ${t.assignee}` : spec.label,
       keywords: [t.assignee ?? "", spec.label],
       run: (mode) => {
@@ -116,16 +155,15 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
     });
   }
   for (const path of seenPaths(store)) {
-    out.push({ id: `file:${path}`, label: path, section: "Files", glyph: "▤", glyphTone: "muted", run: open({ kind: "view", view: "files", project }) });
+    out.push({ id: `file:${path}`, label: path, section: "Files", mark: { kind: "letter", letter: "/", mono: true }, run: open({ kind: "view", view: "files", project }) });
   }
   for (const p of store.projects()) {
     out.push({
       id: `project:${p.name}`,
       label: p.name,
       section: "Projects",
-      glyph: p.running ? "▸" : "▹",
-      glyphTone: p.running ? "ok" : "muted",
-      hint: p.session ? `session ${p.session}` : undefined,
+      mark: { kind: "avatar", name: p.name },
+      hint: [p.session ? `session ${p.session}` : "", p.running ? "running" : ""].filter(Boolean).join(" · ") || undefined,
       keywords: [p.path],
       run: open({ kind: "project", name: p.name, machine }),
     });
@@ -135,8 +173,7 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       id: `machine:${m.name}`,
       label: m.name,
       section: "Machines",
-      glyph: "⌂",
-      glyphTone: m.name === machine && store.online() ? "ok" : "muted",
+      mark: { kind: "letter", letter: m.name.charAt(0).toUpperCase() },
       hint: m.name === machine ? store.conn().state : m.transport,
       run: open({ kind: "machine", name: m.name }),
     });
@@ -146,13 +183,12 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       id: "memory:search",
       label: "Search Memory…",
       section: "Memory",
-      glyph: VIEW_GLYPHS.memory,
-      glyphTone: "accent",
+      mark: { kind: "letter", letter: "?", mono: true },
       run: open({ kind: "view", view: "memory", project }),
     });
   }
   for (const [v, label] of VIEWS) {
-    out.push({ id: `view:${v}`, label, section: "Views", glyph: VIEW_GLYPHS[v], glyphTone: "muted", run: open({ kind: "view", view: v }) });
+    out.push({ id: `view:${v}`, label, section: "Views", mark: { kind: "letter", letter: label.charAt(0) }, run: open({ kind: "view", view: v }) });
   }
 
   // Commands: the overlays' own, the shell's extras, then every menu command.
@@ -164,7 +200,7 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       id: `cmd:${id}`,
       label,
       section: "Commands",
-      hint: shortcut ? (shortcut.includes("+") ? formatShortcut(shortcut) : shortcut) : undefined,
+      shortcut: shortcut ? (shortcut.includes("+") ? formatShortcut(shortcut) : shortcut) : undefined,
       disabled,
       run: () => run(),
     });

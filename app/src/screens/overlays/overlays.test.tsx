@@ -129,3 +129,31 @@ test("phone: palette is full screen", async () => {
   expect(app.shows("id:goto-split")).toBe(false);
   expect(app.layout("id:overlay-palette")?.width).toBe(390);
 });
+
+test("v3 palette: marks are drawn from entry data, never unicode glyphs; shortcuts are keycaps", async () => {
+  const app = await connected();
+  await app.press("id:btn-palette");
+  await app.waitFor("id:goto");
+  const t = app.texts("id:goto").join(" ");
+  for (const g of ["●", "▸", "▹", "⌂", "▤", "◐", "✔", "✖", "⊟"]) expect(t).not.toContain(g);
+  // Section labels are uppercase; the panel is the v3 rounded surface.
+  expect(t).toContain("AGENTS");
+  expect(app.viewStyle("id:goto")?.cornerRadii).toEqual([12, 12, 12, 12]);
+  expect(app.texts("id:goto-split").join(" ")).toContain("Open as split");
+  await app.press("id:goto-split");
+  expect(app.texts("id:goto-split").join(" ")).toContain("Split: on");
+  const cmds = await connected();
+  await cmds.press("id:btn-commands");
+  await cmds.waitFor("id:goto");
+  // The shortcut is its own text (a keycap), apart from the label.
+  expect(cmds.texts()).toContain("Ctrl+Shift+B");
+});
+
+test("v3 sessions switcher: same panel, no glyphs", async () => {
+  const app = await connected();
+  await app.press("id:btn-sessions");
+  await app.waitFor("id:sessions");
+  expect(app.viewStyle("id:sessions")?.cornerRadii).toEqual([12, 12, 12, 12]);
+  const t = app.texts("id:sessions").join(" ");
+  for (const g of ["●", "▸", "▹", "⌂", "＋", "✎", "✖"]) expect(t).not.toContain(g);
+});
