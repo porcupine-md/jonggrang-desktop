@@ -350,19 +350,45 @@ test("desktop: a 0.47 host keeps the flat tab list (no host tabs)", async () => 
   expect(app.count("id:tabstrip >> text:worker-1")).toBe(1);
 });
 
-test("phone: one pane at a time, its tab's panes listed in tree order", async () => {
+test("phone: one pane at a time; LivePane's pane grid lists its tab's panes in tree order", async () => {
   const app = await open(ENTRY, { width: 390, height: 844 });
   await app.press("id:hook-connect");
   await app.press("id:bottom-inbox");
   await app.waitFor("text:worker-1: building the login form");
   await app.press("text:worker-1: building the login form");
-  await app.waitFor("id:mobile-panes");
-  const order = app.texts("id:mobile-panes").join("");
+  await app.waitFor("id:live-map");
+  await app.press("id:live-map");
+  await app.waitFor("id:map-w1-p3");
+  // The sheet's own testID is not visible to nsh/test: read the screen after its title.
+  const all = app.texts();
+  const order = all.slice(all.indexOf("Panes in this tab")).join("\n");
+  expect(order.indexOf("lead")).toBeGreaterThan(-1);
   expect(order.indexOf("lead")).toBeLessThan(order.indexOf("worker-1"));
   expect(order.indexOf("worker-1")).toBeLessThan(order.indexOf("worker-2"));
-  await app.press("id:mobile-pane-w1-p3");
-  await app.waitUntil(() => app.texts("id:toolbar").length === 0 && app.shows("id:screen-panes"));
+  // A tap swaps the one pane shown; no desktop toolbar or split.
+  await app.press("id:map-w1-p3");
+  await app.waitUntil(() => app.texts("id:live-name").join("").includes("worker-2"));
+  expect(app.count("id:live-header")).toBe(1);
+  expect(app.shows("id:toolbar")).toBe(false);
   expect(app.shows("id:hpane-w1-p1")).toBe(false);
+});
+
+test("phone: an agent route has exactly one header (LivePane's), and its ‹ goes back", async () => {
+  // A desktop platform at phone width: NavPage draws the app's `header` there,
+  // so a second (shell) header would be on screen too.
+  const app = await open(ENTRY, { width: 390, height: 844, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.press("id:bottom-inbox");
+  await app.waitFor("text:worker-1: building the login form");
+  await app.press("text:worker-1: building the login form");
+  await app.waitFor("id:live-header");
+  expect(app.count("id:live-header")).toBe(1);
+  expect(app.shows("id:mobile-back")).toBe(false);
+  expect(app.shows("id:mobile-search")).toBe(false);
+  expect(app.shows("id:mobile-panes")).toBe(false);
+  await app.press("id:live-back");
+  await app.waitUntil(() => app.shows("id:screen-inbox"));
+  expect(app.shows("id:live-header")).toBe(false);
 });
 
 test("one agent + pane: sidebar, board strip, machine page and pane header agree", () => {
