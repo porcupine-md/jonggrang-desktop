@@ -53,3 +53,47 @@ test("desktop: sidebar tree, tabs, inspector, shortcuts", async () => {
   await app.keyboard.press("mod+k");
   expect(app.shows("id:palette")).toBe(true);
 });
+
+test("desktop: needs-you and done toasts on any screen, inbox badges", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  // Away from the Inbox: the Board.
+  await app.keyboard.press("mod+shift+3");
+  expect(app.shows("id:screen-board")).toBe(true);
+  expect(app.shows("id:screen-inbox")).toBe(false);
+
+  await app.press("id:hook-block-w1");
+  await app.waitFor("id:app-toast-worker-1");
+  expect(app.texts("id:app-toast-worker-1").join(" ")).toContain("worker-1 needs you");
+  expect(app.texts("id:side-inbox-needs").join("")).toContain("1");
+
+  await app.press("id:hook-done-w2");
+  await app.waitFor("id:app-toast-worker-2");
+  expect(app.texts("id:app-toast-worker-2").join(" ")).toContain("worker-2 finished");
+  await app.waitFor("id:side-inbox-done");
+  expect(app.texts("id:side-inbox-done").join("")).toContain("1");
+  await app.press("id:app-toast-worker-2-close");
+  expect(app.shows("id:app-toast-worker-2")).toBe(false);
+
+  // Clicking a toast opens that agent's pane view.
+  await app.press("id:app-toast-worker-1-body");
+  expect(app.shows("id:app-toast-worker-1")).toBe(false);
+  expect(app.shows("id:screen-panes")).toBe(true);
+  expect(app.texts("id:toolbar").join(" ")).toContain("worker-1");
+});
+
+test("phone: toast over any tab, done badge on the Inbox tab", async () => {
+  const app = await open(ENTRY, { width: 390, height: 844 });
+  await app.press("id:hook-connect");
+  await app.press("id:bottom-board");
+  await app.waitUntil(() => app.shows("id:screen-board"));
+  await app.press("id:hook-done-w2");
+  await app.waitFor("id:app-toast-worker-2");
+  await app.waitFor("id:bottom-inbox-done");
+  await app.press("id:hook-block-w1");
+  await app.waitFor("id:app-toast-worker-1");
+  await app.waitFor("id:bottom-inbox-badge");
+  await app.press("id:app-toast-worker-1-open");
+  expect(app.shows("id:screen-panes")).toBe(true);
+});

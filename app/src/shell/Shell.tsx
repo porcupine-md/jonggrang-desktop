@@ -12,6 +12,7 @@ import { createMobileNav, MobileShell } from "./Mobile";
 import { createNav } from "./nav";
 import { Palette } from "./Palette";
 import { Sidebar } from "./Sidebar";
+import { AppToasts } from "./Toasts";
 import { agentEntries, INSPECTOR_DOCK_MIN, layoutFor, needsYou, currentProjectName } from "./status";
 
 export interface ShellProps {
@@ -196,6 +197,7 @@ export function Shell(props: ShellProps) {
           onClose={() => nav.paletteOpen.set(false)}
         />
       </If>
+      <AppToasts store={store} shell={shell} />
       <Overlays store={store} shell={shell} />
     </View>
   );

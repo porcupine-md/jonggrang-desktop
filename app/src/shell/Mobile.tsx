@@ -7,6 +7,7 @@ import { itemLabel, VIEW_GLYPHS, type NavItem, type ShellApi, type ViewId } from
 import { Badge, IconButton, TEXT_SIZE } from "../ui";
 import { counts } from "./status";
 import { ScreenHost } from "./ScreenHost";
+import { toastCounts } from "./Toasts";
 
 export type MobileTab = "inbox" | "board" | "files" | "machines";
 export const MOBILE_TABS: { id: MobileTab; label: string }[] = [
@@ -104,6 +105,9 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
                   <Text class={`font-mono ${TEXT_SIZE.base} text-muted-foreground group-selected:text-primary`}>{VIEW_GLYPHS[t().id]}</Text>
                   <If when={badge(t().id) > 0}>
                     <Badge testID={`bottom-${t().id}-badge`} label={String(badge(t().id))} tone={t().id === "board" ? "review" : "error"} variant="solid" />
+                  </If>
+                  <If when={t().id === "inbox" && toastCounts(props.store).done > 0}>
+                    <Badge testID="bottom-inbox-done" label={`✔${toastCounts(props.store).done}`} tone="ok" variant="solid" />
                   </If>
                 </View>
                 <Text class={`${TEXT_SIZE.xs} text-muted-foreground group-selected:text-primary`}>{t().label}</Text>

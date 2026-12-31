@@ -1,10 +1,12 @@
 // The source-list sidebar (docs/design/README.md §4.4): Inbox, Activity, then
 // Machines > Projects > Agents (and a collapsed Shells group). Used docked on
 // desktop and as an overlay on tablet.
-import { Scroll, signal, View } from "nsh";
+import { Scroll, signal, Text, View } from "nsh";
+import { Button as BaseButton } from "nsh/base";
 import type { Store } from "../store";
 import { itemKey, type NavItem, type OpenMode } from "../screens";
-import { IconButton, SourceListHeader, SourceListItem, type AgentStatus } from "../ui";
+import { Badge, IconButton, Mono, SourceListHeader, SourceListItem, TEXT_SIZE, type AgentStatus } from "../ui";
+import { toastCounts } from "./Toasts";
 import { agentEntries, counts, shellPanes, currentProjectName } from "./status";
 
 export interface SidebarProps {
@@ -55,15 +57,7 @@ export function Sidebar(props: SidebarProps) {
     <View testID={props.testID ?? "sidebar"} class={`flex-col bg-sidebar ${props.class ?? ""}`}>
       <Scroll class="flex-1">
         <View class="flex-col gap-0.5 py-2">
-          <SourceListItem
-            testID="side-inbox"
-            icon="●"
-            label="Inbox"
-            count={counts(store).needs || undefined}
-            countTone="error"
-            selected={sel(inbox)}
-            onPress={() => props.open(inbox)}
-          />
+          <InboxItem store={store} selected={sel(inbox)} onPress={() => props.open(inbox)} />
           <SourceListItem testID="side-activity" icon="⟳" label="Activity" selected={sel(activity)} onPress={() => props.open(activity)} />
 
           <SourceListHeader
@@ -156,5 +150,32 @@ export function Sidebar(props: SidebarProps) {
         </View>
       </Scroll>
     </View>
+  );
+}
+
+/** The Inbox row: a source-list item with a needs-you count and a done (unread) count. */
+function InboxItem(props: { store: Store; selected: boolean; onPress: () => void }) {
+  const needs = () => counts(props.store).needs;
+  const done = () => toastCounts(props.store).done;
+  return (
+    <BaseButton
+      testID="side-inbox"
+      selected={props.selected}
+      onPress={props.onPress}
+      accessibilityLabel="Inbox"
+      class="group mx-2 flex-col rounded-(--radius) px-2 py-0.5 hover:bg-sidebar-accent/50 selected:bg-sidebar-accent"
+      style={{ marginLeft: 8 }}
+    >
+      <View class="h-6 flex-row items-center gap-1.5">
+        <Mono tone="muted">●</Mono>
+        <Text class={`flex-1 ${TEXT_SIZE.sm} text-sidebar-foreground line-clamp-1 group-selected:font-semibold`}>Inbox</Text>
+        <If when={needs() > 0}>
+          <Badge testID="side-inbox-needs" label={String(needs())} tone="error" variant="solid" />
+        </If>
+        <If when={done() > 0}>
+          <Badge testID="side-inbox-done" label={`✔${done()}`} tone="ok" variant="solid" />
+        </If>
+      </View>
+    </BaseButton>
   );
 }
