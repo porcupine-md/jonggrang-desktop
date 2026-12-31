@@ -1,11 +1,13 @@
-// One Inbox row (§5.1 desktop, §6.1 mobile). Desktop: hover shows inline
-// actions (always shown on the first row), right-click a context menu.
-// Mobile: swipe actions and a long-press menu; tap opens the pane.
-import { signal, Text, View } from "nsh";
+// One Inbox row inside a grouped inset card (design/previews/v3/desktop-inbox.png):
+// LetterAvatar, bold project + task title, a muted line (agent · machine · what
+// happened), status pill / dot, age, ›. Desktop: actions only on the hovered or
+// selected row, right-click menu; a click selects (the pane shows at the right).
+// Mobile: tap opens the pane, swipe actions and a long-press menu.
+import { signal, View } from "nsh";
 import { Menu, type MenuItem } from "nsh/desktop";
 import type { PanEvent } from "nsh";
 import type { Store } from "../../store";
-import { Badge, Button, ContextMeter, harnessTone, Mono, StatusGlyph, TaskGlyph, TEXT_SIZE } from "../../ui";
+import { ActionButton, HarnessIcon, Label, LetterAvatar, StatusIndicator, v3Status } from "../../ui";
 import type { ShellApi } from "../types";
 import { ageLabel, type InboxRow, isNeedsYou, markRead, toggleRead, togglePin } from "./model";
 
@@ -17,13 +19,20 @@ export interface RowProps {
   store: Store;
   shell: ShellApi;
   row: InboxRow;
-  /** First row of the list: desktop actions always show. */
-  first: boolean;
+  /** Desktop split: this row's pane shows at the right; its actions show. */
+  selected: boolean;
+  /** The top needs-you row: expands with the question and Yes / No / Open pane. */
+  expanded: boolean;
+  /** The last row of its card draws no hairline. */
+  last: boolean;
+  mobile: boolean;
+  /** Desktop split view: a click selects instead of opening. */
+  onSelect?: (row: InboxRow) => void;
   /** Ticks every 30s so ages stay current. */
   now: number;
 }
 
-const rowId = (r: InboxRow) => `inbox-row-${r.name}`;
+export const rowId = (r: InboxRow) => `inbox-row-${r.name}`;
 
 /** Opens the row: the agent's pane, or the board for a task. */
 export function openRow(store: Store, shell: ShellApi, row: InboxRow, mode?: "tab" | "split"): void {
@@ -47,7 +56,7 @@ export function approve(store: Store, row: InboxRow): void {
 }
 
 /** The pane asks a yes/no question (last line ends in `(y/n)`, screens.md G3 heuristic). */
-const asksYesNo = (row: InboxRow) => !!row.pane && /\(y\/n\)\s*\??$/i.test(row.detail);
+export const asksYesNo = (row: InboxRow) => !!row.pane && /\(y\/n\)\s*\??$/i.test(row.detail);
 
 export function rowMenu(store: Store, shell: ShellApi, row: InboxRow): MenuItem[] {
   const can = store.canAct();
@@ -64,92 +73,80 @@ export function rowMenu(store: Store, shell: ShellApi, row: InboxRow): MenuItem[
   return items.filter((i): i is MenuItem => !!i);
 }
 
+/** Hover / selected actions (desktop). */
 function Actions(props: RowProps) {
   const r = () => props.row;
   const can = () => props.store.canAct();
   return (
     <View testID={`${rowId(r())}-actions`} class="flex-row items-center gap-1">
-      <If when={can() && asksYesNo(r())}>
-        <Button testID={`${rowId(r())}-yes`} label="Yes" size="sm" variant="outline" onPress={() => run(props.store.paneKeys(r().pane!.id, ["y"]))} />
-        <Button testID={`${rowId(r())}-no`} label="No" size="sm" variant="outline" onPress={() => run(props.store.paneKeys(r().pane!.id, ["n"]))} />
-      </If>
       <If when={can() && !!r().approvalTask}>
-        <Button testID={`${rowId(r())}-approve`} label="Approve" size="sm" variant="primary" onPress={() => approve(props.store, r())} />
+        <ActionButton testID={`${rowId(r())}-approve`} label="Approve" kind="primary" size="sm" onPress={() => approve(props.store, r())} />
       </If>
       <If when={can() && r().kind === "agent" && !!r().pane && isNeedsYou(r().status)}>
-        <Button testID={`${rowId(r())}-esc`} label="Esc" size="sm" variant="ghost" onPress={() => sendEsc(props.store, r())} />
+        <ActionButton testID={`${rowId(r())}-esc`} label="Esc" kind="ghost" size="sm" onPress={() => sendEsc(props.store, r())} />
       </If>
       <If when={r().kind === "agent"}>
-        <Button testID={`${rowId(r())}-read`} label={r().unread ? "Mark read" : "Mark unread"} size="sm" variant="ghost" onPress={() => toggleRead(props.store, r())} />
+        <ActionButton testID={`${rowId(r())}-read`} label={r().unread ? "Mark read" : "Mark unread"} kind="ghost" size="sm" onPress={() => toggleRead(props.store, r())} />
       </If>
-      <Button testID={`${rowId(r())}-open`} label="Open" size="sm" variant="ghost" onPress={() => openRow(props.store, props.shell, r())} />
+      <ActionButton testID={`${rowId(r())}-open`} label="Open" kind="ghost" size="sm" onPress={() => openRow(props.store, props.shell, r(), "tab")} />
     </View>
   );
 }
 
-function Glyph(props: { row: InboxRow; size: "sm" | "base" }) {
+/** Status at the right: Needs you / Failed pill, working spinner; a blue dot when unread or done. */
+function Status(props: { row: InboxRow }) {
+  const r = () => props.row;
+  const s = () => v3Status(r().status);
+  // A host confirm on the agent's pane needs you whatever the agent's own status.
+  const mark = () => (r().bucket === "needs" ? "needs-you" : s());
+  const dot = () => r().unread || mark() === "done" || r().kind === "task";
   return (
-    <If when={props.row.kind === "task"} else={<StatusGlyph status={props.row.status} variant="board" size={props.size} />}>
-      <TaskGlyph status="approval" size={props.size} />
-    </If>
+    <View class="flex-row items-center gap-2">
+      <If when={mark() === "needs-you" || mark() === "failed" || mark() === "working"}>
+        <StatusIndicator testID={`${rowId(r())}-status`} status={mark()} showIdle={false} />
+      </If>
+      <If when={dot()}>
+        <View testID={r().unread ? `${rowId(r())}-unread` : undefined} accessibilityLabel="unread" class="h-[7px] w-[7px] rounded-full bg-tone-blue" />
+      </If>
+    </View>
   );
 }
 
-function UnreadDot(props: { row: InboxRow }) {
+/** The top needs-you row's question in a mono box, with Yes / No / Open pane. */
+function Question(props: RowProps) {
+  const r = () => props.row;
+  const can = () => props.store.canAct();
   return (
-    <If when={props.row.unread}>
-      <View testID={`${rowId(props.row)}-unread`} accessibilityLabel="unread" class="h-2 w-2 rounded-full bg-unread" />
-    </If>
+    <View testID={`${rowId(r())}-question`} class="flex-col gap-2 px-4 pb-3">
+      <View class="rounded-[6px] bg-background px-3 py-2">
+        <Label testID={`${rowId(r())}-question-text`} class="font-mono" size="sm" tone="text">{r().detail}</Label>
+      </View>
+      <View class="flex-row items-center gap-2">
+        <If when={can() && asksYesNo(r())}>
+          <ActionButton testID={`${rowId(r())}-yes`} label="Yes" kind="attention" size={props.mobile ? "lg" : "md"} onPress={() => run(props.store.paneKeys(r().pane!.id, ["y"]))} />
+          <ActionButton testID={`${rowId(r())}-no`} label="No" kind="ghost" size={props.mobile ? "lg" : "md"} onPress={() => run(props.store.paneKeys(r().pane!.id, ["n"]))} />
+        </If>
+        <View class="flex-1" />
+        <ActionButton testID={`${rowId(r())}-open-pane`} label="Open pane" trailing="›" kind="ghost" size={props.mobile ? "lg" : "md"} onPress={() => openRow(props.store, props.shell, r())} />
+      </View>
+    </View>
   );
 }
 
-/** Desktop / tablet row: one line, inline actions on hover. */
-export function DesktopRow(props: RowProps) {
+/** One row of a grouped card (desktop and mobile). */
+export function Row(props: RowProps) {
   const hover = signal(false);
   const r = () => props.row;
-  const where = () => [r().project, r().machine].filter(Boolean).join(" · ");
-  return (
-    <View
-      testID={rowId(r())}
-      role="button"
-      accessibilityLabel={`${r().name} ${r().detail}`}
-      onPress={() => openRow(props.store, props.shell, r())}
-      onMouseEnter={() => hover.set(true)}
-      onMouseLeave={() => hover.set(false)}
-      onContextMenu={(e) => void Menu.popup(rowMenu(props.store, props.shell, r()), e.pagePosition).catch(() => {})}
-      class="h-9 flex-row items-center gap-3 px-4 hover:bg-accent"
-    >
-      <View class="w-4 items-center">
-        <Glyph row={r()} size="sm" />
-      </View>
-      <Mono size="sm" tone={r().kind === "task" ? "text" : "agent"} class="w-32" truncate>{r().name}</Mono>
-      <Mono size="xs" tone="muted" class="w-32" truncate>{where()}</Mono>
-      <Mono testID={`${rowId(r())}-detail`} size="xs" tone="muted" class="flex-1" truncate>{r().detail}</Mono>
-      <If when={r().harness}>
-        <Badge testID={`${rowId(r())}-harness`} label={r().harness!} tone={harnessTone(r().harness!)} />
-      </If>
-      <If when={r().meta}>
-        <Mono testID={`${rowId(r())}-meta`} size="xs" tone="muted" truncate>{r().meta}</Mono>
-      </If>
-      <If when={r().contextUsed !== null && r().status === "working"}>
-        <ContextMeter used={r().contextUsed!} />
-      </If>
-      <Mono size="xs" tone="muted">{ageLabel(r().since, props.now)}</Mono>
-      <If when={hover() || props.first}>
-        <Actions {...props} />
-      </If>
-      <View class="w-2 items-center">
-        <UnreadDot row={r()} />
-      </View>
-    </View>
-  );
-}
-
-/** Mobile row: 72pt, two lines, swipe actions (§6.1 table), long press menu. */
-export function MobileRow(props: RowProps) {
-  const r = () => props.row;
+  const dim = () => r().bucket === "idle";
+  const sub = () => [r().kind === "agent" ? r().name : r().approvalTask?.assignee ?? "", r().machine ?? ""].filter(Boolean).join(" · ");
+  const press = () => {
+    if (!props.mobile && props.onSelect) {
+      if (r().kind === "agent") markRead(props.store, r());
+      props.onSelect(r());
+    } else openRow(props.store, props.shell, r());
+  };
   const onPanEnd = (e: PanEvent) => {
-    if (e.cancelled) return;
+    if (!props.mobile || e.cancelled) return;
     const dx = e.translation.x;
     if (Math.abs(dx) < SWIPE_SHORT || Math.abs(e.translation.y) > Math.abs(dx)) return;
     const row = r();
@@ -157,7 +154,7 @@ export function MobileRow(props: RowProps) {
       if (dx >= SWIPE_LONG && row.kind === "agent") togglePin(props.store, row);
       else if (row.kind === "agent") toggleRead(props.store, row);
     } else if (dx <= -SWIPE_LONG) {
-      // Approve when the agent's task is in approval, else Prompt… (the pane's composer).
+      // Approve when the agent's task is in approval, else open the pane (its composer).
       if (row.approvalTask && props.store.canAct()) approve(props.store, row);
       else openRow(props.store, props.shell, row);
     } else if (props.store.canAct()) {
@@ -166,36 +163,55 @@ export function MobileRow(props: RowProps) {
   };
   return (
     <View
-      testID={rowId(r())}
-      role="button"
-      accessibilityLabel={`${r().name} ${r().detail}`}
-      onPress={() => openRow(props.store, props.shell, r())}
-      onLongPress={() => void Menu.popup(rowMenu(props.store, props.shell, r())).catch(() => {})}
-      onPanEnd={onPanEnd}
-      class="h-[72px] flex-col justify-center gap-1 px-4 border-b border-border active:bg-accent"
+      class={`flex-col ${props.expanded ? "bg-raised" : ""} ${props.last ? "" : "border-b border-hairline"}`}
     >
-      <View class="flex-row items-center gap-2">
-        <Glyph row={r()} size="base" />
-        <Mono size="base" tone={r().kind === "task" ? "text" : "agent"} bold truncate>{r().name}</Mono>
-        <If when={r().project}>
-          <Mono size="sm" tone="muted" truncate>{`· ${r().project}`}</Mono>
+      <View
+        testID={rowId(r())}
+        role="button"
+        accessibilityLabel={`${r().project ?? ""} ${r().title} ${r().detail}`}
+        onPress={press}
+        onMouseEnter={() => hover.set(true)}
+        onMouseLeave={() => hover.set(false)}
+        onContextMenu={(e) => void Menu.popup(rowMenu(props.store, props.shell, r()), e.pagePosition).catch(() => {})}
+        onLongPress={() => {
+          if (props.mobile) void Menu.popup(rowMenu(props.store, props.shell, r())).catch(() => {});
+        }}
+        onPanEnd={onPanEnd}
+        class={`flex-row items-center gap-3 px-4 ${props.mobile ? "min-h-14 py-2 active:bg-raised" : "min-h-[52px] py-2 hover:bg-raised"} ${props.selected && !props.expanded ? "bg-raised" : ""} ${dim() ? "opacity-60" : ""}`}
+      >
+        <LetterAvatar name={r().project ?? r().name} size={props.mobile ? 28 : 28} />
+        <View class="flex-1 flex-col">
+          <View class="flex-row items-center gap-1.5">
+            <If when={r().project}>
+              <Label tone="strong" class="font-bold">{r().project!}</Label>
+            </If>
+            <Label testID={`${rowId(r())}-title`} class="flex-1" tone={dim() ? "muted" : "strong"} medium truncate>{r().title}</Label>
+          </View>
+          <View class="flex-row items-center gap-1">
+            <If when={r().harness}>
+              <HarnessIcon testID={`${rowId(r())}-harness`} harness={r().harness!} />
+            </If>
+            <If when={sub()}>
+              <Label size="sm" tone="muted">{`${sub()} ·`}</Label>
+            </If>
+            <Label testID={`${rowId(r())}-detail`} class="flex-1" size="sm" tone="muted" truncate>{r().detail}</Label>
+          </View>
+        </View>
+        <If when={!props.mobile && r().meta}>
+          <Label testID={`${rowId(r())}-meta`} size="sm" tone="faint" truncate>{r().meta}</Label>
         </If>
-        <View class="flex-1" />
-        <If when={r().meta}>
-          <Mono testID={`${rowId(r())}-meta`} size="2xs" tone="muted" truncate>{r().meta}</Mono>
+        <If when={!props.mobile && (hover() || props.selected)}>
+          <Actions {...props} />
         </If>
-        <Mono size="xs" tone="muted">{ageLabel(r().since, props.now)}</Mono>
-        <UnreadDot row={r()} />
+        <Status row={r()} />
+        <If when={ageLabel(r().since, props.now)}>
+          <Label size="sm" tone="faint">{ageLabel(r().since, props.now)}</Label>
+        </If>
+        <Label tone="faint">›</Label>
       </View>
-      <View class="flex-row items-center gap-2 pl-6">
-        <Text testID={`${rowId(r())}-detail`} class={`flex-1 font-mono ${TEXT_SIZE.xs} text-muted-foreground line-clamp-1`}>{r().detail}</Text>
-        <If when={r().contextUsed !== null && r().status === "working"}>
-          <ContextMeter used={r().contextUsed!} />
-        </If>
-        <If when={!!r().approvalTask && r().kind === "agent"}>
-          <Badge label="◇ approval" tone="review" />
-        </If>
-      </View>
+      <If when={props.expanded}>
+        <Question {...props} />
+      </If>
     </View>
   );
 }

@@ -1,25 +1,29 @@
-// Inbox (docs/design/README.md §5.1 desktop, §6.1 mobile): every agent on the
-// connected machine, grouped pinned > needs you > awaiting approval > working >
-// done > idle; unread dots; desktop hover actions, mobile swipe actions; a tap
-// or click opens the pane, and the needs-you count on the app badge (§4.8).
-// Needs-you / done toasts are the shell's (shell/Toasts.tsx), app-wide.
+// Inbox v3 (design/previews/v3/desktop-inbox.png): a large "Inbox" title with
+// "machine · scope · N agents" and Mark all read, then grouped inset cards —
+// Needs you / Failed / Done / Working (Idle collapsed). The top needs-you row
+// expands with its question and Yes / No / Open pane. Desktop shows the selected
+// agent's pane at the right (the panes screen); mobile uses the same cards with
+// a large title and "Jump to…". Toasts are the shell's (shell/Toasts.tsx).
 import { cleanup, effect, Notifications, Scroll, signal, untracked, View } from "nsh";
-import type { Store } from "../../store";
-import { Badge, Button, EmptyState, Mono } from "../../ui";
-import { itemLabel, type ScreenProps, type ShellApi } from "../types";
-import { DesktopRow, MobileRow } from "./InboxRow";
+import type { HostConfirm, Store } from "../../store";
+import { ActionButton, Banner, EmptyState, InsetCard, Label, LetterAvatar, StatusIndicator } from "../../ui";
+import { AgentScreen } from "../panes";
+import type { NavItem, ScreenProps } from "../types";
+import { Row } from "./InboxRow";
 import {
   BUCKET_LABEL,
+  BUCKET_ORDER,
   type Bucket,
-  groupRows,
-  inboxCounts,
+  type InboxRow,
   inboxRows,
   inboxState,
   markAllRead,
+  inboxCounts,
+  projectName,
 } from "./model";
 
 export * from "./model";
-export { DesktopRow, MobileRow, SWIPE_LONG, SWIPE_SHORT, openRow, rowMenu } from "./InboxRow";
+export { Row, SWIPE_LONG, SWIPE_SHORT, approve, asksYesNo, openRow, rowId, rowMenu, sendEsc } from "./InboxRow";
 
 /** Keeps the agents' panes polled and the app badge current. Toasts live in the shell (shell/Toasts.tsx). */
 function useInboxEffects(store: Store) {
@@ -44,28 +48,42 @@ function useInboxEffects(store: Store) {
   });
 }
 
-/** Control-mode actions waiting for a confirm in candi on the host: the store seeds
- * them on connect (pending_confirms) and follows host.confirm_* after that. */
-function HostConfirms(props: { store: Store }) {
+/** `58s left`, `4m left`; "" without a timeout. */
+export function leftLabel(until: number | null, now: number): string {
+  if (!until) return "";
+  const s = Math.max(0, Math.round((until - now) / 1000));
+  return s < 60 ? `${s}s left` : `${Math.round(s / 60)}m left`;
+}
+
+/** A control-mode action waiting for a confirm in candi on the host (store.confirms:
+ * seeded on connect from pending_confirms, then host.confirm_*). Shown in Needs you. */
+function ConfirmRow(props: { store: Store; c: HostConfirm; last: boolean; now: number }) {
   const host = () => props.store.conn().machine ?? "the host";
+  const project = () => projectName(props.store);
+  const c = () => props.c;
+  const line = () =>
+    [`Waiting for confirm on ${host()}: ${c().tool}${c().why ? ` — ${c().why}` : ""}`, c().client ? `from ${c().client}` : "", leftLabel(c().until, props.now)]
+      .filter(Boolean)
+      .join(" · ");
   return (
-    <If when={props.store.confirms().length > 0}>
-      <View testID="inbox-confirms" class="flex-col border-b border-border bg-status-warn/20 px-4 py-1">
-        <Each of={props.store.confirms()}>
-          {(c) => (
-            <View testID={`inbox-confirm-${c().id}`} class="h-7 flex-row items-center gap-2">
-              <Mono size="sm" tone="warn">◔</Mono>
-              <Mono size="xs" tone="text" truncate class="flex-1">
-                {`Waiting for confirm on ${host()}: ${c().tool}${c().why ? ` — ${c().why}` : ""}`}
-              </Mono>
-              <If when={c().client}>
-                <Mono size="2xs" tone="muted">{c().client!}</Mono>
-              </If>
-            </View>
-          )}
-        </Each>
+    <View
+      testID={`inbox-confirm-${c().id}`}
+      accessibilityLabel={line()}
+      class={`min-h-[52px] flex-row items-center gap-3 px-4 py-2 ${props.last ? "" : "border-b border-hairline"}`}
+    >
+      <LetterAvatar name={project() ?? host()} size={28} />
+      <View class="flex-1 flex-col">
+        <View class="flex-row items-center gap-1.5">
+          <If when={project()}>
+            <Label tone="strong" class="font-bold">{project()!}</Label>
+          </If>
+          <Label class="flex-1" tone="strong" medium truncate>{`Host confirm: ${c().tool}`}</Label>
+        </View>
+        <Label size="sm" tone="muted" truncate>{line()}</Label>
       </View>
-    </If>
+      <StatusIndicator status="needs-you" />
+      <Label tone="faint">›</Label>
+    </View>
   );
 }
 
@@ -79,87 +97,114 @@ function HostNotices(props: { store: Store }) {
   };
   return (
     <If when={fresh().length > 0}>
-      <View testID="inbox-notices" class="flex-col border-b border-border px-4 py-1">
-        <Each of={fresh()}>
-          {(n) => (
-            <View class="h-7 flex-row items-center gap-2">
-              <Mono size="sm" tone="info">•</Mono>
-              <Mono testID="inbox-notice" size="xs" tone="text" truncate class="flex-1">
-                {n().body ? `${n().title} — ${n().body}` : n().title}
-              </Mono>
-            </View>
-          )}
+      <View testID="inbox-notices" class="flex-col gap-1.5">
+        <Each of={fresh()} key={(n) => n.key}>
+          {(n) => <Banner testID="inbox-notice" tone="blue" title={n().title} message={n().body ?? undefined} />}
         </Each>
-        <View class="flex-row">
-          <View class="flex-1" />
-          <Button testID="inbox-notices-dismiss" label="✓ Dismiss" size="sm" variant="ghost" onPress={dismiss} />
+        <View class="flex-row justify-end">
+          <ActionButton testID="inbox-notices-dismiss" label="Dismiss" kind="ghost" size="sm" onPress={dismiss} />
         </View>
       </View>
     </If>
   );
 }
 
-function SectionHeader(props: { bucket: Bucket; count: number; collapsed: boolean; onToggle: () => void; mobile: boolean }) {
+/** A group's header: "Needs you  2"; press toggles the card. */
+function GroupHeader(props: { bucket: Bucket; count: number; collapsed: boolean; onToggle: () => void }) {
   return (
     <View
       testID={`inbox-section-${props.bucket}`}
       role="button"
       accessibilityLabel={`${BUCKET_LABEL[props.bucket]} ${props.count}`}
       onPress={props.onToggle}
-      class={`flex-row items-center gap-2 bg-muted px-4 ${props.mobile ? "h-8" : "h-7"}`}
+      class="h-7 flex-row items-center gap-2 px-1"
     >
-      <Mono size="2xs" tone={props.bucket === "needs" ? "error" : props.bucket === "approval" ? "review" : "muted"} bold>
-        {`${BUCKET_LABEL[props.bucket]} · ${props.count}`}
-      </Mono>
+      <Label tone="muted" medium>{BUCKET_LABEL[props.bucket]}</Label>
+      <Label testID={`inbox-section-${props.bucket}-count`} size="sm" tone="faint">{String(props.count)}</Label>
       <View class="flex-1" />
-      <Mono size="2xs" tone="muted">{props.collapsed ? "▸" : "▾"}</Mono>
+      <If when={props.collapsed}>
+        <Label size="sm" tone="faint">Show</Label>
+      </If>
     </View>
   );
 }
 
-/** Inbox: every agent that needs you, sorted by urgency (§5.1, §6.1). */
+interface Group {
+  bucket: Bucket;
+  rows: InboxRow[];
+}
+
+/** Inbox: every agent on the machine, grouped by what it needs from you. */
 export function InboxScreen(props: ScreenProps) {
   const store = props.store;
-  const collapsed = signal<Bucket[]>([]);
+  // Idle starts collapsed; the user toggles any card.
+  const collapsed = signal<Bucket[]>(["idle"]);
+  const selected = signal<string | null>(null);
   const now = signal(Date.now());
   const timer = setInterval(() => now.set(Date.now()), 30000);
   cleanup(() => clearInterval(timer));
   useInboxEffects(store);
 
   const mobile = () => props.shell.layout() === "mobile";
+  const split = () => props.shell.layout() === "desktop";
   const rows = () => inboxRows(store);
-  const groups = () => groupRows(rows());
+  const confirms = () => store.confirms();
+  const groups = (): Group[] =>
+    BUCKET_ORDER.map((bucket) => ({ bucket, rows: rows().filter((r) => r.bucket === bucket) })).filter(
+      (g) => g.rows.length > 0 || (g.bucket === "needs" && confirms().length > 0),
+    );
   const counts = () => inboxCounts(store);
-  const firstKey = () => rows()[0]?.key ?? "";
   const toggle = (b: Bucket) =>
     collapsed.set(collapsed().includes(b) ? collapsed().filter((x) => x !== b) : [...collapsed(), b]);
   const anyUnread = () => rows().some((r) => r.unread);
+  /** The row the top needs-you card expands: the first needs-you agent with a pane. */
+  const expandedKey = () => rows().find((r) => r.bucket === "needs" && r.kind === "agent" && r.pane)?.key ?? "";
+  /** The selected row (desktop split): the user's pick, else the first agent row. */
+  const selectedRow = (): InboxRow | null => {
+    const all = rows();
+    return all.find((r) => r.key === selected()) ?? all.find((r) => r.kind === "agent") ?? null;
+  };
+  /** The agent whose pane shows at the right (a task row shows its assignee). */
+  const paneItem = (): NavItem | null => {
+    const r = selectedRow();
+    if (!r) return null;
+    const agent = r.kind === "agent" ? r : rows().find((x) => x.kind === "agent" && x.name === r.approvalTask?.assignee);
+    if (!agent) return null;
+    return { kind: "agent", name: agent.name, pane: agent.pane?.id ?? null, project: agent.project, machine: agent.machine };
+  };
+  const paneKey = () => {
+    const i = paneItem();
+    return i && i.kind === "agent" ? `${i.name}|${i.pane ?? ""}` : "";
+  };
+  const subtitle = () =>
+    [store.conn().machine ?? "", projectName(store) ?? "all projects", `${store.agents().length} agents`].filter(Boolean).join(" · ");
+  const calm = () => counts().needs === 0 && confirms().length === 0;
 
-  return (
-    <View testID="screen-inbox" class="flex-1 flex-col bg-background">
-      <View testID="inbox-header" class={`flex-row items-center gap-2 border-b border-border px-4 ${mobile() ? "h-12" : "h-10"}`}>
-        <Mono size={mobile() ? "lg" : "base"} bold>{itemLabel(props.item)}</Mono>
-        <If when={counts().needs > 0}>
-          <Badge testID="inbox-count-needs" label={`● ${counts().needs}`} tone="error" />
-        </If>
-        <If when={counts().done > 0}>
-          <Badge testID="inbox-count-done" label={`✔ ${counts().done}`} tone="ok" />
-        </If>
-        <View class="flex-1" />
-        <If when={store.conn().machine}>
-          <Badge testID="inbox-machine" label={store.conn().machine!} tone="muted" variant="outline" />
-        </If>
-        <If when={anyUnread()}>
-          <Button testID="inbox-mark-all" label="✓ All" size="sm" variant="ghost" onPress={() => markAllRead(store)} />
-        </If>
-        <If when={!mobile()}>
-          <Button testID="inbox-search" label="⌕" size="sm" variant="ghost" onPress={() => props.shell.openPalette()} />
+  const list = (
+    <View testID="inbox-list-pane" class={`flex-1 flex-col ${split() ? "border-r border-hairline" : ""}`}>
+      <View testID="inbox-header" class={`flex-col gap-1 px-6 ${mobile() ? "pt-2 pb-3 px-4" : "pt-5 pb-3"}`}>
+        <View class="flex-row items-end gap-2">
+          <Label testID="inbox-title" size={mobile() ? "title" : "xl"} tone="strong" class="flex-1">Inbox</Label>
+          <If when={anyUnread()}>
+            <ActionButton testID="inbox-mark-all" label="Mark all read" kind="ghost" size={mobile() ? "lg" : "md"} onPress={() => markAllRead(store)} />
+          </If>
+        </View>
+        <Label testID="inbox-subtitle" size="sm" tone="muted">{subtitle()}</Label>
+        <If when={mobile()}>
+          <View
+            testID="inbox-search"
+            role="button"
+            accessibilityLabel="Jump to…"
+            onPress={() => props.shell.openPalette()}
+            class="mt-2 h-9 flex-row items-center gap-2 rounded-[6px] bg-surface px-3"
+          >
+            <Label tone="faint">⌕</Label>
+            <Label tone="faint">Jump to…</Label>
+          </View>
         </If>
       </View>
-      <HostConfirms store={store} />
-      <HostNotices store={store} />
       <If
-        when={rows().length > 0}
+        when={rows().length > 0 || confirms().length > 0}
         else={
           <If
             when={store.online()}
@@ -178,41 +223,66 @@ export function InboxScreen(props: ScreenProps) {
           </If>
         }
       >
-        <If when={counts().needs === 0 && counts().approval === 0}>
-          <View testID="inbox-calm" class="flex-row items-center gap-2 px-4 py-2">
-            <Mono size="sm" tone="ok">✔</Mono>
-            <Mono size="sm" tone="muted">{`Nothing needs you. ${counts().working} working.`}</Mono>
-          </View>
-        </If>
         <Scroll testID="inbox-list" class="flex-1">
-          <Each of={groups()}>
-            {(g) => (
-              <View class="flex-col">
-                <SectionHeader
-                  bucket={g().bucket}
-                  count={g().rows.length}
-                  collapsed={collapsed().includes(g().bucket)}
-                  onToggle={() => toggle(g().bucket)}
-                  mobile={mobile()}
-                />
-                <If when={!collapsed().includes(g().bucket)}>
-                  <Each of={g().rows}>
-                    {(r) => (
-                      <If
-                        when={mobile()}
-                        else={<DesktopRow store={store} shell={props.shell} row={r()} first={r().key === firstKey()} now={now()} />}
-                      >
-                        <MobileRow store={store} shell={props.shell} row={r()} first={r().key === firstKey()} now={now()} />
+          <View class={`flex-col gap-4 pb-6 ${mobile() ? "px-4" : "px-6"}`}>
+            <HostNotices store={store} />
+            <If when={calm()}>
+              <Label testID="inbox-calm" size="sm" tone="muted">{`Nothing needs you. ${counts().working} working.`}</Label>
+            </If>
+            <Each of={groups()} key={(g) => g.bucket}>
+              {(g) => (
+                <View class="flex-col gap-1">
+                  <GroupHeader
+                    bucket={g().bucket}
+                    count={g().rows.length + (g().bucket === "needs" ? confirms().length : 0)}
+                    collapsed={collapsed().includes(g().bucket)}
+                    onToggle={() => toggle(g().bucket)}
+                  />
+                  <If when={!collapsed().includes(g().bucket)}>
+                    <InsetCard testID={`inbox-card-${g().bucket}`}>
+                      <Each of={g().rows} key={(r) => r.key}>
+                        {(r, i) => (
+                          <Row
+                            store={store}
+                            shell={props.shell}
+                            row={r()}
+                            mobile={mobile()}
+                            selected={split() && selectedRow()?.key === r().key}
+                            expanded={r().key === expandedKey()}
+                            last={i() === g().rows.length - 1 && (g().bucket !== "needs" || confirms().length === 0)}
+                            onSelect={split() ? (row) => selected.set(row.key) : undefined}
+                            now={now()}
+                          />
+                        )}
+                      </Each>
+                      <If when={g().bucket === "needs" && confirms().length > 0}>
+                        <View testID="inbox-confirms" class="flex-col">
+                          <Each of={confirms()} key={(c) => c.id}>
+                            {(c, i) => <ConfirmRow store={store} c={c()} last={i() === confirms().length - 1} now={now()} />}
+                          </Each>
+                        </View>
                       </If>
-                    )}
-                  </Each>
-                </If>
-              </View>
-            )}
-          </Each>
+                    </InsetCard>
+                  </If>
+                </View>
+              )}
+            </Each>
+          </View>
         </Scroll>
       </If>
     </View>
   );
-}
 
+  return (
+    <View testID="screen-inbox" class="flex-1 flex-row bg-background">
+      {list}
+      <If when={split()}>
+        <View testID="inbox-pane" class="flex-1 flex-col">
+          <Each of={paneKey() ? [paneKey()] : []}>
+            {() => <AgentScreen store={store} shell={props.shell} item={paneItem()!} />}
+          </Each>
+        </View>
+      </If>
+    </View>
+  );
+}

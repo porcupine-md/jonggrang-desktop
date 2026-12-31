@@ -1,75 +1,98 @@
-// Inbox over the mock store: buckets, unread, desktop hover actions, mobile swipes. Toasts are the shell's (shell/shell.test.tsx).
+// Inbox v3 over the mock store: grouped cards, unread, desktop split + hover actions, mobile swipes. Toasts are the shell's (shell/shell.test.tsx).
 import { expect, open, test } from "nsh/test";
 import { agentSummary, isChromeLine, previewLine, usageLabel } from "./model";
 
 const ENTRY = "./inbox.entry.tsx";
 
-test("desktop: grouped rows, hover actions, open, approve", async () => {
+test("desktop: grouped cards, selected pane, hover actions, open, approve", async () => {
   const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
   await app.waitFor("id:inbox-row-worker-1");
   expect(app.shows("id:screen-inbox")).toBe(true);
+  expect(app.texts("id:inbox-title").join("")).toBe("Inbox");
+  expect(app.texts("id:inbox-subtitle").join("")).toContain("devbox");
+  expect(app.texts("id:inbox-subtitle").join("")).toContain("agents");
   expect(app.shows("id:inbox-section-working")).toBe(true);
+  expect(app.shows("id:inbox-section-done")).toBe(true); // api-auth: gate passed, waiting for approval
   expect(app.shows("id:inbox-section-idle")).toBe(true);
-  expect(app.shows("id:inbox-section-approval")).toBe(true);
-  expect(app.shows("id:inbox-calm")).toBe(false); // api-auth awaits approval
-  // Section order: approval before working before idle.
+  expect(app.shows("id:inbox-calm")).toBe(true);
+  // Card order: done before working before idle; idle starts collapsed.
   const all = app.texts("id:inbox-list").join("|");
-  expect(all.indexOf("AWAITING APPROVAL")).toBeLessThan(all.indexOf("WORKING"));
-  expect(all.indexOf("WORKING")).toBeLessThan(all.indexOf("IDLE"));
+  expect(all.indexOf("Done")).toBeLessThan(all.indexOf("Working"));
+  expect(all.indexOf("Working")).toBeLessThan(all.indexOf("Idle"));
+  expect(app.shows("id:inbox-card-idle")).toBe(false);
+  await app.press("id:inbox-section-idle");
+  await app.waitFor("id:inbox-card-idle");
+  expect(app.texts("id:inbox-row-api-auth-detail").join("")).toContain("waiting for approval");
 
-  // worker-1 starts needing you: NEEDS YOU section on top, count badge, unread dot.
+  // The right side shows the selected agent's pane.
+  await app.waitFor("id:inbox-pane");
+  await app.waitFor("id:screen-panes");
+
+  // Select lead: its pane shows at the right (and is marked seen there).
+  await app.press("id:inbox-row-lead");
+  // worker-1 starts needing you: Needs you card on top, the top row expands, unread dot.
   await app.press("id:hook-block-w1");
   await app.waitFor("id:inbox-section-needs");
-  expect(app.texts("id:inbox-count-needs").join("")).toContain("1");
+  expect(app.texts("id:inbox-section-needs-count").join("")).toBe("1");
   expect(app.shows("id:inbox-row-worker-1-unread")).toBe(true);
+  expect(app.shows("id:inbox-row-worker-1-question")).toBe(true);
+  expect(app.shows("id:inbox-calm")).toBe(false);
   const order = app.texts("id:inbox-list").join("|");
-  expect(order.indexOf("NEEDS YOU")).toBeLessThan(order.indexOf("AWAITING APPROVAL"));
+  expect(order.indexOf("Needs you")).toBeLessThan(order.indexOf("Done"));
 
-  // First row shows its actions without hover; others on hover.
-  expect(app.shows("id:inbox-row-worker-1-actions")).toBe(true);
-  expect(app.shows("id:inbox-row-lead-actions")).toBe(false);
-  await app.hover("id:inbox-row-lead");
+  // Actions only on the selected or hovered row; selecting marks the row read.
   expect(app.shows("id:inbox-row-lead-actions")).toBe(true);
+  expect(app.shows("id:inbox-row-worker-1-actions")).toBe(false);
+  await app.hover("id:inbox-row-worker-1");
+  expect(app.shows("id:inbox-row-worker-1-actions")).toBe(true);
+  await app.press("id:inbox-row-worker-1");
+  await app.waitUntil(() => !app.shows("id:inbox-row-worker-1-unread"));
+  expect(app.shows("id:inbox-row-lead-actions")).toBe(false);
 
-  // Yes/No appear when the last line asks (y/n); Esc sends the key.
+  // Yes/No appear in the expanded card when the last line asks (y/n); Esc sends the key.
   await app.press("id:hook-text-w1");
   await app.waitFor("id:inbox-row-worker-1-yes");
+  expect(app.texts("id:inbox-row-worker-1-question-text").join("")).toContain("(y/n)");
+  expect(app.shows("id:inbox-row-worker-1-open-pane")).toBe(true);
   await app.press("id:inbox-row-worker-1-esc");
 
-  // Mark read clears the dot.
+  // Mark unread / read toggles the dot.
   await app.press("id:inbox-row-worker-1-read");
-  expect(app.shows("id:inbox-row-worker-1-unread")).toBe(false);
+  await app.waitFor("id:inbox-row-worker-1-unread");
+  await app.press("id:inbox-row-worker-1-read");
+  await app.waitUntil(() => !app.shows("id:inbox-row-worker-1-unread"));
 
   // Approve the task row.
   await app.hover("id:inbox-row-api-auth");
   await app.press("id:inbox-row-api-auth-approve");
   await app.waitUntil(() => !app.shows("id:inbox-row-api-auth"));
 
-  // Click opens the agent as a tab item.
+  // A click selects; Open opens the agent as a tab.
   await app.press("id:inbox-row-worker-2");
+  expect(app.texts("id:opened").join(" ")).not.toContain("worker-2");
+  await app.press("id:inbox-row-worker-2-open");
   expect(app.texts("id:opened").join(" ")).toContain("agent:devbox:");
   expect(app.texts("id:opened").join(" ")).toContain("worker-2");
 
-  // Done → done badge: "done (unseen)" is the host's unseen flag.
+  // Done (unseen) → Done card with a blue dot; Mark read (mark_seen) makes it idle.
+  await app.press("id:inbox-row-worker-1");
   await app.press("id:hook-done-w2");
-  await app.waitFor("id:inbox-count-done");
-  expect(app.shows("id:inbox-row-worker-2-unread")).toBe(true);
-  // Mark read (mark_seen): the host says seen, so the agent is back at its prompt: idle.
+  await app.waitFor("id:inbox-row-worker-2-unread");
   await app.hover("id:inbox-row-worker-2");
   await app.press("id:inbox-row-worker-2-read");
-  await app.waitUntil(() => !app.shows("id:inbox-count-done"));
-  expect(app.shows("id:inbox-row-worker-2-unread")).toBe(false);
+  await app.waitUntil(() => !app.shows("id:inbox-row-worker-2-unread"));
   const after = app.texts("id:inbox-list").join("|");
-  expect(after.indexOf("IDLE")).toBeLessThan(after.indexOf("worker-2"));
+  expect(after.indexOf("Idle")).toBeLessThan(after.indexOf("worker-2"));
 });
 
 test("desktop: host confirms, notify toasts and the typed agent summary", async () => {
   const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
   await app.waitFor("id:inbox-row-worker-1");
 
-  // host.confirm_pending on worker-2's pane: a banner, and the row needs you.
+  // host.confirm_pending on worker-2's pane: a row in Needs you, and worker-2 needs you.
   await app.press("id:hook-confirm-w2");
   await app.waitFor("id:inbox-confirms");
+  expect(app.texts("id:inbox-confirms").join(" ")).toContain("Host confirm: pane_send");
   expect(app.texts("id:inbox-confirms").join(" ")).toContain("Waiting for confirm on devbox: pane_send");
   await app.waitFor("id:inbox-section-needs");
   expect(app.texts("id:inbox-row-worker-2-detail").join("")).toContain("waiting for confirm on host");
@@ -80,15 +103,16 @@ test("desktop: host confirms, notify toasts and the typed agent summary", async 
   // host.notify: shown until dismissed.
   await app.press("id:hook-notify");
   await app.waitFor("id:inbox-notices");
-  expect(app.texts("id:inbox-notices").join(" ")).toContain("Build done — all green");
+  expect(app.texts("id:inbox-notices").join(" ")).toContain("Build done");
+  expect(app.texts("id:inbox-notices").join(" ")).toContain("all green");
   await app.press("id:inbox-notices-dismiss");
   await app.waitUntil(() => !app.shows("id:inbox-notices"));
 
-  // AgentSummary: harness pill, model + usage, and the host-named task.
+  // AgentSummary: harness icon, model + usage, and the host-named task as the title.
   await app.press("id:hook-summary-w1");
   await app.waitFor("id:inbox-row-worker-1-meta");
   expect(app.texts("id:inbox-row-worker-1-meta").join("")).toBe("sonnet-5-5 · 182k tok · $1.20");
-  expect(app.texts("id:inbox-row-worker-1-harness").join("")).toBe("claude");
+  expect(app.texts("id:inbox-row-worker-1-harness").join("")).toBe("c");
 });
 
 test("desktop: a confirm pending before the Inbox mounts shows at once, once", async () => {
@@ -131,13 +155,21 @@ test("desktop: a confirm pending before connect is seeded and shown once", async
   await app.press("id:hook-resolve");
   await app.waitUntil(() => !app.shows("id:inbox-confirms"));
   await app.press("id:hook-reset");
+  await app.waitFor("id:inbox-row-worker-1");
+  await app.press("id:inbox-section-idle");
   await app.waitFor("id:inbox-row-worker-2");
   expect(app.shows("id:inbox-confirm-c0")).toBe(false);
 });
 
-test("phone: two-line rows and swipe actions", async () => {
+test("phone: large title, Jump to…, grouped cards and swipe actions", async () => {
   const app = await open(ENTRY, { width: 390, height: 844 });
   await app.waitFor("id:inbox-row-worker-1");
+  expect(app.shows("id:inbox-pane")).toBe(false);
+  expect(app.shows("id:inbox-card-working")).toBe(true);
+  await app.press("id:inbox-search");
+  expect(app.texts("id:opened").join(" ")).toContain("palette");
+  await app.press("id:inbox-section-idle");
+  await app.waitFor("id:inbox-row-worker-2");
   await app.press("id:hook-block-w1");
   await app.waitFor("id:inbox-row-worker-1-unread");
   // Swipe right (short): mark read.
@@ -146,11 +178,11 @@ test("phone: two-line rows and swipe actions", async () => {
   // Swipe right again: unread.
   await app.drag("id:inbox-row-worker-1", { x: 100 });
   await app.waitFor("id:inbox-row-worker-1-unread");
-  // Swipe right (long): pinned above every bucket.
+  // Swipe right (long): pinned above every card.
   await app.drag("id:inbox-row-worker-2", { x: 220 });
   await app.waitFor("id:inbox-section-pinned");
   const order = app.texts("id:inbox-list").join("|");
-  expect(order.indexOf("PINNED")).toBeLessThan(order.indexOf("NEEDS YOU"));
+  expect(order.indexOf("Pinned")).toBeLessThan(order.indexOf("Needs you"));
   // Swipe left (long) on the agent whose task awaits approval: approve.
   await app.drag("id:inbox-row-worker-2", { x: -220 });
   await app.waitUntil(() => !app.shows("id:inbox-row-api-auth"));

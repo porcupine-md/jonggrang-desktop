@@ -69,23 +69,25 @@ export function usageLabel(u: AgentUsage | null | undefined): string {
 /** `claude-sonnet-5-5` → `sonnet-5-5` (the harness pill says claude). */
 const shortModel = (m: string) => m.replace(/^claude-/, "");
 
-/** Inbox buckets, in display order. Pinned rows sit above all of them. */
-export type Bucket = "pinned" | "needs" | "approval" | "working" | "done" | "idle";
+/** Inbox buckets (v3 grouped cards), in display order. Pinned rows sit above all of them;
+ * a task awaiting approval is a Done row ("gate passed, waiting for approval"). */
+export type Bucket = "pinned" | "needs" | "failed" | "done" | "working" | "idle";
 
-export const BUCKET_ORDER: Bucket[] = ["pinned", "needs", "approval", "working", "done", "idle"];
+export const BUCKET_ORDER: Bucket[] = ["pinned", "needs", "failed", "done", "working", "idle"];
 
 export const BUCKET_LABEL: Record<Bucket, string> = {
-  pinned: "PINNED",
-  needs: "NEEDS YOU",
-  approval: "AWAITING APPROVAL",
-  working: "WORKING",
-  done: "DONE",
-  idle: "IDLE",
+  pinned: "Pinned",
+  needs: "Needs you",
+  failed: "Failed",
+  done: "Done",
+  working: "Working",
+  idle: "Idle",
 };
 
 export const isNeedsYou = (s: AgentStatus) => s === "blocked" || s === "needs-you" || s === "error";
 
-export function bucketOf(s: AgentStatus): Exclude<Bucket, "pinned" | "approval"> {
+export function bucketOf(s: AgentStatus): Exclude<Bucket, "pinned"> {
+  if (s === "error") return "failed";
   if (isNeedsYou(s)) return "needs";
   if (s === "working") return "working";
   if (s === "done") return "done";
@@ -112,6 +114,8 @@ export interface InboxRow {
   approvalTask: TaskSummary | null;
   /** Line 2: blocked reason / last output line / task title. */
   detail: string;
+  /** Line 1 after the project: the task title (or the agent name without a task). */
+  title: string;
   unread: boolean;
   /** ms epoch of the last status change the app saw, or null. */
   since: number | null;
@@ -316,6 +320,7 @@ export function inboxRows(store: Store): InboxRow[] {
       meta,
       approvalTask,
       detail,
+      title: task ? task.title || task.id : a.name,
       unread: isUnread(store, a.name, pane),
       since: seen[a.name]?.[0] === status ? seen[a.name][1] || null : null,
       contextUsed: typeof a.context_used === "number" ? a.context_used : null,
@@ -325,7 +330,7 @@ export function inboxRows(store: Store): InboxRow[] {
     rows.push({
       key: `task:${t.id}`,
       kind: "task",
-      bucket: "approval",
+      bucket: "done",
       name: t.id,
       status: "unknown",
       project,
@@ -335,7 +340,8 @@ export function inboxRows(store: Store): InboxRow[] {
       harness: null,
       meta: "",
       approvalTask: t,
-      detail: t.assignee ? `${t.assignee} · ready for review` : "ready for review",
+      detail: "gate passed, waiting for approval",
+      title: t.title || t.id,
       unread: false,
       since: null,
       contextUsed: null,
