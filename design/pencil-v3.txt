@@ -1,0 +1,71 @@
+Pencil v3: design system page (herdr/Rex direction)
+===================================================
+
+Document: /Users/el/.pencil/documents/d46ad64a-d136-4cdf-a26c-3612cb37cd82/jonggrang.pen
+(pen.dev on the Mac, local-pencil MCP; saved 2027-01-01.)
+Source of the rules: design/refs/ANALYSIS.md "Adopt for jonggrang". Old pages 01-05 and their
+variables are untouched (design/pencil-system.txt); v3 uses its own "v3-" variables.
+Previews: design/previews/v3/system-tokens.png, design/previews/v3/system-components.png
+
+Page
+----
+FPeij  "10 v3 System"
+
+Top-level frames (both theme {mode:"dark"}, fill $v3-bg)
+--------------------------------------------------------
+FFBFR  v3 Tokens      (x 0,    width 1200)  colour swatches, type scale, spacing, radius
+SVUN9  v3 Components  (x 1280, width 1400)  every component below, with section labels
+
+Variables (34; colours are themed mode: dark | light, first value = dark)
+---------
+colours  v3-bg #121316  v3-surface #191C1E  v3-raised #252629  v3-hairline #1F2023
+         v3-text-strong #ECEDEF  v3-text #C5C7CC  v3-muted #8A8B90  v3-faint #58595C
+         v3-blue #80A5FC  v3-amber #E1A24F  v3-amber-bg #3B3124  v3-red #F24346
+         v3-red-bg #3A1F21  v3-green #7FC98B  v3-teal #6CC4C0  v3-on-accent #121316
+         (light values are a first pass, not drawn on any frame yet)
+spacing  v3-space-1..6 = 4 8 12 16 24 32
+radius   v3-radius-sm 4 (keys, badges) · v3-radius-row 6 (rows, pills, buttons)
+         v3-radius-card 12 (cards, sheets) · v3-radius-pill 999
+type     v3-text-xs 11 · sm 12 · md 13 · lg 15 · xl 20 · title 34
+fonts    v3-font-ui "Inter" (all chrome) · v3-font-mono "JetBrains Mono" (terminal, code, keys)
+No shadows; hairline ($v3-hairline) only where surfaces meet.
+
+Components (id | name | axes / overridable children)
+-----------------------------------------------------
+XnZSF  | Status (variants)       | status: working FeQtg (blue spinner, shapes), done Lg5AI (blue dot),
+                                   needs-you NuI65 (amber pill), failed SussL (red pill), idle djCKb
+                                   (hollow faint dot). Pills: child "Pill Label".
+uIaxE  | Button (variants)       | kind: primary l2lB0 (blue), secondary u3WIfz (raised), ghost crQJK,
+                                   attention vfLuB (amber, for Yes on a confirm), destructive y1T2i
+                                   (red-bg + red text). 28pt, radius 6; child "Button Label".
+i2La8B | Tab (variants)          | state: active nxCTe (raised chip), inactive yMpjX, needs-you EJjA8;
+                                   children "Harness Icon"/"Harness Letter", "Tab Label", "Tab Status"
+Bk4SU  | Agent Row (variants)    | state: default IGJMU, selected oVWaI (raised fill), needs-you Q2bujl,
+                                   idle DDKAn (faint text, no status). 300x28; children Harness Icon,
+                                   "Agent Label", "Task Label", "Row Status" (Status ref), "Age Label"
+bzxbW  | Project Row             | letter avatar "Project Avatar"/"Avatar Letter" (fill = project
+                                   colour), "Project Label", "Project Meta" (branch · count)
+DNx2m  | Sidebar Section         | "Machine Label" group label + Project Row + Agent Row instances
+S8ps3o | Key Cap                 | mono key, pill radius; child "Key Label"
+UdCGQ  | Key Bar                 | "Key Capsule" (esc ctrl alt tab ⇧tab ↑ ↓ ^C) + round Keyboard and
+                                   Compose buttons; floats over the terminal, mobile
+XzgUp  | Pane Header (variants)  | state: default Wasnh, needs-you nEdsd. One 28pt line on $v3-surface
+                                   with a bottom hairline: Harness Icon, "Agent Label", "Task Label",
+                                   (needs-you: "Header Status" pill, "Confirm Label", Yes/No buttons),
+                                   Split / Zoom / More icon buttons (paths, no glyph fonts)
+Npm0L  | Terminal Block          | $v3-surface, padding 10x12, mono 13 / line-height 1.5; ANSI roles:
+                                   blue path, green ok/branch, amber warning, red error, faint prompt
+H1QFsQ | Needs You Card          | Inbox / banner card: Card Head (avatar, "Card Title", "Card Subtitle",
+                                   Status needs-you, "Card Age"), "Question Text" (mono, on $v3-bg),
+                                   Yes (attention) / No (secondary) / "Open pane ›" (ghost)
+
+Example (not a component): "Pane Example" nl8NU = Pane Header needs-you + Terminal Block.
+
+Notes for the screens tasks
+---------------------------
+- Header is 28pt (not 24) so the needs-you state fits 22pt Yes/No buttons without the terminal
+  jumping between states.
+- Status uses one colour per meaning; red only for failed/errors and count badges.
+- The sidebar has no tree twisties and no borders; selected = rounded $v3-raised fill.
+- Not drawn yet: floating mobile tab bar, large-title header + search field, inspector, count
+  badge, light-mode frames.
