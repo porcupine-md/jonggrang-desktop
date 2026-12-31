@@ -172,11 +172,16 @@ const isBlank = (c: Cell) => c.ch === " " && c.bg === DEFAULT && !(c.flags & (IN
 
 /** A line as text plus SGR, trailing blanks dropped, ending in the default style. */
 export function renderLine(line: Line): string {
-  let end = line.length;
-  while (end > 0 && isBlank(line[end - 1])) end--;
+  return renderCells(line, 0, line.length);
+}
+
+/** Cells [start, end) of a line as text plus SGR (a soft-wrapped row), trailing blanks dropped. */
+export function renderCells(line: Line, start: number, end: number): string {
+  end = Math.min(end, line.length);
+  while (end > start && isBlank(line[end - 1])) end--;
   let out = "";
   let cur: Style = PLAIN;
-  for (let i = 0; i < end; i++) {
+  for (let i = start; i < end; i++) {
     const c = line[i];
     if (c.ch === "") continue;
     if (!sameStyle(c, cur)) {
@@ -199,6 +204,109 @@ export function lineWidth(line: Line): number {
 /** A line's plain text, trailing spaces dropped. */
 export function lineText(line: Line): string {
   return line.map((c) => c.ch).join("").replace(/\s+$/, "");
+}
+
+// ------------------------------------------------------------------ soft wrap
+
+/** Something with a character per cell: a VtScreen Line, or `textCells` of a string ("" = the right half of a wide character). */
+type CellLike = { ch: string };
+
+const isBoxChar = (ch: string) => {
+  const cp = ch.codePointAt(0) ?? 0;
+  return cp >= 0x2500 && cp <= 0x257f;
+};
+const RULE_CHARS = new Set(["─", "━", "═", "╌", "╍", "┄", "┅", "┈", "┉"]);
+
+/** A string as one cell per column (wide characters take two, combining marks join the one before). */
+export function textCells(line: string): CellLike[] {
+  const cells: CellLike[] = [];
+  for (const ch of line) {
+    const w = charCells(ch.codePointAt(0)!);
+    if (w === 0 && cells.length) cells[cells.length - 1] = { ch: cells[cells.length - 1].ch + ch };
+    else {
+      cells.push({ ch });
+      if (w === 2) cells.push({ ch: "" });
+    }
+  }
+  return cells;
+}
+
+/** Only horizontal rule characters (Claude Code's ──── above the prompt): cut to the width, never scrolled. */
+function isRule(cells: CellLike[], width: number): boolean {
+  let n = 0;
+  for (let i = 0; i < width; i++) {
+    const ch = cells[i].ch;
+    if (ch === " ") continue;
+    if (!RULE_CHARS.has(ch)) return false;
+    n++;
+  }
+  return n > 0;
+}
+
+/**
+ * A row drawn with box characters (a permission box, a table): two or more
+ * of them, and not a bare rule. Soft wrap leaves it whole, so its borders
+ * line up; the terminal is as wide as the widest such row and scrolls.
+ */
+export function isBoxRow(cells: CellLike[], width = cells.length): boolean {
+  let n = 0;
+  for (let i = 0; i < width && n < 2; i++) if (isBoxChar(cells[i].ch)) n++;
+  return n >= 2 && !isRule(cells, width);
+}
+
+/**
+ * Soft wrap (phone): the cell ranges [start, end) a line is shown as, each
+ * at most `wrap` columns. Breaks at the last space that leaves a row at least
+ * a third full (the space is dropped), else mid-word, never inside a wide
+ * character. Box rows stay one row; a bare rule is cut to `wrap`.
+ * `width` is the line's width without trailing blanks.
+ */
+export function wrapSegments(cells: CellLike[], width: number, wrap: number): [number, number][] {
+  if (wrap <= 0 || width <= wrap) return [[0, width]];
+  if (isRule(cells, width)) return [[0, wrap]];
+  if (isBoxRow(cells, width)) return [[0, width]];
+  const out: [number, number][] = [];
+  const least = Math.floor(wrap / 3);
+  let s = 0;
+  while (width - s > wrap) {
+    let e = s + wrap;
+    let b = e;
+    while (b > s + least && cells[b].ch !== " ") b--;
+    if (b > s + least) {
+      out.push([s, b]);
+      s = b + 1;
+    } else {
+      while (e > s + 1 && cells[e].ch === "") e--;
+      out.push([s, e]);
+      s = e;
+    }
+  }
+  out.push([s, width]);
+  return out;
+}
+
+/** Plain text soft-wrapped to `wrap` columns (see wrapSegments). */
+export function softWrapText(text: string, wrap: number): string {
+  if (wrap <= 0) return text;
+  return text
+    .split("\n")
+    .map((line) => {
+      const cells = textCells(line.replace(/\s+$/, ""));
+      return wrapSegments(cells, cells.length, wrap)
+        .map(([a, b]) => cells.slice(a, b).map((c) => c.ch).join(""))
+        .join("\n");
+    })
+    .join("\n");
+}
+
+/** Columns of the widest row soft wrap leaves whole (box rows): the terminal must be this wide. */
+export function unwrappedCols(text: string): number {
+  let m = 0;
+  for (const line of text.split("\n")) {
+    const cells = textCells(line.replace(/\s+$/, ""));
+    if (cells.length > m && isBoxRow(cells)) m = cells.length;
+  }
+  return m;
 }
 
 // ------------------------------------------------------------------ screen
@@ -690,6 +798,8 @@ export class TerminalRenderer {
   /** Index of the written line on the Terminal's top row. */
   private topLine = 0;
   private screen: VtScreen | null = null;
+  /** The soft-wrap width of what was written (0 = none). */
+  private wrap = 0;
   /** Full redraws so far (tests). */
   redraws = 0;
 
@@ -697,12 +807,27 @@ export class TerminalRenderer {
    * Brings the Terminal up to date with `vt`. `view` is the Terminal's own
    * grid; `force` (resize, wrap) redraws everything. In-place updates need
    * the Terminal to be at least as wide as the host, else lines wrap and the
-   * row bookkeeping breaks: then every update redraws.
+   * row bookkeeping breaks: then every update redraws. `wrap` > 0 (phone
+   * soft wrap) writes each line as its wrapSegments rows: the bookkeeping is
+   * then per row, and the Terminal need only be as wide as the widest row.
    */
-  render(term: TermSink, vt: VtScreen, view: { cols: number; rows: number }, force = false): void {
-    const next = vt.lines().map(renderLine);
+  render(term: TermSink, vt: VtScreen, view: { cols: number; rows: number }, force = false, wrap = 0): void {
+    const lines = vt.lines();
+    // Rows to write: a host line each, or (soft wrap) its wrapSegments.
+    const segs = lines.map((l): [number, number][] => (wrap > 0 ? wrapSegments(l, lineWidth(l), wrap) : [[0, l.length]]));
+    const next: string[] = [];
+    const starts: number[] = [];
+    let need = wrap > 0 ? 0 : vt.cols;
+    lines.forEach((l, i) => {
+      starts.push(next.length);
+      for (const [a, b] of segs[i]) {
+        next.push(renderCells(l, a, b));
+        if (wrap > 0) need = Math.max(need, b - a);
+      }
+    });
     const viewRows = Math.max(1, view.rows);
-    const canPatch = !force && this.screen === vt && view.cols >= vt.cols && this.written.length > 0;
+    const canPatch = !force && this.screen === vt && wrap === this.wrap && view.cols >= need && this.written.length > 0;
+    this.wrap = wrap;
     let d = 0;
     const n = Math.min(next.length, this.written.length);
     while (d < n && next[d] === this.written[d]) d++;
@@ -729,7 +854,15 @@ export class TerminalRenderer {
     this.written = next;
     this.screen = vt;
     // Park the Terminal's cursor where the host's is.
-    if (next.length) {
+    if (next.length && wrap > 0) {
+      // Soft wrap: the cursor's row is its line's segment that holds its column.
+      const line = Math.min(vt.cursorLine(), lines.length - 1);
+      const x = vt.cursor.x;
+      const ls = segs[line];
+      let k = 0;
+      while (k + 1 < ls.length && ls[k + 1][0] <= x) k++;
+      out += this.moveTo(starts[line] + k, viewRows) + `\x1b[${Math.max(0, x - ls[k][0]) + 1}G`;
+    } else if (next.length) {
       const line = Math.min(vt.cursorLine(), next.length - 1);
       if (view.cols >= vt.cols) out += this.moveTo(line, viewRows) + `\x1b[${vt.cursor.x + 1}G`;
       else out += this.parkWrapped(vt, line, view.cols, viewRows);

@@ -154,15 +154,15 @@ export function createPaneFeed(store: Store) {
     },
     /** The PaneView source: the VtScreen in stream mode, else the polled text. */
     source: {
-      update(term, text, force, view) {
+      update(term, text, force, view, wrap = 0) {
         const m = mode();
         if (m !== lastMode) {
           renderer.invalidate();
           plain.update(term, "", true);
           lastMode = m;
         }
-        if (m === "stream") renderer.render(term, vt, view ?? { cols: vt.cols, rows: vt.rows }, force);
-        else plain.update(term, text, force);
+        if (m === "stream") renderer.render(term, vt, view ?? { cols: vt.cols, rows: vt.rows }, force, wrap);
+        else plain.update(term, text, force, view, wrap);
       },
     } as PaneSource,
     /** The Terminal palette: ANSI colours as theme tokens, drawn on the v3 surface. */

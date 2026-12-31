@@ -5,6 +5,8 @@
 // shell.openSettings). An agent page (LivePane) draws its own
 // v3 header (‹ back, title, page dots, pane grid), so it gets no page header
 // and no system header here; its ‹ calls shell.back, which pops this tab.
+// Files (FilesScreen's own phone header) is drawn the same way. Both hide the
+// floating pill nav: it would stack under the key capsule / the Files pager.
 import { signal, Text, View } from "nsh";
 import { createNavStack, NavPage, NavStack, Tab as BaseTab, Tabs, type NavStackState } from "nsh/base";
 import type { Store } from "../store";
@@ -68,6 +70,17 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
   // A tab root that draws the settings button beside its own large title (Machines) gets openSettings.
   const rootShell: ShellApi = { ...props.shell, openSettings: () => settings.set(true) };
   const ownsSettings = (route: NavItem) => route.kind === "view" && route.view === "machines";
+  /** Routes that draw their own header (‹ calls shell.back) and want the whole screen: no page header, no pill nav. */
+  const ownsChrome = (route: NavItem) => route.kind === "agent" || (route.kind === "view" && route.view === "files");
+  const top = () => {
+    const st = props.nav.stacks[props.nav.tab()];
+    const rs = st.routes();
+    return rs[rs.length - 1];
+  };
+  const navHidden = () => {
+    const r = top();
+    return !!r && ownsChrome(r);
+  };
   return (
     <View testID="mobile" class="flex-1 flex-col bg-background">
       <View class="flex-1">
@@ -78,9 +91,9 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
                 {(route, index) => (
                   <NavPage
                     testID={`page-${t().id}-${index()}`}
-                    headerVisible={route.kind !== "agent"}
+                    headerVisible={!ownsChrome(route)}
                     header={
-                      index() > 0 && route.kind !== "agent" ? (
+                      index() > 0 && !ownsChrome(route) ? (
                         <View class="h-11 flex-row items-center gap-2 border-b border-hairline bg-background px-2">
                           <IconButton testID="mobile-back" icon="‹" label="Back" size="lg" onPress={() => props.nav.stacks[t().id].pop()} />
                           <Label class="flex-1" size="lg" tone="strong" truncate>{itemLabel(route)}</Label>
@@ -99,7 +112,7 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
                         </RoundButton>
                       </View>
                     </If>
-                    <View testID="content" class="flex-1 flex-col pb-20">
+                    <View testID="content" class={`flex-1 flex-col ${ownsChrome(route) ? "" : "pb-20"}`}>
                       <ScreenHost store={props.store} shell={index() === 0 ? rootShell : props.shell} item={route} />
                     </View>
                   </NavPage>
@@ -109,7 +122,7 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
           )}
         </Each>
       </View>
-      <View class="absolute bottom-4 left-0 right-0 items-center" style={{ marginBottom: "env(safe-area-inset-bottom)" }}>
+      <View class={navHidden() ? "hidden" : "absolute bottom-4 left-0 right-0 items-center"} style={{ marginBottom: "env(safe-area-inset-bottom)" }}>
         <View testID="bottombar" class={`h-[52px] flex-row items-center gap-1 bg-surface p-1 ${V3_RADIUS.pill}`}>
           <Tabs class="flex-row items-center gap-1" accessibilityLabel="Sections">
             <Each of={MOBILE_TABS}>

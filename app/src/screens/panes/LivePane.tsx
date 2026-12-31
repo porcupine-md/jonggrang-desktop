@@ -3,9 +3,12 @@
 // swipe between the panes of the host tab, a pane-grid button; the full-bleed
 // terminal; a prompt field with a round send button; the key capsule (esc ctrl
 // alt tab ⇧tab ^C) with keyboard / compose buttons. A pending confirm shows an
-// amber banner at the top and a bottom sheet with big Yes / Always allow / No.
+// amber capsule banner under the header (bell, "agent · task needs you", age)
+// and a bottom sheet (grab handle, the command and its description, Yes, run
+// it / Always allow / No) whose backdrop stops below the header. Plain lines
+// soft-wrap to the phone's width; box rows stay whole and scroll sideways.
 // Display controls and agent actions are in the title's menu.
-import { Clipboard, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, effect, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input, type TerminalRef } from "nsh/base";
 import type { Store } from "../../store";
 import {
@@ -15,6 +18,7 @@ import {
   ConfirmDialog,
   type ConfirmSpec,
   errorText,
+  Icon,
   InsetCard,
   type KeyCapItem,
   KeyCapsule,
@@ -28,7 +32,7 @@ import {
 } from "../../ui";
 import type { NavItem, ShellApi } from "../types";
 import type { PaneController } from "./controller";
-import { agentOf, lastLine, paneLabel, paneStatus, stopSpec } from "./model";
+import { agentOf, askAge, confirmAsk, lastLine, paneLabel, paneStatus, stopSpec } from "./model";
 import { PaneIcon } from "./PaneIcons";
 import { createPaneTools, PaneView } from "./PaneView";
 
@@ -84,6 +88,20 @@ export function LivePane(props: LivePaneProps) {
   const machine = () => (props.item.kind === "agent" ? props.item.machine : null) ?? props.store.conn().machine;
   const title = () => c.task()?.title ?? c.label();
   const subtitle = () => [c.label(), project(), machine()].filter(Boolean).join(" · ");
+  /** When this view first saw the current question (the banner's age; the pane gives no time). */
+  const askedAt = signal<number | null>(null);
+  let askedQ: string | null = null;
+  effect(() => {
+    const q = c.question();
+    if (q !== askedQ) {
+      askedQ = q;
+      askedAt.set(q ? Date.now() : null);
+    }
+  });
+  const now = signal(Date.now());
+  const timer = setInterval(() => now.set(Date.now()), 30000);
+  cleanup(() => clearInterval(timer));
+  const closeSheet = () => dismissed.set(c.question());
   const keys = () => LIVE_KEYS.filter((k) => MODIFIERS.includes(k.id) || props.store.isValidKey(k.id));
 
   /** Title menu: display controls first (never a toolbar over the text), then agent actions. */
@@ -200,12 +218,22 @@ export function LivePane(props: LivePaneProps) {
 
       <If when={asking()}>
         <View class="px-3 pb-2">
-          <Banner
+          <View
             testID="live-banner"
-            title={`${c.label()} needs you`}
-            message={c.task()?.title ?? c.question() ?? ""}
+            role="button"
+            accessibilityLabel={`${c.label()} needs you`}
             onPress={() => dismissed.set(null)}
-          />
+            class="h-11 flex-row items-center gap-2 rounded-full bg-tone-amber-bg px-4"
+          >
+            <Icon name="bell" size={16} tone="amber" />
+            <Label testID="live-banner-name" tone="strong" medium>{c.label()}</Label>
+            <If when={c.task()?.title}>
+              <Label testID="live-banner-task" class="shrink" tone="text" truncate>{`· ${c.task()!.title}`}</Label>
+            </If>
+            <Label tone="amber" medium>needs you</Label>
+            <View class="flex-1" />
+            <Label testID="live-banner-age" size="sm" tone="muted">{askAge(askedAt(), now())}</Label>
+          </View>
         </View>
       </If>
       <If when={c.approvable() && canAct()}>
@@ -219,6 +247,7 @@ export function LivePane(props: LivePaneProps) {
         </View>
       </If>
 
+      <View testID="live-body" class="flex-1 flex-col">
       <If
         when={c.pane()}
         else={
@@ -227,7 +256,7 @@ export function LivePane(props: LivePaneProps) {
           </View>
         }
       >
-        <PaneView testID="pane" text={c.text()} fontSize={12} label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined}
+        <PaneView testID="pane" text={c.text()} fontSize={12} softWrap label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined}
           source={c.feed.source}
           cols={c.feed.mode() === "stream" ? c.feed.cols() : undefined}
           revision={c.feed.revision()}
@@ -285,20 +314,25 @@ export function LivePane(props: LivePaneProps) {
         </View>
       </If>
 
-      {/* Needs you: the big answers (mobile-03). Only the choices the program offers. */}
-      <CardSheet testID="needs-sheet" open={sheetOpen()} onClose={() => dismissed.set(c.question())}>
-        <View class="flex-col gap-3">
+      {/* Needs you (mobile-03): the big answers, only the choices the program offers.
+          Drawn here, not as a window sheet, so the backdrop leaves the header and banner clear. */}
+      <If when={sheetOpen()}>
+        <View testID="needs-backdrop" role="button" accessibilityLabel="Close" onPress={closeSheet} class="absolute inset-0 bg-background/60" />
+        <View testID="needs-sheet" class="absolute bottom-0 left-0 right-0 flex-col gap-3 rounded-t-[12px] bg-raised px-4 pb-6 pt-2">
+          <View testID="needs-handle" role="button" accessibilityLabel="Close" onPress={closeSheet} class="items-center py-1">
+            <View class="h-1 w-9 rounded-full bg-faint" />
+          </View>
           <View class="flex-row items-center gap-2">
             <Pill label="Needs you" tone="amber" />
-            <Label class="flex-1" size="lg" tone="strong" truncate>{`${c.label()} is asking`}</Label>
-            <If when={c.status() !== "unknown"}>
-              <StatusIndicator status={v3Status(c.status())} showIdle={false} />
-            </If>
+            <Label testID="needs-title" class="flex-1" size="lg" tone="strong" truncate>{`${c.label()} ${confirmAsk(c.confirm())}`}</Label>
           </View>
-          <InsetCard padded class="bg-surface">
-            <Text testID="needs-question" class="font-mono text-[13px] leading-[18px] text-foreground">{c.question() ?? ""}</Text>
+          <InsetCard padded class="flex-col gap-1 bg-surface">
+            <Text testID="needs-command" class="font-mono text-[13px] leading-[18px] text-foreground">{c.confirm()?.command ?? c.question() ?? ""}</Text>
+            <If when={c.confirm()?.detail}>
+              <Label testID="needs-detail" size="sm" tone="muted">{c.confirm()!.detail!}</Label>
+            </If>
           </InsetCard>
-          <ActionButton testID="needs-yes" label="Yes" kind="attention" size="lg" onPress={() => answer(true)} />
+          <ActionButton testID="needs-yes" label={/command/i.test(c.confirm()?.heading ?? "") ? "Yes, run it" : "Yes"} kind="attention" size="lg" onPress={() => answer(true)} />
           <View class="flex-row gap-2">
             <If when={c.confirm()?.always}>
               <View class="flex-1 flex-col">
@@ -313,7 +347,7 @@ export function LivePane(props: LivePaneProps) {
             testID="needs-tell"
             accessibilityLabel={`Tell ${c.label()} what to do instead`}
             onPress={() => {
-              dismissed.set(c.question());
+              closeSheet();
               composeOpen.set(true);
             }}
             class="flex-row"
@@ -321,7 +355,8 @@ export function LivePane(props: LivePaneProps) {
             <Label size="sm" tone="muted">{`${c.confirm()?.noHint ?? ""} · Tell ${c.label()} what to do instead ›`}</Label>
           </BaseButton>
         </View>
-      </CardSheet>
+      </If>
+      </View>
 
       <CardSheet testID="compose" open={composeOpen()} onClose={() => composeOpen.set(false)} title={`${c.isAgent() ? "Prompt" : "Send to"} ${c.label()}`}
         footer={<ActionButton testID="compose-send" label="Send" kind="primary" size="lg" busy={sending()} disabled={!draft().trim()} onPress={() => void submitCompose()} />}

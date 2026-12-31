@@ -36,6 +36,7 @@ export const CLAUDE_MENU = [
   "╭──────────────────────────────────────────────────╮",
   "│ Bash command                                     │",
   "│   rm -rf target/ node_modules/.cache             │",
+  "│   Clear the stale build cache before re-running  │",
   "│                                                  │",
   "│ Do you want to proceed?                          │",
   "│ ❯ 1. Yes                                         │",

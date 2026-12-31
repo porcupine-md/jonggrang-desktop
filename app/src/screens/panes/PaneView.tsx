@@ -7,30 +7,39 @@
 // With the stream, `cols` is the host pane's width and `revision` says when
 // the screen changed.
 //
-// No wrap: pane_read lines are as wide as the host's terminal (120+ columns),
-// and the Terminal sizes its grid to its own width, so a 390 pt phone would
-// wrap them and break box drawing. The Terminal is therefore as wide as the
-// widest line (plus slack) inside a horizontal Scroll; the ⋯ menu's text
-// size and Fit, or a pinch, change the font size instead. It follows the end, so the prompt stays in
-// view. On desktop (`allowWrap`) the user may turn wrap on: the Terminal then
-// fills the pane and wraps only lines wider than it.
+// Desktop, no wrap: pane_read lines are as wide as the host's terminal (120+
+// columns), and the Terminal sizes its grid to its own width, so a narrow pane
+// would wrap them and break box drawing. The Terminal is therefore as wide as
+// the widest line (plus slack) inside a horizontal Scroll; the ⋯ menu's text
+// size and Fit, or a pinch, change the font size instead. It follows the end,
+// so the prompt stays in view. On desktop (`allowWrap`) the user may turn wrap
+// on: the Terminal then fills the pane and wraps only lines wider than it.
+//
+// Phone (`softWrap`): the source breaks plain lines at the visible width
+// (vt.ts wrapSegments), but rows drawn with box characters stay whole, so the
+// Terminal is as wide as the widest box row and scrolls sideways as one block
+// while the prose reads without scrolling.
 import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { Terminal, type TerminalPalette, type TerminalRef } from "nsh/base";
 import { TEXT_SIZE } from "../../ui";
 import { TERMINAL_FONT } from "./fonts";
-import { charCells } from "./vt";
+import { charCells, softWrapText, unwrappedCols } from "./vt";
 
 /** Feeds a terminal from the host's pane content. */
 export interface PaneSource {
-  /** Called whenever the polled text changes; writes to the terminal what changed. `force` redraws all of it (the grid was resized). */
-  update(term: Pick<TerminalRef, "write" | "reset">, text: string, force?: boolean, view?: { cols: number; rows: number }): void;
+  /** Called whenever the polled text changes; writes to the terminal what changed. `force` redraws all of it (the grid was resized). `wrap` > 0: soft-wrap to that many columns (a change redraws). */
+  update(term: Pick<TerminalRef, "write" | "reset">, text: string, force?: boolean, view?: { cols: number; rows: number }, wrap?: number): void;
 }
 
 /** A plain-text source: newline → CRLF, append when the text only grew, else redraw. */
 export function plainTextSource(): PaneSource {
   let shown = "";
+  let shownWrap = 0;
   return {
-    update(term, text, force) {
+    update(term, raw, force, _view, wrap = 0) {
+      if (wrap !== shownWrap) force = true;
+      shownWrap = wrap;
+      const text = softWrapText(raw, wrap);
       if (text === shown && !force) return;
       const crlf = (s: string) => s.replace(/\r?\n/g, "\r\n");
       if (!force && shown && text.startsWith(shown)) term.write(crlf(text.slice(shown.length)));
@@ -94,8 +103,10 @@ export interface PaneViewProps {
   source?: PaneSource;
   label?: string;
   testID?: string;
-  /** Offer the wrap toggle (desktop). Without it lines never wrap. */
+  /** Offer the wrap toggle (desktop). Without it (and softWrap) lines never wrap. */
   allowWrap?: boolean;
+  /** Phone: break plain lines at the visible width; box rows stay whole and scroll sideways. */
+  softWrap?: boolean;
   /** The host pane's columns (pane stream): the grid is this wide, not the widest line. */
   cols?: number;
   /** Changes whenever the source has something new to draw (pane stream). */
@@ -155,13 +166,24 @@ export function PaneView(props: PaneViewProps) {
 
   // Widest line seen, never shrinking: a narrower grid would re-wrap and redraw.
   let widest = MIN_COLS;
-  const cols = computed(() => (props.cols ? Math.max(MIN_COLS, props.cols) : (widest = Math.max(widest, contentCols(props.text)))));
+  const cols = computed(() =>
+    // Soft wrap: only box rows are drawn unwrapped, so only they set the grid's width.
+    props.softWrap
+      ? (widest = Math.max(widest, unwrappedCols(props.text)))
+      : props.cols
+        ? Math.max(MIN_COLS, props.cols)
+        : (widest = Math.max(widest, contentCols(props.text))),
+  );
   const view = () => untracked(() => grid());
   const base = () => props.fontSize ?? 13;
   const wrapping = () => !!props.allowWrap && paneDisplay.wrap();
   const fitting = () => paneDisplay.fit() && !wrapping() && room().w > 0;
   const fontSize = computed(() =>
     fitting() ? fitFontSize(room().w, cols(), base()) : clamp(base() + paneDisplay.step(), FONT_MIN, FONT_MAX),
+  );
+  /** Soft wrap: the columns the room shows at this font size (the Terminal may be wider, for box rows). */
+  const wrapCols = computed(() =>
+    props.softWrap && !wrapping() && room().w > 0 ? Math.max(MIN_COLS, Math.floor(room().w / (CELL_EM * CELL_SLACK * fontSize()))) : 0,
   );
   const width = computed(() =>
     wrapping() ? room().w : Math.max(room().w, Math.ceil((cols() + SLACK_COLS) * CELL_EM * CELL_SLACK * fontSize())),
@@ -176,7 +198,8 @@ export function PaneView(props: PaneViewProps) {
     const t = term();
     const text = props.text;
     void props.revision;
-    if (t) source.update(t, text, false, view());
+    const wrap = wrapCols();
+    if (t) source.update(t, text, false, view(), wrap);
   });
 
   const setSize = (size: number) => {
@@ -220,7 +243,7 @@ export function PaneView(props: PaneViewProps) {
               grid.set({ cols: e.cols, rows: e.rows });
               // The emulator wrapped what it had at the old size: draw it again.
               const t = term();
-              if (t) source.update(t, props.text, true, { cols: e.cols, rows: e.rows });
+              if (t) source.update(t, props.text, true, { cols: e.cols, rows: e.rows }, untracked(() => wrapCols()));
             }}
           />
         </Scroll>
@@ -235,7 +258,10 @@ export function PaneView(props: PaneViewProps) {
       </Text>
       {/* The grid as the terminal reports it, and the display mode (tests). */}
       <Text testID={`${id}-grid`} class={`absolute bottom-0 left-0 opacity-0 ${TEXT_SIZE.xs} text-muted-foreground`} accessibilityElementsHidden>
-        {`${grid().cols}x${grid().rows} ${fontSize()}pt ${wrapping() ? "wrap" : fitting() ? "fit" : "scroll"} need ${cols()}`}
+        {`${grid().cols}x${grid().rows} ${fontSize()}pt ${wrapping() ? "wrap" : fitting() ? "fit" : wrapCols() ? "soft" : "scroll"} need ${cols()}`}
+      </Text>
+      <Text testID={`${id}-softwrap`} class={`absolute bottom-0 left-0 opacity-0 ${TEXT_SIZE.xs} text-muted-foreground`} accessibilityElementsHidden>
+        {String(wrapCols())}
       </Text>
     </View>
   );

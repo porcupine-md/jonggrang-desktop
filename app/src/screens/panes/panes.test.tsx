@@ -5,6 +5,7 @@ import { CLAUDE_COLS, CLAUDE_TEXT } from "./fixtures";
 import { CLAUDE_MENU } from "./fixtures";
 import { coalesce, paneConfirm, parseTerminalData, resolvePane, taskOf, yesNoPrompt } from "./model";
 import { contentCols, fitFontSize, lineCols } from "./PaneView";
+import { softWrapText, TerminalRenderer, textCells, unwrappedCols, VtScreen, wrapSegments } from "./vt";
 import { columnPanes, MIN_PANE_ROWS, openCount, PANE_HEADER_H } from "../../shell/HostLayout";
 
 const ENTRY = "./panes.entry.tsx";
@@ -30,9 +31,14 @@ test("terminal input: keys immediately, text batched, pastes as text", () => {
 });
 
 test("confirms: a (y/n) line, or Claude Code's numbered menu with its keys", () => {
-  expect(paneConfirm("x\n> Allow edit? (y/n)\n")).toEqual({ question: "> Allow edit? (y/n)", yes: "y", no: "n", noHint: "No sends n" });
+  expect(paneConfirm("x\n> Allow edit? (y/n)\n")).toEqual({ question: "> Allow edit? (y/n)", yes: "y", no: "n", noHint: "No sends n", command: "edit" });
+  expect(paneConfirm("Allow Bash(npm test)? (y/n)")).toMatchObject({ heading: "Bash command", command: "npm test" });
   const menu = paneConfirm(CLAUDE_MENU)!;
   expect(menu.question).toBe("Do you want to proceed?");
+  // The box above the question: heading, the command, its description (not the raw prompt).
+  expect(menu.heading).toBe("Bash command");
+  expect(menu.command).toBe("rm -rf target/ node_modules/.cache");
+  expect(menu.detail).toBe("Clear the stale build cache before re-running");
   expect(menu.yes).toBe("1");
   expect(menu.no).toBe("esc");
   expect(menu.always).toEqual({ key: "2", label: "Always allow rm" });
@@ -144,11 +150,22 @@ test("phone: title, banner + needs-you sheet, key capsule, prompt line, compose,
   // Centred title: the task, then agent · project · machine.
   expect(app.texts("id:live-title").join("")).toBe("Auth API");
   expect(app.texts("id:live-name").join("")).toBe("worker-1 · app · devbox");
-  // Needs you: amber banner and the sheet; a y/n confirm offers no Always allow.
+  // Needs you: the amber capsule (name · task needs you, age) and the sheet; a y/n confirm offers no Always allow.
   expect(app.shows("id:live-banner")).toBe(true);
+  expect(app.texts("id:live-banner").join(" ")).toContain("needs you");
+  expect(app.texts("id:live-banner-task").join("")).toBe("· Auth API");
+  expect(app.texts("id:live-banner-age").join("")).toBe("now");
   await app.waitFor("id:needs-yes");
-  expect(app.texts("id:needs-question").join("")).toContain("(y/n)");
+  // The sheet shows what is asked about, not the raw (y/n) line.
+  expect(app.texts("id:needs-command").join("")).toBe("edit to src/lib.rs");
+  expect(app.texts("id:needs-title").join("")).toBe("worker-1 is asking");
+  expect(app.texts("id:needs-yes").join("")).toBe("Yes");
+  expect(app.shows("id:needs-handle")).toBe(true);
   expect(app.shows("id:needs-always")).toBe(false);
+  // The backdrop leaves the header and the banner clear.
+  const head = app.layout("id:live-header")!;
+  const banner = app.layout("id:live-banner")!;
+  expect(app.layout("id:needs-backdrop")!.y).toBeGreaterThanOrEqual(Math.max(head.y + head.height, banner.y + banner.height) - 1);
   await answerSheet(app);
   // The banner reopens it.
   await app.press("id:live-banner");
@@ -199,7 +216,10 @@ test("phone: Claude Code's menu offers Always allow in the sheet", async () => {
   await answerSheet(app);
   await app.press("id:ctl-menu");
   await app.waitFor("id:needs-always");
-  expect(app.texts("id:needs-question").join("")).toBe("Do you want to proceed?");
+  expect(app.texts("id:needs-title").join("")).toBe("worker-1 wants to run a command");
+  expect(app.texts("id:needs-command").join("")).toBe("rm -rf target/ node_modules/.cache");
+  expect(app.texts("id:needs-detail").join("")).toContain("Clear the stale build cache");
+  expect(app.texts("id:needs-yes").join("")).toBe("Yes, run it");
   expect(app.texts("id:needs-always").join("")).toContain("Always allow rm");
   expect(app.texts("id:needs-tell").join("")).toContain("No sends esc");
   await app.press("id:needs-always");
@@ -281,17 +301,64 @@ test("no-wrap model: columns and the fit font size", () => {
   expect(fitFontSize(2000, 120, 12)).toBe(12);
 });
 
-test("phone: wide Claude Code output scrolls sideways instead of wrapping; A−/A+ and Fit", async () => {
+test("soft wrap model: plain lines break at the width, box rows stay whole, rules are cut", () => {
+  const w = 20;
+  const prose = "The vitest cache points at a module from before the rename.";
+  const rows = softWrapText(prose, w).split("\n");
+  expect(rows.every((r) => lineCols(r) <= w)).toBe(true);
+  expect(rows.join(" ")).toBe(prose); // broke at spaces, dropped only them
+  // A word longer than the width breaks mid-word.
+  expect(softWrapText("x".repeat(45), w).split("\n").map((r) => r.length)).toEqual([20, 20, 5]);
+  // Box rows are never broken; a bare rule is cut to the width.
+  const boxRow = `│ ${"a".repeat(40)} │`;
+  expect(softWrapText(boxRow, w)).toBe(boxRow);
+  expect(softWrapText("─".repeat(60), w)).toBe("─".repeat(20));
+  // A tree connector alone is not a box row.
+  expect(softWrapText(`  └ ${"word ".repeat(10)}`, w).split("\n").length).toBeGreaterThan(1);
+  // Wide characters are never split.
+  const cjk = textCells("日本語日本語日本語日本語");
+  for (const [, e] of wrapSegments(cjk, cjk.length, 5)) expect(cjk[e]?.ch ?? "end").not.toBe("");
+  // The terminal must be as wide as the widest box row (the welcome box: 120).
+  expect(unwrappedCols(CLAUDE_TEXT)).toBe(CLAUDE_COLS);
+  expect(unwrappedCols(prose)).toBe(0);
+});
+
+test("soft wrap renderer: wrapped rows, cursor on its row, in-place patches", () => {
+  const vt = new VtScreen(60, 4, 100);
+  vt.write("aaaa bbbb cccc dddd eeee ffff gggg\r\n$ ");
+  const out: string[] = [];
+  const sink = { write: (d: string) => out.push(d), reset: () => out.push("<reset>") };
+  const r = new TerminalRenderer();
+  r.render(sink, vt, { cols: 20, rows: 10 }, false, 15);
+  const first = out.join("");
+  expect(first).toContain("aaaa bbbb cccc\r\ndddd eeee ffff\r\ngggg");
+  expect(r.redraws).toBe(1);
+  // Typing on the last row patches it: no second full redraw.
+  out.length = 0;
+  vt.write("ls");
+  r.render(sink, vt, { cols: 20, rows: 10 }, false, 15);
+  expect(r.redraws).toBe(1);
+  expect(out.join("")).toContain("$ ls");
+  // A new wrap width redraws.
+  r.render(sink, vt, { cols: 20, rows: 10 }, false, 10);
+  expect(r.redraws).toBe(2);
+});
+
+test("phone: wide Claude Code output soft-wraps; box rows scroll sideways; A−/A+ and Fit", async () => {
   const app = await open(ENTRY, { width: 390, height: 844 });
   await app.waitFor("id:keys");
   await answerSheet(app);
   await app.press("id:ctl-claude");
   await app.waitUntil(() => (grid(app)?.cols ?? 0) >= CLAUDE_COLS);
   let g = grid(app)!;
-  expect(g.mode).toBe("scroll");
+  expect(g.mode).toBe("soft");
+  // Plain lines wrap at the phone's width (12 pt in ~366 pt: about 49 columns).
+  const wrapCols = +app.texts("id:pane-softwrap").join("");
+  expect(wrapCols).toBeGreaterThan(30);
+  expect(wrapCols).toBeLessThan(60);
   expect(g.need).toBe(CLAUDE_COLS);
   expect(g.font).toBe(12);
-  // Wider than the phone: the terminal is in a horizontal scroll.
+  // The welcome box is wider than the phone: the terminal is in a horizontal scroll.
   expect(app.layout("id:pane-terminal")!.width).toBeGreaterThan(390);
   expect(app.shows("id:pane-wrap")).toBe(false); // wrap is desktop-only
   // The prompt line is the last one.
@@ -313,7 +380,7 @@ test("phone: wide Claude Code output scrolls sideways instead of wrapping; A−/
   await app.waitUntil(() => (grid(app)?.font ?? 99) < 11 && (grid(app)?.cols ?? 0) >= CLAUDE_COLS);
   expect(app.layout("id:pane-terminal")!.width).toBeLessThan(391);
   await menu("fit");
-  await app.waitUntil(() => grid(app)?.mode === "scroll");
+  await app.waitUntil(() => grid(app)?.mode === "soft");
   await menu("larger"); // back to the default step for later tests
 });
 

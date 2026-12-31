@@ -76,6 +76,37 @@ export interface PaneConfirm {
   always?: { key: string; label: string };
   /** What No does, for the mobile sheet's footnote. */
   noHint: string;
+  /** What is asked about, when the pane says: the box's heading ("Bash command"), the command, its description. */
+  heading?: string;
+  command?: string;
+  detail?: string;
+}
+
+/** How long a confirm has waited, as on the inbox rows: `now`, `2m`, `3h`. */
+export function askAge(since: number | null, now = Date.now()): string {
+  if (!since) return "";
+  const s = Math.max(0, Math.floor((now - since) / 1000));
+  if (s < 30) return "now";
+  if (s < 3600) return `${Math.max(1, Math.round(s / 60))}m`;
+  if (s < 86400) return `${Math.round(s / 3600)}h`;
+  return `${Math.round(s / 86400)}d`;
+}
+
+/** The sheet's title after the agent's name: "wants to run a command", "wants to edit a file", else "is asking". */
+export function confirmAsk(cf: PaneConfirm | null): string {
+  const h = `${cf?.heading ?? ""}`;
+  if (/command|bash|shell/i.test(h)) return "wants to run a command";
+  if (/edit|write|create|update/i.test(h)) return "wants to edit a file";
+  if (/fetch|web/i.test(h)) return "wants to fetch a page";
+  return "is asking";
+}
+
+/** `Allow Bash(npm test)? (y/n)` → heading Bash, command npm test; `Allow edit to x? (y/n)` → command "edit to x". */
+function yesNoSubject(line: string): Pick<PaneConfirm, "heading" | "command"> {
+  const m = /^\W*(?:Allow|Run|Approve)\s+(.+?)\s*\?\s*\(y\/n\)\s*\??$/i.exec(line);
+  if (!m) return {};
+  const tool = /^(\w+)\((.+)\)$/.exec(m[1]);
+  return tool ? { heading: `${tool[1]} command`, command: tool[2] } : { command: m[1] };
 }
 
 const MENU_OPTION = /^[\s│|]*(?:[❯›>)]\s*)?(\d)\.\s+(.+?)[\s│|]*$/;
@@ -89,7 +120,7 @@ const BOX_EDGE = /^[\s│|]+|[\s│|]+$/g;
  */
 export function paneConfirm(text: string): PaneConfirm | null {
   const yn = yesNoPrompt(text);
-  if (yn) return { question: yn, yes: "y", no: "n", noHint: "No sends n" };
+  if (yn) return { question: yn, yes: "y", no: "n", noHint: "No sends n", ...yesNoSubject(yn) };
   const lines = text.replace(/\s+$/, "").split("\n").slice(-14);
   let qi = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
@@ -109,7 +140,21 @@ export function paneConfirm(text: string): PaneConfirm | null {
   const no = options.find((o) => /^no\b/i.test(o.label));
   if (!yes || !no) return null;
   const what = always ? /don.t ask again for\s+(.+?)(?:\s+commands)?(?:\s+in\s.*)?$/i.exec(always.label) : null;
+  // The box above the question: heading, the command (indented), its description.
+  let top = qi - 1;
+  while (top >= 0 && !/^\s*[╭┌]/.test(lines[top]) && !/^\s*[●⏺]/.test(lines[top])) top--;
+  const body = lines
+    .slice(top + 1, qi)
+    .map((l) => l.replace(BOX_EDGE, ""))
+    .filter((l) => l.trim());
+  const subject: Pick<PaneConfirm, "heading" | "command" | "detail"> =
+    body.length >= 2
+      ? { heading: body[0].trim(), command: body[1].trim(), detail: body.slice(2).map((l) => l.trim()).join(" ") || undefined }
+      : body.length === 1
+        ? { command: body[0].trim() }
+        : {};
   return {
+    ...subject,
     question: lines[qi].replace(BOX_EDGE, ""),
     yes: yes.key,
     // Claude Code: Esc is "No, and tell Claude what to do differently".
