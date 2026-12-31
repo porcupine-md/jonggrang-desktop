@@ -103,7 +103,7 @@ test("desktop: reject needs a reason; cancel with reason", async () => {
   await app.press("id:detail-reject");
   await app.press("id:board-dialog-confirm");
   expect(app.texts("id:board-dialog-error").join("")).toContain("required");
-  await app.type("id:board-field-reason", "needs tests");
+  await app.type("id:board-dialog-field-reason", "needs tests");
   await app.press("id:board-dialog-confirm");
   await app.waitUntil(() => !app.shows("id:board-dialog"));
   await app.waitUntil(() => !app.shows("id:board-group-approval"));
@@ -111,7 +111,7 @@ test("desktop: reject needs a reason; cancel with reason", async () => {
   await app.press("id:board-task-login-form");
   await app.waitFor("id:detail-cancel");
   await app.press("id:detail-cancel");
-  await app.type("id:board-field-reason", "not needed");
+  await app.type("id:board-dialog-field-reason", "not needed");
   await app.press("id:board-dialog-confirm");
   await app.waitFor("id:board-group-cancelled");
   // Esc-free cancel button closes without acting.
@@ -124,9 +124,9 @@ test("desktop: add task, filter, agents and reviews sections", async () => {
   const app = await open(ENTRY, DESKTOP);
   await app.waitFor("id:board-task-docs");
   await app.press("id:board-add-task");
-  await app.type("id:board-field-title", "Release notes");
-  await app.type("id:board-field-id", "release-notes");
-  await app.type("id:board-field-deps", "docs");
+  await app.type("id:board-dialog-field-title", "Release notes");
+  await app.type("id:board-dialog-field-id", "release-notes");
+  await app.type("id:board-dialog-field-deps", "docs");
   await app.press("id:board-dialog-confirm");
   await app.waitFor("id:board-task-release-notes");
   await app.type("id:board-filter", "release");
@@ -144,7 +144,7 @@ test("desktop: add task, filter, agents and reviews sections", async () => {
   await app.press("id:board-dialog-confirm");
   await app.waitUntil(() => app.texts("id:board-agent-worker-1").join(" ").includes("stopped"));
   await app.press("id:board-add-agent");
-  await app.type("id:board-field-name", "worker-9");
+  await app.type("id:board-dialog-field-name", "worker-9");
   await app.press("id:board-dialog-confirm");
   await app.waitFor("id:board-agent-worker-9");
 

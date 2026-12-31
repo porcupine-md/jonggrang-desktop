@@ -14,11 +14,12 @@ import {
   StatusGlyph,
   TEXT_SIZE,
   type MenuEntry,
+  ConfirmDialog,
+  type ConfirmSpec,
 } from "../../ui";
 import type { NavItem, ShellApi } from "../types";
-import { ConfirmDialog, stopSpec, type ConfirmSpec } from "./ConfirmDialog";
 import type { PaneController } from "./controller";
-import { paneItem, paneLabel } from "./model";
+import { paneItem, paneLabel, stopSpec } from "./model";
 import { PaneView } from "./PaneView";
 
 export interface AgentViewProps {

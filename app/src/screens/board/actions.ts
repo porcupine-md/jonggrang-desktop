@@ -2,7 +2,7 @@
 // confirm or form dialog; the store rejects refused actions with a readable
 // error, which the dialog shows.
 import type { Store } from "../../store";
-import type { ActionSpec } from "./ActionDialog";
+import type { ConfirmSpec } from "../../ui";
 
 const list = (s: string | undefined) =>
   (s ?? "")
@@ -10,7 +10,7 @@ const list = (s: string | undefined) =>
     .map((x) => x.trim())
     .filter(Boolean);
 
-export function addTask(store: Store): ActionSpec {
+export function addTask(store: Store): ConfirmSpec {
   return {
     title: "New Task",
     message: "Adds a task to the board. Workers claim it when its deps are done.",
@@ -35,7 +35,7 @@ export function addTask(store: Store): ActionSpec {
   };
 }
 
-export function cancelTask(store: Store, id: string): ActionSpec {
+export function cancelTask(store: Store, id: string): ConfirmSpec {
   return {
     title: `Cancel ${id}?`,
     message: "Its leases are released and tasks that depend on it become blocked.",
@@ -49,7 +49,7 @@ export function cancelTask(store: Store, id: string): ActionSpec {
   };
 }
 
-export function retryTask(store: Store, id: string): ActionSpec {
+export function retryTask(store: Store, id: string): ConfirmSpec {
   return {
     title: `Retry ${id}?`,
     message: "Puts the task back in the queue for the next worker.",
@@ -58,7 +58,7 @@ export function retryTask(store: Store, id: string): ActionSpec {
   };
 }
 
-export function approveTask(store: Store, id: string): ActionSpec {
+export function approveTask(store: Store, id: string): ConfirmSpec {
   return {
     title: `Approve ${id}?`,
     message: "Marks the review lane approved; the task is done once every lane is.",
@@ -68,7 +68,7 @@ export function approveTask(store: Store, id: string): ActionSpec {
   };
 }
 
-export function rejectTask(store: Store, id: string): ActionSpec {
+export function rejectTask(store: Store, id: string): ConfirmSpec {
   return {
     title: `Reject ${id}?`,
     message: "Sends the task back to its assignee with your reason.",
@@ -79,7 +79,7 @@ export function rejectTask(store: Store, id: string): ActionSpec {
   };
 }
 
-export function addAgent(store: Store): ActionSpec {
+export function addAgent(store: Store): ConfirmSpec {
   return {
     title: "New Agent",
     message: "Starts an agent in the project's team.",
@@ -98,7 +98,7 @@ export function addAgent(store: Store): ActionSpec {
   };
 }
 
-export function stopAgent(store: Store, name: string, task?: string | null): ActionSpec {
+export function stopAgent(store: Store, name: string, task?: string | null): ConfirmSpec {
   return {
     title: `Stop ${name}?`,
     message: task ? `It is working on ${task} and loses its context.` : "It loses its context.",
@@ -108,7 +108,7 @@ export function stopAgent(store: Store, name: string, task?: string | null): Act
   };
 }
 
-export function restartAgent(store: Store, name: string): ActionSpec {
+export function restartAgent(store: Store, name: string): ConfirmSpec {
   return {
     title: `Restart ${name}?`,
     message: "Starts it again in a new session; a task it holds stays its own.",
@@ -117,7 +117,7 @@ export function restartAgent(store: Store, name: string): ActionSpec {
   };
 }
 
-export function promptAgent(store: Store, name: string): ActionSpec {
+export function promptAgent(store: Store, name: string): ConfirmSpec {
   return {
     title: `Prompt ${name}`,
     confirmLabel: "Send",

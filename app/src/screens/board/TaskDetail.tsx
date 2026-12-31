@@ -4,7 +4,7 @@
 import { effect, Scroll, signal, Text, untracked, View } from "nsh";
 import type { Store, TaskDetail as Detail } from "../../store";
 import { Button, Mono, TaskCard, TASK_STATUS, TEXT_SIZE } from "../../ui";
-import type { ActionSpec } from "./ActionDialog";
+import type { ConfirmSpec } from "../../ui";
 import * as A from "./actions";
 import { taskStatus } from "./model";
 
@@ -12,7 +12,7 @@ export interface TaskDetailProps {
   store: Store;
   id: string;
   /** Opens an action dialog. */
-  onAction: (spec: ActionSpec) => void;
+  onAction: (spec: ConfirmSpec) => void;
   onOpenAgent: (name: string) => void;
   onSelectTask: (id: string) => void;
   /** Touch sizes (mobile sheet). */

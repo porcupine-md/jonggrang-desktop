@@ -2,37 +2,8 @@
 // and task behind it, the status phrase, and terminal input → pane actions.
 // No UI here (tested through panes.test.tsx).
 import type { Agent, Pane, Store, TaskSummary } from "../../store";
-import type { AgentStatus } from "../../ui";
+import { agentStatus, type AgentStatus, type ConfirmSpec } from "../../ui";
 import type { NavItem } from "../types";
-
-/** A host status string → the UI table's status (same mapping as the shell chrome). */
-export function toStatus(status?: string | null): AgentStatus {
-  switch ((status ?? "").toLowerCase()) {
-    case "working":
-    case "running":
-    case "busy":
-      return "working";
-    case "blocked":
-    case "permission":
-    case "question":
-    case "waiting":
-      return "blocked";
-    case "needs-you":
-    case "needs_you":
-      return "needs-you";
-    case "done":
-    case "finished":
-      return "done";
-    case "error":
-    case "failed":
-      return "error";
-    case "idle":
-    case "stopped":
-      return "idle";
-    default:
-      return "unknown";
-  }
-}
 
 /** The pane an agent item shows: its `pane` id, else the agent's pane, else a pane titled `name`. */
 export function resolvePane(panes: Pane[], item: NavItem): Pane | null {
@@ -62,7 +33,7 @@ export function taskOf(tasks: TaskSummary[], agent: string): TaskSummary | null 
 /** The pane's status: the pane's live agent status, else the board's. */
 export function paneStatus(pane: Pane | null, agent: Agent | null): AgentStatus {
   if (!pane?.agent && !agent) return "unknown";
-  return toStatus(pane?.agent?.status ?? agent?.status);
+  return agentStatus(pane?.agent?.status ?? agent?.status);
 }
 
 /** `working`, `blocked: permission`, `idle`… for the header's second line. */
@@ -185,4 +156,17 @@ export function coalesce(steps: PaneInput[]): PaneInput[] {
     else out.push(s);
   }
   return out;
+}
+
+/** "Stop worker-2? It is working on design-spec and loses its context." */
+export function stopSpec(name: string, taskId: string | null | undefined, run: () => Promise<unknown>): ConfirmSpec {
+  return {
+    title: `Stop ${name}?`,
+    message: taskId
+      ? `It is working on ${taskId} and loses its context.`
+      : "It loses its context.",
+    confirmLabel: "Stop Agent",
+    destructive: true,
+    run: () => run(),
+  };
 }

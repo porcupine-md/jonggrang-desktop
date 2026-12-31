@@ -8,7 +8,10 @@ import { Input } from "nsh/base";
 import type { Agent, Store } from "../../store";
 import {
   Badge,
+  agentStatus,
   BOARD_STATUS,
+  ConfirmDialog,
+  type ConfirmSpec,
   BottomSheet,
   Button,
   ContextMeter,
@@ -24,9 +27,8 @@ import {
   TEXT_SIZE,
 } from "../../ui";
 import type { ScreenProps } from "../types";
-import { ActionDialog, type ActionSpec } from "./ActionDialog";
 import * as A from "./actions";
-import { agentStatus, counts, diffBoards, groupTasks, LOG_MAX, progress, taskStatus, type GroupId, type LogEntry } from "./model";
+import { counts, diffBoards, groupTasks, LOG_MAX, progress, taskStatus, type GroupId, type LogEntry } from "./model";
 import { TaskDetail } from "./TaskDetail";
 
 
@@ -38,7 +40,7 @@ export function BoardScreen(props: ScreenProps) {
   const section = signal<Section>("tasks");
   const query = signal("");
   const selected = signal<string | null>(null);
-  const dialog = signal<ActionSpec | null>(null);
+  const dialog = signal<ConfirmSpec | null>(null);
   const open = signal<Record<string, boolean>>({});
   const log = signal<LogEntry[]>([]);
   let seq = 0;
@@ -67,7 +69,7 @@ export function BoardScreen(props: ScreenProps) {
   const project = () => store.currentProject() ?? store.conn().project ?? projectName(store) ?? "project";
   const groups = () => groupTasks(store.board(), query());
   const isOpen = (id: GroupId, collapsed: boolean) => open()[id] ?? !collapsed;
-  const run = (spec: ActionSpec) => dialog.set(spec);
+  const run = (spec: ConfirmSpec) => dialog.set(spec);
   const openAgent = (name: string) =>
     props.shell.open({ kind: "agent", name, project: store.currentProject(), machine: store.conn().machine });
   const taskOf = (agent: string) =>
@@ -362,7 +364,7 @@ export function BoardScreen(props: ScreenProps) {
           </BottomSheet>
         </If>
       </If>
-      <ActionDialog spec={dialog()} onClose={() => dialog.set(null)} />
+      <ConfirmDialog testID="board-dialog" spec={dialog()} onClose={() => dialog.set(null)} />
     </View>
   );
 }

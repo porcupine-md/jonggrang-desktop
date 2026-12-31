@@ -85,35 +85,6 @@ export function counts(tasks: readonly TaskSummary[]): { status: TaskStatus; n: 
   ];
 }
 
-/** A host agent status → the board table's status (working is `◐` info). */
-export function agentStatus(status?: string | null): AgentStatus {
-  switch ((status ?? "").toLowerCase()) {
-    case "working":
-    case "running":
-    case "busy":
-      return "working";
-    case "blocked":
-    case "permission":
-    case "question":
-    case "waiting":
-      return "blocked";
-    case "needs-you":
-    case "needs_you":
-      return "needs-you";
-    case "done":
-    case "finished":
-      return "done";
-    case "error":
-    case "failed":
-      return "error";
-    case "idle":
-    case "stopped":
-      return "idle";
-    default:
-      return "unknown";
-  }
-}
-
 /** One line of the app-side log. */
 export interface LogEntry {
   seq: number;

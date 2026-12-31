@@ -119,6 +119,36 @@ export const BOARD_STATUS: Record<AgentStatus, StatusSpec> = {
   unknown: { glyph: "·", tone: "muted", label: "unknown" },
 };
 
+/** A host status string (team_status agent, pane agent or event) → the UI tables' status.
+ * The one mapping for every screen: index BOARD_STATUS / TAB_STATUS / CHROME_STATUS with it. */
+export function agentStatus(status?: string | null): AgentStatus {
+  switch ((status ?? "").toLowerCase()) {
+    case "working":
+    case "running":
+    case "busy":
+      return "working";
+    case "blocked":
+    case "permission":
+    case "question":
+    case "waiting":
+      return "blocked";
+    case "needs-you":
+    case "needs_you":
+      return "needs-you";
+    case "done":
+    case "finished":
+      return "done";
+    case "error":
+    case "failed":
+      return "error";
+    case "idle":
+    case "stopped":
+      return "idle";
+    default:
+      return "unknown";
+  }
+}
+
 export const STATUS_TABLES: Record<StatusVariant, Record<AgentStatus, StatusSpec>> = {
   chrome: CHROME_STATUS,
   tab: TAB_STATUS,

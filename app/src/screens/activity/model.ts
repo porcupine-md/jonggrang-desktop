@@ -15,7 +15,7 @@
 
 import { signal } from "nsh";
 import type { JgEvent, Store } from "../../store";
-import { BOARD_STATUS, TASK_STATUS, type AgentStatus, type TaskStatus, type Tone } from "../../ui";
+import { agentStatus, BOARD_STATUS, TASK_STATUS, type AgentStatus, type TaskStatus, type Tone } from "../../ui";
 
 /** The feed's filter kinds (the header chips). */
 export type FeedKind = "agent" | "task" | "review" | "lease";
@@ -67,35 +67,6 @@ export function parseTime(v: unknown): number | null {
     return Number.isNaN(t) ? null : t;
   }
   return null;
-}
-
-/** A host status string → the agent status table key. */
-export function agentStatus(status?: string | null): AgentStatus {
-  switch ((status ?? "").toLowerCase()) {
-    case "working":
-    case "running":
-    case "busy":
-      return "working";
-    case "blocked":
-    case "permission":
-    case "question":
-    case "waiting":
-      return "blocked";
-    case "needs-you":
-    case "needs_you":
-      return "needs-you";
-    case "done":
-    case "finished":
-      return "done";
-    case "error":
-    case "failed":
-      return "error";
-    case "idle":
-    case "stopped":
-      return "idle";
-    default:
-      return "unknown";
-  }
 }
 
 const AGENT_PHRASE: Record<AgentStatus, string> = {

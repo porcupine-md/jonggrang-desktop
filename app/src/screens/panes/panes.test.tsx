@@ -117,17 +117,17 @@ test("desktop: Stop Agent… confirms first; cancel keeps the agent", async () =
   await app.press("id:action-more");
   await app.press("label:Stop Agent…");
   await app.waitFor("id:confirm-dialog");
-  expect(app.texts("id:confirm-title").join("")).toBe("Stop worker-1?");
-  expect(app.texts("id:confirm-message").join("")).toContain("api-auth");
-  expect(app.texts("id:confirm-message").join("")).toContain("loses its context");
-  await app.press("id:confirm-cancel");
+  expect(app.texts("id:confirm-dialog-title").join("")).toBe("Stop worker-1?");
+  expect(app.texts("id:confirm-dialog-message").join("")).toContain("api-auth");
+  expect(app.texts("id:confirm-dialog-message").join("")).toContain("loses its context");
+  await app.press("id:confirm-dialog-cancel");
   expect(app.shows("id:confirm-dialog")).toBe(false);
   expect(await calls(app)).not.toContain("agentStop");
   // Again, and confirm.
   await app.press("id:action-more");
   await app.press("label:Stop Agent…");
   await app.waitFor("id:confirm-dialog");
-  await app.press("id:confirm-ok");
+  await app.press("id:confirm-dialog-confirm");
   await app.waitUntil(() => !app.shows("id:confirm-dialog"));
   expect(await calls(app)).toContain('agentStop(["worker-1"');
 });
@@ -148,13 +148,13 @@ test("phone: Stop agent… confirms; a refused compose shows the error", async (
   await app.press("id:live-more");
   await app.press("label:Stop agent…");
   await app.waitFor("id:confirm-dialog");
-  expect(app.texts("id:confirm-title").join("")).toBe("Stop worker-1?");
-  await app.press("id:confirm-cancel");
+  expect(app.texts("id:confirm-dialog-title").join("")).toBe("Stop worker-1?");
+  await app.press("id:confirm-dialog-cancel");
   expect(await calls(app)).not.toContain("agentStop");
   await app.press("id:live-more");
   await app.press("label:Stop agent…");
   await app.waitFor("id:confirm-dialog");
-  await app.press("id:confirm-ok");
+  await app.press("id:confirm-dialog-confirm");
   await app.waitUntil(() => !app.shows("id:confirm-dialog"));
   expect(await calls(app)).toContain('agentStop(["worker-1"');
   // Compose sheet with a refused prompt: the sheet stays open with the error.

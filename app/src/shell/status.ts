@@ -1,6 +1,6 @@
 // Store data → what the shell chrome shows (status glyphs, counts, breakpoints).
 import type { Agent, Pane, Store } from "../store";
-import type { AgentStatus } from "../ui";
+import { agentStatus, type AgentStatus } from "../ui";
 import type { LayoutClass } from "../screens";
 
 /** Window width → layout class (docs/design/README.md §2). */
@@ -10,37 +10,11 @@ export function layoutFor(width: number): LayoutClass {
   return "desktop";
 }
 
+export { agentStatus };
+
 /** The inspector docks beside the main view from 1280pt; below it is an overlay. */
 export const INSPECTOR_DOCK_MIN = 1280;
 
-/** A host status string (team_status agent or pane agent) → the UI table's status. */
-export function agentStatus(status?: string | null): AgentStatus {
-  switch ((status ?? "").toLowerCase()) {
-    case "working":
-    case "running":
-    case "busy":
-      return "working";
-    case "blocked":
-    case "permission":
-    case "question":
-    case "waiting":
-      return "blocked";
-    case "needs-you":
-    case "needs_you":
-      return "needs-you";
-    case "done":
-    case "finished":
-      return "done";
-    case "error":
-    case "failed":
-      return "error";
-    case "idle":
-    case "stopped":
-      return "idle";
-    default:
-      return "unknown";
-  }
-}
 
 export const needsYou = (s: AgentStatus) => s === "blocked" || s === "needs-you" || s === "error";
 
