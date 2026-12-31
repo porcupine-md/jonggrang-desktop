@@ -1,56 +1,41 @@
-Pencil mockups, part 2 of 3: desktop + tablet screens
-=====================================================
+Pencil mockups: desktop (redrawn per docs/design/README.md v2, sections 4-5)
+===========================================================================
 
 Document: /Users/el/.pencil/documents/d46ad64a-d136-4cdf-a26c-3612cb37cd82/jonggrang.pen
-(pen.dev on the Mac, local-pencil MCP; saved 2026-12-31.) Components and variables: see
-design/pencil-system.txt. Spec: docs/design/README.md sections 4-5, values from tokens.md.
+(pen.dev on the Mac, local-pencil MCP.) Components and variables: design/pencil-system.txt.
+Previews: design/previews/desktop/NN-name.png (TakeScreenshot "detail", 1440x900).
 
-Page hia9X "02 Desktop"  (1440x900, theme {mode:"dark"}; grid 1520 x 1000 apart)
+Page hia9X "02 Desktop"  (1440x900 frames, theme {mode:"dark"})
 -----------------------
-id      name                           pos (x,y)    shows
-G9Hfmq  Desktop · Team (main)          0,0          title bar (host · control · session), sidebar
-                                                    (spaces tree + agents grouped), tab bar
-                                                    (agents/review/shell/board/files/git/changes),
-                                                    split grid: focused worker-1 pane with permission
-                                                    prompt + 3 unfocused panes, hint bar
-wajeK   Desktop · Board tab            1520,0       board header, progress row, deadlock banner, task
-                                                    rows (Board Left) + Detail Card, board key strip
-CFlbL   Desktop · Files tab            3040,0       files header, File Tree + Viewer
-VB6Up   Desktop · Git tab              0,1000       Git Panels (titled panels) + Git Preview
-Y8km7   Desktop · Changes tab          1520,1000    Commit List + Diff View
-W34bD   Desktop · Global menu          3040,1000    shell + global menu (settings, keybinds, reload config,
-                                                    sessions…, activity…, detach); hint bar POPUP
-rqdAl   Desktop · Pane context menu    0,2000       right-click pane menu (send to lead, rename, swap, split,
-                                                    zoom, move to tab, close, restart, stop agent…)
-o2F0xf  Desktop · Go to anything       1520,2000    Command Palette instance hkI86 over the shell (POPUP)
-Ksl1a   Desktop · Activity             3040,2000    Activity dialog (title, activity rows, footer) over shell
-G0MjsG  Desktop · Machines & pairing   0,3000       Machines Column + Pair Card (QR)
+The old TUI-style frames (candi copy: hint bar, pane grid, global menu…) were deleted on
+2026-12-31, including a "DT" components frame from the cancelled pencil-desktop-v2 attempt;
+18 instances of its DT Sidebar / DT Toolbar elsewhere became plain copies.
 
-Page D5MyO "03 Tablet"
------------------------
-w4mtqa  Tablet · Compact (1024x768)    0,0          collapsed 32pt sidebar (space/agent numbers +
-                                                    status glyphs), 3 tabs, 3 panes, compact-mode toast,
-                                                    short hint bar (ctrl+b b sidebar, glyph summary)
+id      name                            pos (x,y)   shows
+H6pfns  01 Desktop · Main window        0,0         toolbar (traffic lights, ◧ ‹ ›, breadcrumb, ⌘K
+                                                    search, control pill, ◐ ● ◇ pills, ＋▾ ⊟ ◨),
+                                                    source-list sidebar (Inbox, Activity, MACHINES
+                                                    tree), tab bar, agent header (name, harness pill,
+                                                    task, status phrase, ctx meter, actions), needs-you
+                                                    callout (Yes/No), terminal, composer, inspector
+                                                    (Task/Agent/Leases/Memory; task, leases, changes,
+                                                    memory sections)
+eqGxn   02 Desktop · Split (two agents) 1520,0      copy of 01; one tab "worker-1 ┃ worker-2" holding
+                                                    Split Group QcBCm: focused split worker-1 (2pt $ring
+                                                    top edge, compact one-line header, callout, composer)
+                                                    | split worker-2 (working, test output); inspector
+                                                    follows the focused split
+B9f24x  03 Desktop · Inbox (needs you)  3040,0      copy of 01 with the Inbox tab active (sidebar Inbox
+                                                    row selected, breadcrumb "Inbox", inspector hidden):
+                                                    view header (title, need-you pill, machine/scope
+                                                    filters, Mark all read), Inbox List iJhHn with
+                                                    sections NEEDS YOU / AWAITING APPROVAL / DONE and a
+                                                    collapsed WORKING summary; first row shows its inline
+                                                    actions (Yes / No / Open), others an unread dot
 
-Page ZHu1w "05 Light"
------------------------
-A8sNUf  Desktop · Team (light)         0,0          main shell with theme {mode:"light"} (Latte)
-(tvcWd Mobile · Inbox (light) belongs to part 3)
-
-Component use (this task)
--------------------------
-- All 12 hint bars (10 desktop, tablet, light) are now instances of Hint Bar S9Rq2J, same ids as the
-  old plain frames (Replace keeps ids). Overrides: POPUP screens set Mode Badge fill $overlay1 and
-  Mode "POPUP"; the tablet bar disables Hint 4-6 and the last 6 Sum Segs and re-labels the rest.
-- Go to anything: the plain palette copy hkI86 is now an instance of Command Palette Iyq44
-  (absolute, x 420 y 120); content was identical.
-- Tabs are JSokG instances.
-
-Known gaps / follow-ups
------------------------
-- Panes are still plain frames: their content (Claude permission prompt, diff box, test output) does
-  not fit Pane QrWFm / Pane Unfocused q6Bw4H, which only carry Term Line 1..4. Making them instances
-  needs a Pane with a slot (or more lines). Their "Pane Title" reports "partially clipped": that is
-  intended (the title sits on the top border).
-- Git tab panel titles / cells report "partially clipped" the same way (titles on borders).
-- Collapsed sidebar, harness badges and the context meter are drawn inline, not as components.
+Notes
+-----
+- No components exist for the v2 shell yet: toolbar, sidebar rows, tab bar, agent header,
+  callout, composer, inspector sections and inbox rows are plain frames (named by role).
+  Buttons are Button OYMaN instances (labels overridden to $font-sans 12).
+- Frames 02 and 03 are Copy()s of 01, so later shell changes must be made in all three.
