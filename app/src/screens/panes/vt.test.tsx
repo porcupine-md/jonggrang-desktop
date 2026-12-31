@@ -211,3 +211,32 @@ test("renderer: a change above the Terminal's screen, or a narrower Terminal, re
   r.render(term, host, { cols: 8, rows: 4 });
   expect(out.resets).toBe(4);
 });
+
+test("renderer: the cursor lands after a (y/n) prompt, not inside it", () => {
+  // A snapshot whose cursor sits after the prompt line's last character.
+  const host = new VtScreen(40, 4);
+  const prompt = "Allow Bash(rm -rf target/)? (y/n)";
+  host.loadSnapshot({ cols: 40, rows: 4, cursor: { x: prompt.length, y: 1 }, scrollback: "one\ntwo", screen: `three\n${prompt}` });
+  const { term, out } = fakeTerm(50, 10);
+  const r = new TerminalRenderer();
+  r.render(term, host, { cols: 50, rows: 10 });
+  expect(shown(out.screen).split("\n").at(-1)).toBe(prompt);
+  expect(out.screen.cursor).toEqual({ x: prompt.length, y: 3 });
+});
+
+test("renderer: on a narrower Terminal the cursor follows the wrapped rows", () => {
+  // Host 30 wide; the Terminal (wrap on) is 10 wide, so a 25-cell line takes 3 rows.
+  const host = new VtScreen(30, 5);
+  host.write("short\r\n" + "x".repeat(25) + "\r\nlast line\x1b[2;13H");
+  expect(host.cursor).toEqual({ x: 12, y: 1 });
+  const { term, out } = fakeTerm(10, 20);
+  const r = new TerminalRenderer();
+  r.render(term, host, { cols: 10, rows: 20 }, true);
+  // Rows: "short" (0), the long line (1-3), "last line" (4): x 12 is row 2, column 2.
+  expect(out.screen.cursor).toEqual({ x: 2, y: 2 });
+  // The cursor's line scrolled above a 3-row Terminal: it stops on the top row.
+  const small = fakeTerm(10, 3);
+  new TerminalRenderer().render(small.term, host, { cols: 10, rows: 3 }, true);
+  expect(small.out.screen.cursor.y).toBe(0);
+  expect(small.out.screen.cursor.x).toBe(2);
+});

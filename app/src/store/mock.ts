@@ -51,6 +51,9 @@ function tail(text: string, n: number): string {
 
 // JSON.stringify(undefined) is undefined, which JSON.parse rejects: void calls
 // (forget, ...) return undefined and must pass through untouched.
+/** The cell after a row's last character (SGR stripped): where a terminal leaves its cursor. */
+const lastCol = (row: string) => [...row.replace(/\x1b\[[0-9;:]*[A-Za-z]/g, "")].length;
+
 const clone = <T>(v: T): T => (v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T));
 
 /** Data the mock starts with. */
@@ -743,7 +746,8 @@ export class MockBackend implements Backend {
           cols: 120,
           rows,
           alternate_screen: false,
-          cursor: { x: 2, y: Math.min(screen.length, rows - 1), visible: true, shape: 0 },
+          // After the last character of the last line, as a shell or a (y/n) prompt leaves it.
+          cursor: { x: Math.min(lastCol(screen[screen.length - 1] ?? ""), 119), y: Math.max(0, screen.length - 1), visible: true, shape: 0 },
           scrollback: history.join("\n"),
           screen: screen.join("\n"),
           title: this.data.panes.find((p) => p.id === pane)?.title ?? null,

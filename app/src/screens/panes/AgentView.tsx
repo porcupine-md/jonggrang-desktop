@@ -1,8 +1,10 @@
 // Desktop / tablet agent pane (v3, design/previews/v3/desktop-main.png): one
 // 28 pt header line (harness, name, muted task · cwd, status, split / zoom / ⋯),
 // a pending confirm inline in that line (amber Needs you, the question, Yes /
-// No) so it never covers the terminal, the full-bleed terminal on surface and
-// a slim prompt line. Display controls, context, Approve, Esc and agent
+// No) so it never covers the terminal, the full-bleed terminal on surface and,
+// on the focused pane of a host split only, a slim prompt line (the terminal's
+// own prompt shows anyway). A collapsed pane (a column too short to read)
+// keeps only its header. Display controls, context, Approve, Esc and agent
 // actions are in ⋯. Tabs and splits around it are the shell's.
 import { Clipboard, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
@@ -20,7 +22,8 @@ import {
   StatusIndicator,
   v3Status,
 } from "../../ui";
-import type { NavItem, ShellApi } from "../types";
+import type { NavItem } from "../types";
+import type { PaneHostApi } from "./index";
 import type { PaneController } from "./controller";
 import { paneItem, paneLabel, stopSpec } from "./model";
 import { HeaderButton } from "./PaneIcons";
@@ -28,7 +31,7 @@ import { createPaneTools, paneDisplay, PaneView } from "./PaneView";
 
 export interface AgentViewProps {
   store: Store;
-  shell: ShellApi;
+  shell: PaneHostApi;
   item: NavItem;
   c: PaneController;
 }
@@ -42,6 +45,8 @@ export function AgentView(props: AgentViewProps) {
   const tools = createPaneTools();
   const item = props.item;
   const canAct = () => props.store.canAct() && !!c.pane();
+  const focused = () => props.shell.paneFocused?.() ?? true;
+  const collapsed = () => props.shell.paneCollapsed?.() ?? false;
   /** The muted part of the header line: task title · cwd (or the shell's title). */
   const sub = () => {
     const parts: string[] = [];
@@ -120,7 +125,10 @@ export function AgentView(props: AgentViewProps) {
   return (
     <View testID="agent-view" class="flex-1 flex-col bg-surface">
       {/* One 28 pt line: identity, muted task · cwd, inline confirm, icon buttons. */}
-      <View testID="agent-header" class="h-7 flex-row items-center gap-2 border-b border-hairline bg-surface pl-3 pr-1.5">
+      <View
+        testID="agent-header"
+        tooltip={props.shell.paneId ? <HeaderTip text={`${c.label()} · pane ${props.shell.paneId}`} /> : undefined}
+        class="h-7 flex-row items-center gap-2 border-b border-hairline bg-surface pl-3 pr-1.5">
         <If when={c.agent()?.kind}>
           <HarnessIcon testID="agent-harness" harness={c.agent()!.kind!} />
         </If>
@@ -173,26 +181,28 @@ export function AgentView(props: AgentViewProps) {
         </View>
       </View>
 
-      <If
-        when={c.pane()}
-        else={
-          <View testID="agent-nopane" class="flex-1 items-center justify-center p-6">
-            <Label tone="muted">{`${c.label()} has no pane on this host right now.`}</Label>
-          </View>
-        }
-      >
-        <PaneView testID="pane" text={c.text()} allowWrap label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined}
-          source={c.feed.source}
-          cols={c.feed.mode() === "stream" ? c.feed.cols() : undefined}
-          revision={c.feed.revision()}
-          palette={c.feed.palette()}
-          tools={tools}
-          feedMode={c.feed.mode()}
-        />
+      <If when={!collapsed()}>
+        <If
+          when={c.pane()}
+          else={
+            <View testID="agent-nopane" class="flex-1 items-center justify-center p-6">
+              <Label tone="muted">{`${c.label()} has no pane on this host right now.`}</Label>
+            </View>
+          }
+        >
+          <PaneView testID="pane" text={c.text()} allowWrap label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined}
+            source={c.feed.source}
+            cols={c.feed.mode() === "stream" ? c.feed.cols() : undefined}
+            revision={c.feed.revision()}
+            palette={c.feed.palette()}
+            tools={tools}
+            feedMode={c.feed.mode()}
+          />
+        </If>
       </If>
 
       {/* Slim prompt line: Enter sends (agent_prompt, or pane_send + Enter for a shell). */}
-      <If when={canAct()}>
+      <If when={canAct() && focused() && !collapsed()}>
         <View testID="composer" class="h-8 flex-row items-center gap-2 border-t border-hairline bg-surface px-3">
           <Text class="font-mono text-[13px] leading-[18px] text-faint">›</Text>
           <Input
@@ -208,11 +218,20 @@ export function AgentView(props: AgentViewProps) {
           </If>
         </View>
       </If>
-      <If when={sendError() && canAct()}>
+      <If when={sendError() && canAct() && focused() && !collapsed()}>
         <Label testID="composer-error" class="bg-surface px-3 pb-1.5" size="sm" tone="red">{`✖ ${sendError()}`}</Label>
       </If>
 
       <ConfirmDialog spec={confirm()} onClose={() => confirm.set(null)} />
+    </View>
+  );
+}
+
+/** The header's tooltip (the host pane id lives here, not in a second title bar). */
+function HeaderTip(props: { text: string }) {
+  return (
+    <View class="rounded-sm border border-border bg-popover px-2 py-1">
+      <Text class="font-mono text-[11px] leading-[14px] text-popover-foreground">{props.text}</Text>
     </View>
   );
 }

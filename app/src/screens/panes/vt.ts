@@ -189,6 +189,13 @@ export function renderLine(line: Line): string {
   return out;
 }
 
+/** Cells a line takes on a Terminal: up to its last cell that is not blank. */
+export function lineWidth(line: Line): number {
+  let end = line.length;
+  while (end > 0 && isBlank(line[end - 1])) end--;
+  return end;
+}
+
 /** A line's plain text, trailing spaces dropped. */
 export function lineText(line: Line): string {
   return line.map((c) => c.ch).join("").replace(/\s+$/, "");
@@ -723,10 +730,38 @@ export class TerminalRenderer {
     this.screen = vt;
     // Park the Terminal's cursor where the host's is.
     if (next.length) {
-      out += this.moveTo(Math.min(vt.cursorLine(), next.length - 1), viewRows);
-      out += `\x1b[${vt.cursor.x + 1}G`;
+      const line = Math.min(vt.cursorLine(), next.length - 1);
+      if (view.cols >= vt.cols) out += this.moveTo(line, viewRows) + `\x1b[${vt.cursor.x + 1}G`;
+      else out += this.parkWrapped(vt, line, view.cols, viewRows);
     }
     if (out) term.write(out);
+  }
+
+  /**
+   * A Terminal narrower than the host wraps long lines onto more rows, so a
+   * host line is not one Terminal row and its column is not the Terminal's.
+   * Every update there is a full redraw that leaves the Terminal's cursor at
+   * the end of the last line: count the rows back up to the host cursor's
+   * line and wrapped row, and the column within that row.
+   */
+  private parkWrapped(vt: VtScreen, line: number, viewCols: number, viewRows: number): string {
+    const lines = vt.lines();
+    const vc = Math.max(1, viewCols);
+    const rowsOf = (l: Line) => Math.max(1, Math.ceil(lineWidth(l) / vc));
+    let start = 0;
+    for (let i = 0; i < line; i++) start += rowsOf(lines[i]);
+    let total = start;
+    for (let i = line; i < lines.length; i++) total += rowsOf(lines[i]);
+    const span = rowsOf(lines[line]);
+    const x = vt.cursor.x;
+    const sub = Math.min(Math.floor(x / vc), span - 1);
+    const col = Math.min(x - sub * vc, vc - 1);
+    // Rows above the Terminal's screen cannot be reached: stop at its top row.
+    const target = Math.max(start + sub, total - viewRows);
+    const up = total - 1 - target;
+    // The line bookkeeping is meaningless here; the next render redraws anyway.
+    this.at = line;
+    return (up > 0 ? `\x1b[${up}A` : "") + `\x1b[${col + 1}G`;
   }
 
   /** Forget what was written: the next render redraws. */

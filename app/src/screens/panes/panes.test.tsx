@@ -5,6 +5,7 @@ import { CLAUDE_COLS, CLAUDE_TEXT } from "./fixtures";
 import { CLAUDE_MENU } from "./fixtures";
 import { coalesce, paneConfirm, parseTerminalData, resolvePane, taskOf, yesNoPrompt } from "./model";
 import { contentCols, fitFontSize, lineCols } from "./PaneView";
+import { columnPanes, MIN_PANE_ROWS, openCount, PANE_HEADER_H } from "../../shell/HostLayout";
 
 const ENTRY = "./panes.entry.tsx";
 /** Opens the desktop pane's ⋯ menu and picks an entry. */
@@ -390,4 +391,48 @@ test("0.47 host: the stream is refused, the view polls pane_read", async () => {
   await app.press("id:action-more");
   await app.waitFor("id:agent-menu-wrap");
   expect(app.shows("id:agent-menu-older")).toBe(false);
+});
+
+// ---- host split (src/shell/HostLayout.tsx) around this view: one header per
+// pane, one composer, collapsed stacked panes.
+const SHELL = "../../shell/shell.entry.tsx";
+
+test("host split: one v3 header per pane, composer only on the focused pane", async () => {
+  const app = await open(SHELL, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:htab-w1-t1");
+  await app.press("id:htab-w1-t1");
+  await app.waitFor("id:hpane-w1-p3");
+  expect(app.count("id:agent-header")).toBe(3);
+  // No host title bar: the pane id is only in the header's tooltip.
+  expect(app.texts("id:host-tab-view").join(" ")).not.toContain("w1:p1");
+  expect(app.count("id:composer")).toBeLessThanOrEqual(1);
+});
+
+test("host split: stacked panes keep a readable height; extras collapse to their header", async () => {
+  // openCount: as many panes as get MIN_PANE_ROWS rows; the rest are a header line each.
+  const full = PANE_HEADER_H + MIN_PANE_ROWS * 18;
+  expect(openCount(full * 3, 3)).toBe(3);
+  expect(openCount(full * 2 + PANE_HEADER_H, 3)).toBe(2);
+  expect(openCount(full, 3)).toBe(1);
+  expect(openCount(100, 2)).toBe(1);
+  // columnPanes: a chain of down splits of panes, else null.
+  const leaf = (pane: string) => ({ type: "pane" as const, pane });
+  expect(columnPanes({ type: "split", direction: "down", children: [leaf("a"), { type: "split", direction: "down", children: [leaf("b"), leaf("c")] }] })).toEqual(["a", "b", "c"]);
+  expect(columnPanes({ type: "split", direction: "right", children: [leaf("a"), leaf("b")] })).toBe(null);
+
+  // A short window: worker-1 over worker-2 cannot both get 12 rows; one keeps
+  // only its header line, the other the terminal.
+  const app = await open(SHELL, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:htab-w1-t1");
+  await app.press("id:htab-w1-t1");
+  await app.waitFor("id:hpane-w1-p3");
+  expect(app.count("id:pane")).toBe(3);
+  await app.setViewport(1400, 420);
+  await app.waitUntil(() => app.count("id:pane") === 2);
+  expect(app.count("id:agent-header")).toBe(3);
+  expect(Math.round(app.layout("id:hpane-w1-p3")!.height)).toBeLessThanOrEqual(PANE_HEADER_H + 1);
+  await app.setViewport(1400, 900);
+  await app.waitUntil(() => app.count("id:pane") === 3);
 });

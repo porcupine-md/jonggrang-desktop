@@ -10,7 +10,8 @@ import type { JSX } from "nsh";
 import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Tab as BaseTab } from "nsh/base";
 import type { LayoutInfo, LayoutNode, Pane, Store, Tab } from "../store";
 import type { NavItem, ShellApi } from "../screens";
-import { ConfirmDialog, resolveAgentStatus, StatusIndicator, TEXT_SIZE, TONE_TEXT, v3Status, V3_RADIUS, worstStatus, type ConfirmSpec, type V3Status } from "../ui";
+import type { PaneHostApi } from "../screens/panes";
+import { ConfirmDialog, resolveAgentStatus, StatusIndicator, TEXT_SIZE, v3Status, V3_RADIUS, worstStatus, type ConfirmSpec, type V3Status } from "../ui";
 import type { Nav } from "./nav";
 import { ScreenHost } from "./ScreenHost";
 
@@ -172,41 +173,130 @@ interface TreeCtx {
   layout: () => LayoutInfo;
 }
 
-function HostPane(props: { ctx: TreeCtx; pane: string }) {
+/** Points of a pane's v3 header line (AgentView's agent-header). */
+export const PANE_HEADER_H = 28;
+/** A stacked pane shorter than this many terminal rows collapses to its header line. */
+export const MIN_PANE_ROWS = 12;
+/** Points of one terminal row at the default 13 pt size. */
+const ROW_H = 18;
+const MIN_PANE_H = PANE_HEADER_H + MIN_PANE_ROWS * ROW_H;
+
+/**
+ * How many of `n` stacked panes stay open in a column `height` points tall,
+ * each at least MIN_PANE_ROWS readable rows, the others reduced to their
+ * header line. At least one stays open.
+ */
+export function openCount(height: number, n: number): number {
+  for (let k = n; k > 1; k--) if ((height - (n - k) * PANE_HEADER_H) / k >= MIN_PANE_H) return k;
+  return 1;
+}
+
+/** The panes of a column (a chain of "down" splits of panes), or null when it holds other splits. */
+export function columnPanes(node: LayoutNode): string[] | null {
+  if (node.type === "pane") return node.pane ? [node.pane] : null;
+  if (node.direction !== "down") return null;
+  const out: string[] = [];
+  for (const c of node.children ?? []) {
+    const sub = columnPanes(c);
+    if (!sub) return null;
+    out.push(...sub);
+  }
+  return out;
+}
+
+function HostPane(props: { ctx: TreeCtx; pane: string; collapsed?: boolean }) {
   const s = props.ctx.store;
+  const nav = props.ctx.nav;
   const pane = () => s.panes().find((p) => p.id === props.pane);
   const item = () => paneItem(s, pane(), props.pane);
-  const focused = () => props.ctx.nav.selection()?.kind === "agent" && (props.ctx.nav.selection() as { pane?: string | null }).pane === props.pane;
+  const focused = () => isFocused(props.ctx, props.pane);
   const zoomed = () => props.ctx.layout().zoomed === props.pane;
+  const focus = () => {
+    if (focused()) return;
+    const i = nav.activeTab()?.items.findIndex((x) => x.kind === "agent" && x.pane === props.pane) ?? -1;
+    if (i >= 0) nav.focusIndex(i);
+  };
+  // The pane's own v3 header is its only title line; the split adds focus and
+  // collapse, and the pane id goes in the header's tooltip.
+  const shell: PaneHostApi = {
+    ...props.ctx.shell,
+    paneFocused: focused,
+    paneCollapsed: () => !!props.collapsed,
+    paneId: props.pane,
+  };
   return (
-    <View testID={`hpane-${slug(props.pane)}`} class="flex-1 flex-col">
-      <BaseButton
-        testID={`hpane-header-${slug(props.pane)}`}
-        accessibilityLabel={item().kind === "agent" ? (item() as { name: string }).name : props.pane}
-        onPress={() => {
-          const i = props.ctx.nav.activeTab()?.items.findIndex((x) => x.kind === "agent" && x.pane === props.pane) ?? -1;
-          if (i >= 0) props.ctx.nav.focusIndex(i);
-        }}
-        class={`h-7 flex-row items-center gap-1.5 border-b border-hairline px-2 ${focused() ? "bg-surface" : ""}`}
-      >
-        <Text class={`font-mono ${TEXT_SIZE.sm} ${TONE_TEXT[pane()?.agent ? "info" : "muted"]}`}>{pane()?.agent ? "◆" : "$"}</Text>
-        <Text class={`flex-1 ${TEXT_SIZE.sm} text-foreground line-clamp-1`}>{(item() as { name: string }).name}</Text>
-        <If when={zoomed()}>
-          <Text testID={`hpane-zoomed-${slug(props.pane)}`} class={`font-mono ${TEXT_SIZE.xs} text-warn`}>⤢ zoomed</Text>
-        </If>
-        <Text class={`font-mono ${TEXT_SIZE.xs} text-muted-foreground`}>{props.pane}</Text>
-      </BaseButton>
-      <View class="flex-1 flex-col">
-        <Each of={[item()]} key={(i) => (i.kind === "agent" ? `${i.name}|${i.pane}` : i.kind)}>
-          {(i) => <ScreenHost store={s} shell={props.ctx.shell} item={i()} />}
-        </Each>
-      </View>
+    <View
+      testID={`hpane-${slug(props.pane)}`}
+      accessibilityLabel={item().kind === "agent" ? `${(item() as { name: string }).name} (${props.pane})` : props.pane}
+      onMouseUp={focus}
+      onFocusIn={focus}
+      class="flex-1 flex-col"
+    >
+      <If when={zoomed()}>
+        <View testID={`hpane-zoomed-${slug(props.pane)}`} accessibilityLabel="Zoomed on the host" class="absolute right-24 top-1.5 z-10 rounded-[4px] bg-raised px-1.5">
+          <Text class={`font-mono ${TEXT_SIZE.xs} text-warn`}>⤢ zoomed</Text>
+        </View>
+      </If>
+      <Each of={[item()]} key={(i) => (i.kind === "agent" ? `${i.name}|${i.pane}` : i.kind)}>
+        {(i) => <ScreenHost store={s} shell={shell} item={i()} />}
+      </Each>
     </View>
   );
 }
 
-function HostNode(props: { ctx: TreeCtx; node: LayoutNode }): JSX.Element {
+const isFocused = (ctx: TreeCtx, pane: string) => {
+  const sel = ctx.nav.selection();
+  return sel?.kind === "agent" && sel.pane === pane;
+};
+
+/**
+ * A column of stacked panes: the host's split tree while every pane gets
+ * MIN_PANE_ROWS rows; when the column is too short, the extras (never the
+ * focused pane) collapse to their header line and the rest share the height.
+ */
+function HostColumn(props: { ctx: TreeCtx; node: LayoutNode; panes: string[] }) {
+  const height = signal(0);
+  /** The panes that stay open, joined (a stable value for If), or "" when all are. */
+  const open = () => {
+    const ids = props.panes;
+    const k = height() > 0 ? openCount(height(), ids.length) : ids.length;
+    if (k >= ids.length) return "";
+    const keep = ids.slice(0, k);
+    const f = ids.find((id) => isFocused(props.ctx, id));
+    if (f && !keep.includes(f)) keep[k - 1] = f;
+    return keep.join("|");
+  };
+  return (
+    <View testID={`hcol-${slug(props.panes[0] ?? "x")}`} class="flex-1 flex-col" onLayout={(e) => height.set(e.bounds.size.height)}>
+      <If when={open()} else={<HostSplit ctx={props.ctx} node={props.node} />}>
+        {(keep) => (
+          <Each of={props.panes}>
+            {(id) => (
+              <View class={keep().split("|").includes(id()) ? "flex-1 flex-col border-b border-hairline" : "h-7 flex-col border-b border-hairline"}>
+                <HostPane ctx={props.ctx} pane={id()} collapsed={!keep().split("|").includes(id())} />
+              </View>
+            )}
+          </Each>
+        )}
+      </If>
+    </View>
+  );
+}
+
+function HostNode(props: { ctx: TreeCtx; node: LayoutNode; inColumn?: boolean }): JSX.Element {
+  const col = () => (props.inColumn || props.node.type !== "split" ? null : columnPanes(props.node));
+  return (
+    <If when={col() && col()!.length > 1 ? col() : null} else={<HostSplit ctx={props.ctx} node={props.node} inColumn={props.inColumn} />}>
+      {(ids) => <HostColumn ctx={props.ctx} node={props.node} panes={ids()} />}
+    </If>
+  );
+}
+
+/** One node of the host's tree: a pane, or a resizable split of two subtrees. */
+function HostSplit(props: { ctx: TreeCtx; node: LayoutNode; inColumn?: boolean }): JSX.Element {
   const ctx = props.ctx;
+  /** Inside a column (HostColumn handles its height): its down-splits stay plain splits. */
+  const inColumn = () => props.inColumn || columnPanes(props.node) !== null;
   const ratio = () => clamp(props.node.ratio ?? 0.5);
   /** The user's drag, until the host answers. */
   const local = signal<number | null>(null);
@@ -254,7 +344,7 @@ function HostNode(props: { ctx: TreeCtx; node: LayoutNode }): JSX.Element {
         <Each of={props.node.children ?? []} key={(c, i) => `${i}:${shapeOf(c)}`}>
           {(c, i) => (
             <ResizablePanel size={Math.round((i() === 0 ? share() : 1 - share()) * 1000)} minSize={120}>
-              <HostNode ctx={ctx} node={c()} />
+              <HostNode ctx={ctx} node={c()} inColumn={inColumn() && c().type === "split"} />
             </ResizablePanel>
           )}
         </Each>

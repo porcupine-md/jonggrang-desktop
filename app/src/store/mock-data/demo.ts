@@ -17,6 +17,8 @@ export interface MockPrompt {
 }
 
 const APP = "/home/me/code/app";
+/** Unix seconds `secs` before the data was made (agent ages: "· 4m"). */
+const ago = (secs: number) => Math.floor(Date.now() / 1000) - secs;
 const API = "/home/me/code/api";
 
 function summaries(tasks: TaskDetail[]) {
@@ -44,12 +46,12 @@ function appTasks(): TaskDetail[] {
 
 function appAgents(): Agent[] {
   return [
-    { id: "a1", name: "lead", role: "lead", kind: "claude", status: "idle", context_used: 0.31, model: "claude-opus-5-5" },
-    { id: "a2", name: "worker-1", role: "worker", kind: "claude", status: "working", context_used: 0.47, model: "claude-sonnet-5-5", task: "login-form" },
-    { id: "a3", name: "worker-2", role: "worker", kind: "claude", status: "blocked", context_used: 0.38, model: "claude-sonnet-5-5", task: "session-store" },
-    { id: "a4", name: "worker-3", role: "worker", kind: "claude", status: "done", context_used: 0.62, model: "claude-sonnet-5-5", task: "password-reset" },
-    { id: "a5", name: "reviewer", role: "reviewer", kind: "claude", status: "working", context_used: 0.22, model: "claude-opus-5-5", focus: "code" },
-    { id: "a6", name: "worker-4", role: "worker", kind: "pi", status: "error", context_used: 1, model: "gpt-5.5-codex", task: "i18n-copy" },
+    { id: "a1", name: "lead", role: "lead", kind: "claude", status: "idle", context_used: 0.31, model: "claude-opus-5-5", last_seen: ago(7200) },
+    { id: "a2", name: "worker-1", role: "worker", kind: "claude", status: "working", context_used: 0.47, model: "claude-sonnet-5-5", task: "login-form", last_seen: ago(240) },
+    { id: "a3", name: "worker-2", role: "worker", kind: "claude", status: "blocked", context_used: 0.38, model: "claude-sonnet-5-5", task: "session-store", last_seen: ago(60) },
+    { id: "a4", name: "worker-3", role: "worker", kind: "claude", status: "done", context_used: 0.62, model: "claude-sonnet-5-5", task: "password-reset", last_seen: ago(540) },
+    { id: "a5", name: "reviewer", role: "reviewer", kind: "claude", status: "working", context_used: 0.22, model: "claude-opus-5-5", focus: "code", last_seen: ago(120) },
+    { id: "a6", name: "worker-4", role: "worker", kind: "pi", status: "error", context_used: 1, model: "gpt-5.5-codex", task: "i18n-copy", last_seen: ago(720) },
   ];
 }
 
@@ -84,7 +86,7 @@ function apiBoard(tasks: TaskDetail[]): Board {
   return {
     project: API,
     tasks: summaries(tasks),
-    agents: [{ id: "a1", name: "api-worker", role: "worker", kind: "claude", status: "working", context_used: 0.18, model: "claude-sonnet-5-5", task: "openapi" }],
+    agents: [{ id: "a1", name: "api-worker", role: "worker", kind: "claude", status: "working", context_used: 0.18, model: "claude-sonnet-5-5", task: "openapi", last_seen: ago(180) }],
     leases: [{ glob: "docs/openapi.yaml", holder: "api-worker", task: "openapi" }],
     approvals: [],
   };
@@ -357,18 +359,20 @@ export function demoData(): MockData {
       { id: "w3", number: 3, label: "api", focused: false, tabs: 1, panes: 1, project: "api" },
     ],
     tabs: [
-      { id: "w1:t1", workspace: "w1", label: "team", focused: true, panes: 4 },
-      { id: "w1:t2", workspace: "w1", label: "review", focused: false, panes: 2 },
+      { id: "w1:t1", workspace: "w1", label: "team", focused: true, panes: 3 },
+      { id: "w1:t2", workspace: "w1", label: "review", focused: false, panes: 3 },
       { id: "w1:t3", workspace: "w1", label: "dev", focused: false, panes: 1 },
       { id: "w2:t1", workspace: "w2", label: "logs", focused: true, panes: 1 },
       { id: "w3:t1", workspace: "w3", label: "team", focused: true, panes: 1 },
     ],
     panes: [
-      agentPane("w1:p1", "w1:t1", "lead", "lead", "idle", "app", true),
-      agentPane("w1:p2", "w1:t1", "worker-1", "worker", "working"),
+      // team (the v3 mockup): worker-1 on the left, worker-2 over reviewer on the right.
+      agentPane("w1:p2", "w1:t1", "worker-1", "worker", "working", "app", true),
       agentPane("w1:p3", "w1:t1", "worker-2", "worker", "blocked"),
-      agentPane("w1:p4", "w1:t1", "worker-3", "worker", "done"),
-      agentPane("w1:p5", "w1:t2", "reviewer", "reviewer", "working", "app", true),
+      agentPane("w1:p5", "w1:t1", "reviewer", "reviewer", "working"),
+      // review: lead on the left, worker-3 over worker-4.
+      agentPane("w1:p1", "w1:t2", "lead", "lead", "idle", "app", true),
+      agentPane("w1:p4", "w1:t2", "worker-3", "worker", "done"),
       agentPane("w1:p6", "w1:t2", "worker-4", "worker", "error"),
       { id: "w1:p7", workspace: "w1", tab: "w1:t3", title: "npm run dev", cwd: APP, focused: true, kind: "shell", project: "app" },
       { id: "w2:p1", workspace: "w2", tab: "w2:t1", title: "zsh — api", cwd: API, focused: true, kind: "shell", project: null },
