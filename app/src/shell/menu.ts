@@ -49,6 +49,10 @@ export function shortcutLabel(s: string): string {
 /** What the menu acts on: the shell's commands, and what is enabled now. */
 export interface MenuCommands {
   palette(): void;
+  /** Go to Agent… (the palette scoped to `@`). */
+  goToAgent(): void;
+  /** The Keyboard Shortcuts sheet. */
+  shortcuts(): void;
   showView(view: ViewId): void;
   toggleSidebar(): void;
   toggleInspector(): void;
@@ -130,7 +134,7 @@ export function buildMenu(c: MenuCommands): MenuItem[] {
         { label: "Forward", shortcut: S.forward(), disabled: !c.canGoForward(), onSelect: c.forward },
         { type: "separator" },
         { label: "Go to Anything…", shortcut: S.palette(), onSelect: c.palette },
-        { label: "Go to Agent…", shortcut: S.goToAgent(), onSelect: c.palette },
+        { label: "Go to Agent…", shortcut: S.goToAgent(), onSelect: c.goToAgent },
         { label: "Next Needing You", shortcut: S.nextNeeding(), onSelect: c.nextNeeding },
         { type: "separator" },
         { label: "Next Tab", shortcut: S.nextTab(), onSelect: c.nextTab },
@@ -154,6 +158,6 @@ export function buildMenu(c: MenuCommands): MenuItem[] {
       ],
     },
     { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }] },
-    { label: "Help", submenu: [{ label: "Keyboard Shortcuts", shortcut: S.shortcuts(), onSelect: c.palette }] },
+    { label: "Help", submenu: [{ label: "Keyboard Shortcuts", shortcut: S.shortcuts(), onSelect: c.shortcuts }] },
   ].filter(Boolean) as MenuItem[];
 }

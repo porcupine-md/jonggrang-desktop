@@ -38,7 +38,6 @@ export function createNav(initial: NavItem) {
   const forwardStack = signal<NavItem[]>([]);
   const sidebarOpen = signal(true);
   const inspectorOpen = signal(false);
-  const paletteOpen = signal(false);
   /** Quick-look item for the inspector (overrides the selection). */
   const inspected = signal<NavItem | null>(null);
 
@@ -165,7 +164,6 @@ export function createNav(initial: NavItem) {
     selection,
     sidebarOpen,
     inspectorOpen,
-    paletteOpen,
     inspected,
     canGoBack: computed(() => backStack().length > 0),
     canGoForward: computed(() => forwardStack().length > 0),

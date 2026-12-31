@@ -5,12 +5,12 @@ import { computed, effect, signal, View, windowSize } from "nsh";
 import { Menu } from "nsh/desktop";
 import type { Store } from "../store";
 import { Overlays, type NavItem, type OpenMode, type ShellApi } from "../screens";
+import { overlays, type PaletteCommand } from "../screens/overlays";
 import { DesktopBody, MainArea, OverlayPanel, selectedKey, ShellToolbar } from "./Desktop";
 import { InspectorPanel } from "./InspectorPanel";
-import { buildMenu, isMac, SHORTCUTS, shortcutLabel, type MenuCommands } from "./menu";
+import { buildMenu, isMac, SHORTCUTS, type MenuCommands } from "./menu";
 import { createMobileNav, MobileShell } from "./Mobile";
 import { createNav } from "./nav";
-import { Palette } from "./Palette";
 import { Sidebar } from "./Sidebar";
 import { AppToasts } from "./Toasts";
 import { agentEntries, INSPECTOR_DOCK_MIN, layoutFor, needsYou, currentProjectName } from "./status";
@@ -30,11 +30,22 @@ export function Shell(props: ShellProps) {
   const mobile = createMobileNav(startOnMachines ? "machines" : "inbox");
   /** Tablet: the sidebar is an overlay, closed by default. */
   const tabletSidebar = signal(false);
-  /** The next palette choice opens as a split (toolbar ⊟, Split Right/Down). */
+  /** The next palette choice opens as a split on this axis (toolbar ⊟, Split Right/Down). */
   const splitNext = signal<null | "horizontal" | "vertical">(null);
+  // The palette runs its choice right after closing: drop a pending split once
+  // that has happened (a cancelled Split Right must not split the next open).
+  effect(() => {
+    if (overlays.current() === null && splitNext() !== null) void Promise.resolve().then(() => splitNext.set(null));
+  });
 
   const shell: ShellApi = {
     open(item: NavItem, mode?: OpenMode) {
+      const axis = splitNext();
+      if (axis && layout() === "desktop") {
+        splitNext.set(null);
+        nav.setAxis(axis);
+        return nav.open(item, "split");
+      }
       if (layout() === "mobile") return mobile.open(item);
       if (layout() === "tablet") {
         tabletSidebar.set(false);
@@ -50,21 +61,14 @@ export function Shell(props: ShellProps) {
     },
     openPalette: () => {
       splitNext.set(null);
-      nav.paletteOpen.set(true);
+      overlays.openPalette();
     },
   };
 
-  const openFromPalette = (item: NavItem) => {
-    const axis = splitNext();
-    splitNext.set(null);
-    if (axis && layout() === "desktop") {
-      nav.setAxis(axis);
-      nav.open(item, "split");
-    } else shell.open(item, "pin");
-  };
+  /** Split the current tab: the palette picks what goes in the new split. */
   const split = (axis: "horizontal" | "vertical") => {
+    overlays.openPalette();
     splitNext.set(axis);
-    nav.paletteOpen.set(true);
   };
 
   const toggleSidebar = () => (layout() === "tablet" ? tabletSidebar.set(!tabletSidebar()) : nav.toggleSidebar());
@@ -79,6 +83,11 @@ export function Shell(props: ShellProps) {
     const pane = agent?.pane ?? null;
     return {
       palette: shell.openPalette,
+      goToAgent: () => {
+        splitNext.set(null);
+        overlays.openGoToAgent();
+      },
+      shortcuts: overlays.openShortcuts,
       showView: (view) => shell.open({ kind: "view", view }, "pin"),
       toggleSidebar,
       toggleInspector: nav.toggleInspector,
@@ -122,16 +131,14 @@ export function Shell(props: ShellProps) {
   });
   const popupMenu = () => void Menu.popup(buildMenu(cmds())).catch(() => {});
 
-  const paletteCommands = () => [
-    { id: "sidebar", label: "Toggle Sidebar", hint: shortcutLabel(SHORTCUTS.toggleSidebar()), run: toggleSidebar },
-    { id: "inspector", label: "Toggle Inspector", hint: shortcutLabel(SHORTCUTS.toggleInspector()), run: nav.toggleInspector },
-    { id: "split-right", label: "Split Right", hint: shortcutLabel(SHORTCUTS.splitRight()), run: () => split("horizontal") },
-    { id: "split-down", label: "Split Down", hint: shortcutLabel(SHORTCUTS.splitDown()), run: () => split("vertical") },
+  const paletteCommands = (): PaletteCommand[] => [
+    { id: "sidebar", label: "Toggle Sidebar", shortcut: SHORTCUTS.toggleSidebar(), run: toggleSidebar },
+    { id: "inspector", label: "Toggle Inspector", shortcut: SHORTCUTS.toggleInspector(), run: nav.toggleInspector },
   ];
 
   const inspectorItem = () => nav.inspected() ?? nav.selection();
   const sidebar = (testID: string) => (
-    <Sidebar testID={testID} store={store} selected={selectedKey(nav)} open={(item, mode) => shell.open(item, mode)} class="flex-1" />
+    <Sidebar testID={testID} store={store} shell={shell} selected={selectedKey(nav)} open={(item, mode) => shell.open(item, mode)} class="flex-1" />
   );
   const toolbar = (tablet: boolean) => (
     <ShellToolbar
@@ -189,16 +196,8 @@ export function Shell(props: ShellProps) {
         <MobileShell store={store} shell={shell} nav={mobile} />
       </If>
 
-      <If when={nav.paletteOpen()}>
-        <Palette
-          store={store}
-          open={openFromPalette}
-          commands={paletteCommands()}
-          onClose={() => nav.paletteOpen.set(false)}
-        />
-      </If>
       <AppToasts store={store} shell={shell} />
-      <Overlays store={store} shell={shell} />
+      <Overlays store={store} shell={shell} menu={() => buildMenu(cmds())} commands={paletteCommands} />
     </View>
   );
 }

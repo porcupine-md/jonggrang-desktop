@@ -51,7 +51,68 @@ test("desktop: sidebar tree, tabs, inspector, shortcuts", async () => {
   expect(app.shows("id:sidebar")).toBe(false);
   // Palette.
   await app.keyboard.press("mod+k");
-  expect(app.shows("id:palette")).toBe(true);
+  await app.waitFor("id:goto");
+});
+
+test("desktop: overlays palette lists tasks, menu commands and opens as split", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  await app.press("id:toolbar-search");
+  await app.waitFor("id:goto");
+  const t = app.texts("id:goto").join(" ");
+  for (const s of ["worker-1", "login-form", "app", "devbox"]) expect(t).toContain(s);
+  await app.press("id:goto >> text:worker-1");
+  await app.waitFor("id:goto", { state: "gone" });
+  expect(app.shows("id:screen-panes")).toBe(true);
+
+  // '>' scopes to commands: the shell's menu, with Linux shortcuts.
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:goto");
+  await app.type("id:goto", ">");
+  const cmds = app.texts("id:goto").join(" ");
+  expect(cmds).toContain("Toggle Inspector");
+  expect(cmds).toContain("Ctrl+Alt+I");
+  expect(cmds).not.toContain("login-form");
+  // Choosing a command runs it.
+  await app.press("id:goto >> text:Toggle Inspector");
+  await app.waitFor("id:goto", { state: "gone" });
+  await app.waitUntil(() => app.texts("id:inspector").join(" ").includes("worker-1"));
+
+  // The split toggle opens the next choice beside the current one.
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:goto");
+  await app.press("id:goto-split");
+  await app.press("id:goto >> text:worker-2");
+  await app.waitFor("id:splits");
+
+  // Go to Agent… (mod+p) pre-fills '@': agents only.
+  await app.keyboard.press("mod+p");
+  await app.waitFor("id:goto");
+  const agents = app.texts("id:goto").join(" ");
+  expect(agents).toContain("worker-1");
+  expect(agents).not.toContain("login-form");
+});
+
+test("desktop: keyboard shortcuts sheet from the shortcut and the palette", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.keyboard.press("ctrl+shift+/");
+  await app.waitFor("id:shortcuts-list");
+  expect(app.texts("id:shortcut-hide-sidebar").join(" ")).toContain("Ctrl+Shift+B");
+  expect(app.texts("id:shortcut-go-to-agent").join(" ")).toContain("Ctrl+P");
+  expect(app.shows("id:shortcuts-group-help")).toBe(true);
+});
+
+test("desktop: right-click a sidebar agent row opens its context menu", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  await app.rightClick("id:side-agent-worker-1");
+  await app.waitFor("text:Open as Split");
+  const labels = app.texts().join(" ");
+  for (const s of ["Open in New Tab", "Show in Inspector", "Copy Pane ID"]) expect(labels).toContain(s);
+  await app.press("text:Show in Inspector");
+  await app.waitUntil(() => app.texts("id:inspector").join(" ").includes("worker-1"));
 });
 
 test("desktop: needs-you and done toasts on any screen, inbox badges", async () => {

@@ -9,6 +9,7 @@ import { BOARD_STATUS, IconButton, Mono, TEXT_SIZE, TONE_TEXT, Toolbar, type Ton
 import type { Nav } from "./nav";
 import { SHORTCUTS, shortcutLabel } from "./menu";
 import { agentEntries, counts } from "./status";
+import { ItemContextMenu } from "../screens/overlays";
 import { ScreenHost } from "./ScreenHost";
 
 /** Glyph and tone of an item (tab label, split header). */
@@ -112,28 +113,30 @@ export function ShellToolbar(props: ShellToolbarProps) {
   );
 }
 
-/** The native tab strip (§4.5): one tab per open item; hidden with one tab. */
-export function TabStrip(props: { store: Store; nav: Nav }) {
+/** The native tab strip (§4.5): one tab per open item; hidden with one tab. Right-click: the item's menu. */
+export function TabStrip(props: { store: Store; nav: Nav; shell: ShellApi }) {
   return (
     <View testID="tabstrip" class="h-8 flex-row items-end border-b border-border bg-card px-2">
       <Tabs accessibilityLabel="Open items" class="flex-row items-end gap-0.5">
         <Each of={props.nav.tabs()}>
           {(t) => (
-            <BaseTab
-              testID={`tab-${t().id}`}
-              selected={props.nav.active() === t().id}
-              onPress={() => props.nav.active.set(t().id)}
-              accessibilityLabel={t().items.map(itemLabel).join(" | ")}
-              class="group h-7 min-w-[120px] max-w-[220px] flex-row items-center gap-1.5 rounded-t-(--radius) px-2.5 hover:bg-accent selected:bg-background"
-            >
-              <Text class={`font-mono ${TEXT_SIZE.sm} ${TONE_TEXT[itemGlyph(props.store, t().items[0]).tone]}`}>{itemGlyph(props.store, t().items[0]).glyph}</Text>
-              <Text class={`flex-1 ${TEXT_SIZE.sm} text-muted-foreground group-selected:text-foreground line-clamp-1 ${t().pinned ? "" : "italic"}`}>
-                {t().items.length > 1 ? `${itemLabel(t().items[0])} +${t().items.length - 1}` : itemLabel(t().items[0])}
-              </Text>
-              <BaseButton testID={`tab-close-${t().id}`} accessibilityLabel="Close tab" onPress={() => props.nav.closeTab(t().id)} class="h-4 w-4 items-center justify-center rounded-sm hover:bg-surface1">
-                <Text class={`${TEXT_SIZE.xs} text-muted-foreground`}>×</Text>
-              </BaseButton>
-            </BaseTab>
+            <ItemContextMenu testID={`ctx-tab-${t().id}`} store={props.store} shell={props.shell} item={t().items[t().focus] ?? t().items[0]}>
+              <BaseTab
+                testID={`tab-${t().id}`}
+                selected={props.nav.active() === t().id}
+                onPress={() => props.nav.active.set(t().id)}
+                accessibilityLabel={t().items.map(itemLabel).join(" | ")}
+                class="group h-7 min-w-[120px] max-w-[220px] flex-row items-center gap-1.5 rounded-t-(--radius) px-2.5 hover:bg-accent selected:bg-background"
+              >
+                <Text class={`font-mono ${TEXT_SIZE.sm} ${TONE_TEXT[itemGlyph(props.store, t().items[0]).tone]}`}>{itemGlyph(props.store, t().items[0]).glyph}</Text>
+                <Text class={`flex-1 ${TEXT_SIZE.sm} text-muted-foreground group-selected:text-foreground line-clamp-1 ${t().pinned ? "" : "italic"}`}>
+                  {t().items.length > 1 ? `${itemLabel(t().items[0])} +${t().items.length - 1}` : itemLabel(t().items[0])}
+                </Text>
+                <BaseButton testID={`tab-close-${t().id}`} accessibilityLabel="Close tab" onPress={() => props.nav.closeTab(t().id)} class="h-4 w-4 items-center justify-center rounded-sm hover:bg-surface1">
+                  <Text class={`${TEXT_SIZE.xs} text-muted-foreground`}>×</Text>
+                </BaseButton>
+              </BaseTab>
+            </ItemContextMenu>
           )}
         </Each>
       </Tabs>
@@ -231,7 +234,7 @@ export function DesktopBody(props: {
       <ResizablePanel minSize={560}>
         <View class="flex-1 flex-col">
           <If when={props.nav.tabs().length > 1}>
-            <TabStrip store={props.store} nav={props.nav} />
+            <TabStrip store={props.store} nav={props.nav} shell={props.shell} />
           </If>
           <MainArea store={props.store} nav={props.nav} shell={props.shell} />
         </View>
