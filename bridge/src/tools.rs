@@ -349,8 +349,12 @@ impl Remote {
             o = o.scrollback_lines(n);
         }
         let r = self.transport().pane_stream(o).await;
+        // No pane stream on this host or transport (VersionMismatch) is not a
+        // lost connection: the caller polls pane_read instead.
         if let Err(e) = &r {
-            self.report_err(e.clone());
+            if !is_unsupported(e) {
+                self.report_err(e.clone());
+            }
         }
         r
     }

@@ -407,7 +407,10 @@ fn bridge_store_keeps_lite_machines_apart_and_fallbacks() {
     let dir = tempfile::tempdir().unwrap();
     let tunnel = dir.path().join("tunnel");
     let app = dir.path().join("app");
-    let b = Bridge::open(&tunnel, &app, "test").unwrap();
+    // No local jonggrang, so no built-in "This computer" entry.
+    let b = Bridge::open(&tunnel, &app, "test")
+        .unwrap()
+        .with_jonggrang_path(Some("/nonexistent/jonggrang".into()));
     assert_eq!(b.device_id().len(), 64);
     assert!(tunnel.join("device.key").exists());
     // Same key on reopen.

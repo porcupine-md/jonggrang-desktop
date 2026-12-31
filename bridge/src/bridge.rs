@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::conn::{ConnectOptions, Connection, Connector, SdkConnector};
 use crate::remote::Remote;
+use crate::stdio::{find_jonggrang, SavedSshMachine, StdioCommand, StdioConnector};
 
 /// The device and its paired hosts.
 ///
@@ -22,6 +23,11 @@ use crate::remote::Remote;
 /// - Lite machines live in a second directory of the app's own (they were
 ///   kept out of the CLI's `machines.json` before 0.48; existing ones stay
 ///   there).
+/// - SSH and local machines (`jonggrang mcp --operator` over stdio) live in
+///   `stdio-machines.json` in the app's directory, as [`Machine`]s with
+///   `transport` `ssh` (`ticket`: the ssh target, `id`: `ssh:<target>`) or
+///   `local` (`id`: `local`). A built-in "This computer" entry is listed
+///   when a local jonggrang is found and none is saved.
 /// - An iroh machine's lite fallback addresses are its `Machine::lite`
 ///   list in `machines.json` (SDK 0.48). The bridge's old
 ///   `lite-fallbacks.json` is migrated into it once, on open, and renamed
@@ -31,6 +37,27 @@ pub struct Bridge {
     client: Client,
     store: FileStore,
     lite: FileStore,
+    client_name: String,
+    jonggrang: Option<PathBuf>,
+    ssh: Option<PathBuf>,
+}
+
+/// The id of the built-in / saved "This computer" machine.
+pub const LOCAL_MACHINE_ID: &str = "local";
+/// The name of the built-in local machine.
+pub const LOCAL_MACHINE_NAME: &str = "This computer";
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct StdioFile {
+    #[serde(default)]
+    machines: Vec<Machine>,
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// What a scanned `jonggrang://pair` URI says, to show before pairing.
@@ -59,10 +86,24 @@ pub struct MachineEntry {
     /// The machine (as the SDK stores it).
     #[serde(flatten)]
     pub machine: Machine,
-    /// Where it is stored: `jonggrang` (the tunnel dir) or `app` (lite).
+    /// Where it is stored: `jonggrang` (the tunnel dir), `app` (lite, ssh,
+    /// local) or `builtin` (the unsaved "This computer" entry).
     pub store: &'static str,
     /// Lite addresses tried when iroh cannot reach it (`machine.lite`).
     pub lite_fallback: Vec<String>,
+    /// How it is reached: `iroh`, `lite`, `ssh` or `local`.
+    pub kind: &'static str,
+    /// The ssh target (`user@host[:port]` or an alias); `null` otherwise.
+    pub target: Option<String>,
+}
+
+fn kind_of(m: &Machine) -> &'static str {
+    match m.transport.as_str() {
+        "lite" => "lite",
+        "ssh" => "ssh",
+        "local" => "local",
+        _ => "iroh",
+    }
 }
 
 /// What a pairing is doing ([`Bridge::pair_uri_with`]); the SDK's
@@ -132,6 +173,9 @@ impl Bridge {
             client: Client::new(key).with_client_name(client_name),
             store,
             lite: FileStore::new(app_dir),
+            client_name: client_name.to_owned(),
+            jonggrang: None,
+            ssh: None,
         };
         b.migrate_fallbacks()?;
         Ok(b)
@@ -196,9 +240,31 @@ impl Bridge {
         {
             let lite_fallback = if m.is_lite() { Vec::new() } else { m.lite.clone() };
             out.push(MachineEntry {
+                kind: kind_of(&m),
+                target: None,
                 machine: m,
                 store,
                 lite_fallback,
+            });
+        }
+        let saved = self.stdio_load()?;
+        let has_local = saved.iter().any(|m| m.transport == "local");
+        for m in saved {
+            out.push(MachineEntry {
+                kind: kind_of(&m),
+                target: (m.transport == "ssh").then(|| m.ticket.clone()),
+                machine: m,
+                store: "app",
+                lite_fallback: Vec::new(),
+            });
+        }
+        if !has_local && self.local_jonggrang().is_some() {
+            out.push(MachineEntry {
+                machine: Self::builtin_local(),
+                store: "builtin",
+                lite_fallback: Vec::new(),
+                kind: "local",
+                target: None,
             });
         }
         Ok(out)
@@ -206,12 +272,24 @@ impl Bridge {
 
     /// One machine by name, id, id prefix or ticket.
     pub fn machine(&self, query: &str) -> Result<Machine> {
+        if let Some(m) = self.stdio_machine(query)? {
+            return Ok(m);
+        }
         self.store.machine(query).or_else(|_| self.lite.machine(query))
     }
 
     /// Forgets a machine here (the host still lists this device until it
-    /// revokes it).
+    /// revokes it). The built-in "This computer" cannot be forgotten.
     pub fn forget(&self, query: &str) -> Result<Machine> {
+        let mut saved = self.stdio_load()?;
+        if let Some(i) = saved.iter().position(|m| stdio_matches(m, query)) {
+            let m = saved.remove(i);
+            self.stdio_save(&saved)?;
+            return Ok(m);
+        }
+        if self.stdio_machine(query)?.is_some() {
+            return Err(Error::Invalid(format!("{LOCAL_MACHINE_NAME} is built in")));
+        }
         match self.store.remove_machine(query) {
             Ok(m) => Ok(m),
             Err(_) => self.lite.remove_machine(query),
@@ -220,6 +298,14 @@ impl Bridge {
 
     /// Renames a saved machine.
     pub fn rename(&self, query: &str, name: &str) -> Result<Machine> {
+        if let Some(mut m) = self.stdio_machine(query)? {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(Error::Invalid("empty name".into()));
+            }
+            m.name = name.to_owned();
+            return self.stdio_put(m);
+        }
         let mut m = self.machine(query)?;
         let old = m.name.clone();
         m.name = name.to_owned();
@@ -253,6 +339,158 @@ impl Bridge {
             self.store.save_machine(&m)?;
         }
         Ok(m)
+    }
+
+    // --- ssh and local (stdio) machines ---
+
+    /// Uses this jonggrang binary for local machines and
+    /// [`Bridge::saved_ssh_machines`] (`None`: search `PATH`, then
+    /// `~/.local/bin`).
+    pub fn with_jonggrang_path(mut self, path: Option<PathBuf>) -> Self {
+        self.jonggrang = path;
+        self
+    }
+
+    /// Uses this ssh binary (`None`: `ssh` on `PATH`).
+    pub fn with_ssh_path(mut self, path: Option<PathBuf>) -> Self {
+        self.ssh = path;
+        self
+    }
+
+    /// The local jonggrang binary, if one is found.
+    pub fn local_jonggrang(&self) -> Option<PathBuf> {
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            return None;
+        }
+        find_jonggrang(self.jonggrang.as_deref())
+    }
+
+    /// Saves an SSH machine (`user@host[:port]` or a `~/.ssh/config`
+    /// alias), named `label` or the target. Adding the same target again
+    /// updates it. Nothing is dialled.
+    pub fn add_ssh_machine(&self, target: &str, label: Option<&str>) -> Result<Machine> {
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            return Err(crate::stdio::unsupported());
+        }
+        crate::stdio::SshTarget::parse(target)?;
+        let target = target.trim();
+        let id = format!("ssh:{target}");
+        let name = label
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .unwrap_or(target)
+            .to_owned();
+        self.stdio_put(Machine {
+            name,
+            id,
+            ticket: target.to_owned(),
+            mode: Mode::Control,
+            added: now_secs(),
+            expires: None,
+            transport: "ssh".into(),
+            lite: Vec::new(),
+        })
+    }
+
+    /// Saves "This computer" (the local `jonggrang mcp --operator`), named
+    /// `label` or "This computer". Fails when no local jonggrang is found.
+    pub fn add_local_machine(&self, label: Option<&str>) -> Result<Machine> {
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            return Err(crate::stdio::unsupported());
+        }
+        if self.local_jonggrang().is_none() {
+            return Err(Error::Refused(
+                "[jonggrang_missing] jonggrang is not installed on this computer (not on PATH, nor ~/.local/bin/jonggrang)".into(),
+            ));
+        }
+        let mut m = Self::builtin_local();
+        if let Some(l) = label.map(str::trim).filter(|l| !l.is_empty()) {
+            m.name = l.to_owned();
+        }
+        self.stdio_put(m)
+    }
+
+    /// The SSH machines saved in jonggrang on this computer (`jonggrang
+    /// machine list --json`), to suggest; empty when jonggrang is missing.
+    pub async fn saved_ssh_machines(&self) -> Vec<SavedSshMachine> {
+        match self.local_jonggrang() {
+            Some(bin) => crate::stdio::saved_ssh_machines(Some(&bin)).await,
+            None => Vec::new(),
+        }
+    }
+
+    fn builtin_local() -> Machine {
+        Machine {
+            name: LOCAL_MACHINE_NAME.into(),
+            id: LOCAL_MACHINE_ID.into(),
+            ticket: String::new(),
+            mode: Mode::Control,
+            added: 0,
+            expires: None,
+            transport: "local".into(),
+            lite: Vec::new(),
+        }
+    }
+
+    fn stdio_path(&self) -> PathBuf {
+        self.lite.dir().join("stdio-machines.json")
+    }
+
+    fn stdio_load(&self) -> Result<Vec<Machine>> {
+        match std::fs::read_to_string(self.stdio_path()) {
+            Ok(t) => Ok(serde_json::from_str::<StdioFile>(&t)
+                .map_err(|e| Error::Invalid(format!("stdio-machines.json: {e}")))?
+                .machines),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn stdio_save(&self, machines: &[Machine]) -> Result<()> {
+        let dir = self.lite.dir();
+        std::fs::create_dir_all(dir)?;
+        let text = serde_json::to_string_pretty(&serde_json::json!({ "machines": machines }))
+            .map_err(|e| Error::Invalid(e.to_string()))?;
+        let tmp = dir.join("stdio-machines.json.tmp");
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, self.stdio_path())?;
+        Ok(())
+    }
+
+    /// Saves `m`, replacing the one with its id.
+    fn stdio_put(&self, m: Machine) -> Result<Machine> {
+        let mut saved = self.stdio_load()?;
+        match saved.iter_mut().find(|x| x.id == m.id) {
+            Some(x) => *x = m.clone(),
+            None => saved.push(m.clone()),
+        }
+        self.stdio_save(&saved)?;
+        Ok(m)
+    }
+
+    /// A saved ssh/local machine by name or id, or the built-in local one.
+    fn stdio_machine(&self, query: &str) -> Result<Option<Machine>> {
+        if let Some(m) = self.stdio_load()?.into_iter().find(|m| stdio_matches(m, query)) {
+            return Ok(Some(m));
+        }
+        let b = Self::builtin_local();
+        Ok((stdio_matches(&b, query) && self.local_jonggrang().is_some()).then_some(b))
+    }
+
+    /// How to run a stdio machine.
+    fn stdio_command(&self, m: &Machine) -> Result<StdioCommand> {
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            return Err(crate::stdio::unsupported());
+        }
+        match m.transport.as_str() {
+            "ssh" => StdioCommand::ssh(&m.ticket, self.ssh.as_deref()),
+            _ => {
+                let bin = self.local_jonggrang().ok_or_else(|| {
+                    Error::Refused("[jonggrang_missing] jonggrang is not installed on this computer (not on PATH, nor ~/.local/bin/jonggrang)".into())
+                })?;
+                Ok(StdioCommand::local(&bin))
+            }
+        }
     }
 
     // --- pairing ---
@@ -389,6 +627,7 @@ impl Bridge {
 
     /// The connector for a saved machine (its lite fallbacks ride along in
     /// `Machine::lite`).
+    /// (Not for ssh/local machines: see [`Bridge::connector_for`].)
     pub fn connector(&self, query: &str) -> Result<SdkConnector> {
         Ok(SdkConnector {
             client: self.client.clone(),
@@ -396,9 +635,25 @@ impl Bridge {
         })
     }
 
+    /// The connector for any saved machine: iroh/lite through the SDK,
+    /// ssh/local through [`StdioConnector`].
+    pub fn connector_for(&self, query: &str) -> Result<Arc<dyn Connector>> {
+        let m = self.machine(query)?;
+        if matches!(m.transport.as_str(), "ssh" | "local") {
+            return Ok(Arc::new(StdioConnector {
+                cmd: self.stdio_command(&m)?,
+                client_name: self.client_name.clone(),
+            }));
+        }
+        Ok(Arc::new(SdkConnector {
+            client: self.client.clone(),
+            machine: m,
+        }))
+    }
+
     /// One connection, no reconnecting: for scripts and the probe.
     pub async fn connect_once(&self, query: &str, project: Option<&str>) -> Result<Remote> {
-        let c = self.connector(query)?.connect().await?;
+        let c = self.connector_for(query)?.connect().await?;
         let r = Remote::new(c.transport);
         Ok(match project {
             Some(p) => r.with_project(p),
@@ -408,7 +663,11 @@ impl Bridge {
 
     /// A reconnecting [`Connection`] to a saved machine.
     pub fn connection(&self, query: &str, opts: ConnectOptions) -> Result<Connection> {
-        let c = self.connector(query)?;
-        Ok(Connection::spawn(Arc::new(c), opts))
+        Ok(Connection::spawn(self.connector_for(query)?, opts))
     }
+}
+
+fn stdio_matches(m: &Machine, query: &str) -> bool {
+    let q = query.trim();
+    m.name == q || m.id == q || (m.transport == "ssh" && m.ticket == q)
 }

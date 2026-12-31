@@ -1,0 +1,866 @@
+//! The stdio transport: `jonggrang mcp --operator` run as a child process,
+//! on this computer ([`TransportKind::Local`]) or on another one over SSH
+//! ([`TransportKind::Ssh`], like `jonggrang attach --remote user@host`).
+//! It speaks newline-delimited JSON-RPC (MCP) on the child's stdin/stdout.
+//!
+//! - Requests are concurrent and matched by id by a reader task. The
+//!   operator server still answers one process's requests one at a time,
+//!   so `events_wait` long-polls ([`LONG_POLL_TOOLS`]) go to a second
+//!   child, started on first use (as [`crate::SdkTransport`] does with a
+//!   second stream).
+//! - No push events and no pane stream: [`crate::Remote::subscribe`]
+//!   long-polls `events_wait`, and pane views poll `pane_read`.
+//! - A child that exits fails every waiting call with a connection error,
+//!   so the [`crate::Connection`] reconnects with its backoff. Exit codes
+//!   and the stderr tail become clear errors ([`classify_exit`]); the
+//!   message starts with a `[code]` ([`stdio_code`]).
+//!
+//! Desktop only: on iOS and Android [`StdioConnector::connect`] fails with
+//! `[unsupported]`.
+
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use jonggrang_sdk::{Error, Grant, Mode, Result, Value, MCP_VERSIONS};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use tokio::sync::oneshot;
+
+use crate::conn::{effective_mode, Connected, Connector};
+use crate::transport::{is_long_poll, BoxFut, Transport, TransportKind};
+
+/// How long the child may take to answer `initialize` (an SSH login included).
+pub const STDIO_INIT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Lines of the child's stderr kept for error messages.
+const STDERR_LINES: usize = 20;
+
+/// The codes [`stdio_code`] finds at the start of a stdio error's message.
+pub const STDIO_CODES: &[&str] = &[
+    "ssh_missing",
+    "ssh_auth",
+    "ssh_host_key",
+    "unreachable",
+    "jonggrang_missing",
+    "jonggrang_old",
+    "exited",
+    "unsupported",
+];
+
+/// The `[code]` of an error made by the stdio transport (`ssh_missing`,
+/// `ssh_auth`, `ssh_host_key`, `unreachable`, `jonggrang_missing`,
+/// `jonggrang_old`, `exited`, `unsupported`), if it is one.
+pub fn stdio_code(e: &Error) -> Option<&'static str> {
+    let text = match e {
+        Error::NotPaired(s)
+        | Error::Unreachable(s)
+        | Error::Refused(s)
+        | Error::VersionMismatch(s)
+        | Error::Closed(s)
+        | Error::Invalid(s) => s,
+        _ => return None,
+    };
+    let code = text.strip_prefix('[')?.split(']').next()?;
+    STDIO_CODES.iter().copied().find(|c| *c == code)
+}
+
+/// The command a stdio connection runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StdioCommand {
+    /// `ssh`, the jonggrang binary, or any operator server (tests).
+    pub program: PathBuf,
+    /// Its arguments.
+    pub args: Vec<String>,
+    /// [`TransportKind::Ssh`] or [`TransportKind::Local`] (it decides how
+    /// failures read).
+    pub kind: TransportKind,
+    /// The SSH target, for messages (empty for local).
+    pub target: String,
+}
+
+/// The remote command run over SSH: `jonggrang mcp --operator`, from
+/// `~/.local/bin` when jonggrang is not on the non-login `PATH`.
+pub const SSH_REMOTE_COMMAND: &str = "sh -lc 'command -v jonggrang >/dev/null 2>&1 && exec jonggrang mcp --operator || exec \"$HOME/.local/bin/jonggrang\" mcp --operator'";
+
+/// A parsed SSH target: `user@host`, `host:port`, `[v6]:port` or a
+/// `~/.ssh/config` alias.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshTarget {
+    /// `user@host` or the alias, as ssh takes it.
+    pub dest: String,
+    /// The port, when given.
+    pub port: Option<u16>,
+}
+
+impl SshTarget {
+    /// Parses `user@host[:port]` or an alias. Refuses whitespace, a
+    /// leading `-` (an ssh option) and an empty host.
+    pub fn parse(s: &str) -> Result<SshTarget> {
+        let s = s.trim();
+        let bad = |why: &str| Error::Invalid(format!("bad ssh target {s:?}: {why}"));
+        if s.is_empty() {
+            return Err(bad("empty"));
+        }
+        if s.starts_with('-') {
+            return Err(bad("it may not start with '-'"));
+        }
+        if s.chars().any(|c| c.is_whitespace() || c.is_control()) {
+            return Err(bad("no spaces"));
+        }
+        let (user, hostport) = match s.rsplit_once('@') {
+            Some((u, h)) if !u.is_empty() => (Some(u), h),
+            Some(_) => return Err(bad("empty user")),
+            None => (None, s),
+        };
+        let (host, port) = if let Some(rest) = hostport.strip_prefix('[') {
+            let (h, after) = rest.split_once(']').ok_or_else(|| bad("missing ']'"))?;
+            let port = match after.strip_prefix(':') {
+                Some(p) => Some(p.parse::<u16>().map_err(|_| bad("bad port"))?),
+                None if after.is_empty() => None,
+                None => return Err(bad("junk after ']'")),
+            };
+            (h.to_owned(), port)
+        } else {
+            match hostport.split_once(':') {
+                Some((h, p)) if !p.contains(':') => {
+                    (h.to_owned(), Some(p.parse::<u16>().map_err(|_| bad("bad port"))?))
+                }
+                // A bare IPv6 address without brackets: no port.
+                Some(_) => (hostport.to_owned(), None),
+                None => (hostport.to_owned(), None),
+            }
+        };
+        if host.is_empty() || host.starts_with('-') {
+            return Err(bad("empty host"));
+        }
+        let dest = match user {
+            Some(u) => format!("{u}@{host}"),
+            None => host,
+        };
+        Ok(SshTarget { dest, port })
+    }
+}
+
+impl StdioCommand {
+    /// `ssh -T -o BatchMode=yes … <target> <remote jonggrang mcp --operator>`.
+    /// `ssh` is the ssh binary (`None`: `ssh` on `PATH`). Never forwards
+    /// the agent, X11 or ports; never asks for a password.
+    pub fn ssh(target: &str, ssh: Option<&Path>) -> Result<StdioCommand> {
+        let t = SshTarget::parse(target)?;
+        let mut args: Vec<String> = [
+            "-T",
+            "-a",
+            "-x",
+            "-o",
+            "BatchMode=yes",
+            "-o",
+            "ForwardAgent=no",
+            "-o",
+            "ClearAllForwardings=yes",
+            "-o",
+            "ServerAliveInterval=15",
+            "-o",
+            "ConnectTimeout=15",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        if let Some(p) = t.port {
+            args.push("-p".into());
+            args.push(p.to_string());
+        }
+        args.push("--".into());
+        args.push(t.dest);
+        args.push(SSH_REMOTE_COMMAND.into());
+        Ok(StdioCommand {
+            program: ssh.map(Path::to_path_buf).unwrap_or_else(|| "ssh".into()),
+            args,
+            kind: TransportKind::Ssh,
+            target: target.trim().to_owned(),
+        })
+    }
+
+    /// `<jonggrang> mcp --operator` on this computer.
+    pub fn local(jonggrang: &Path) -> StdioCommand {
+        StdioCommand {
+            program: jonggrang.to_path_buf(),
+            args: vec!["mcp".into(), "--operator".into()],
+            kind: TransportKind::Local,
+            target: String::new(),
+        }
+    }
+
+    fn what(&self) -> String {
+        match self.kind {
+            TransportKind::Ssh => format!("ssh {}", self.target),
+            _ => "the local jonggrang".into(),
+        }
+    }
+}
+
+/// Finds the local jonggrang: `override_path` when given (and it exists),
+/// else `jonggrang` on `PATH`, else `~/.local/bin/jonggrang` (a GUI app on
+/// macOS has a short `PATH`).
+pub fn find_jonggrang(override_path: Option<&Path>) -> Option<PathBuf> {
+    if let Some(p) = override_path {
+        return is_exe(p).then(|| p.to_path_buf());
+    }
+    if let Some(path) = std::env::var_os("PATH") {
+        for dir in std::env::split_paths(&path) {
+            let p = dir.join("jonggrang");
+            if is_exe(&p) {
+                return Some(p);
+            }
+        }
+    }
+    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
+    let p = PathBuf::from(home).join(".local/bin/jonggrang");
+    is_exe(&p).then_some(p)
+}
+
+fn is_exe(p: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(p)
+            .map(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        p.is_file()
+    }
+}
+
+/// One saved SSH machine of `jonggrang machine list --json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SavedSshMachine {
+    /// The profile id.
+    #[serde(default)]
+    pub id: String,
+    /// Its label.
+    #[serde(default)]
+    pub label: String,
+    /// The ssh target.
+    pub target: String,
+    /// The remote candi session.
+    #[serde(default)]
+    pub session: String,
+    /// Enabled in jonggrang.
+    #[serde(default)]
+    pub enabled: bool,
+}
+
+/// The error for a child that ended (or could not start): from how it
+/// exited and the tail of its stderr. Pure, for tests.
+///
+/// - ssh exit 255: `[ssh_host_key]` (host key unknown or changed) and
+///   `[ssh_auth]` (key refused; BatchMode means no password prompt) are
+///   [`Error::NotPaired`] (no automatic retry); anything else
+///   `[unreachable]` ([`Error::Unreachable`], retried).
+/// - exit 127 / "not found": `[jonggrang_missing]` ([`Error::Refused`]).
+/// - clap's "unexpected argument '--operator'": `[jonggrang_old]`
+///   ([`Error::VersionMismatch`]).
+/// - otherwise `[exited]` ([`Error::Closed`]): reconnect.
+pub fn classify_exit(cmd_kind: TransportKind, what: &str, code: Option<i32>, stderr: &str) -> Error {
+    let tail = stderr.trim();
+    let with_tail = |msg: String| {
+        if tail.is_empty() {
+            msg
+        } else {
+            format!("{msg} (stderr: {tail})")
+        }
+    };
+    let has = |s: &str| stderr.to_ascii_lowercase().contains(&s.to_ascii_lowercase());
+    if has("unexpected argument '--operator'") || has("unrecognized option '--operator'") {
+        return Error::VersionMismatch(with_tail(format!(
+            "[jonggrang_old] the jonggrang of {what} has no `mcp --operator`: update it to 0.48 or later"
+        )));
+    }
+    let ssh = cmd_kind == TransportKind::Ssh;
+    if ssh && code == Some(255) {
+        if has("host key verification failed")
+            || has("remote host identification has changed")
+            || has("host key is known")
+            || has("no matching host key")
+        {
+            return Error::NotPaired(with_tail(format!(
+                "[ssh_host_key] {what}: the host key is not trusted. The app runs ssh with BatchMode \
+                 and never asks: connect once with `ssh` in a terminal to accept the key"
+            )));
+        }
+        if has("permission denied") || has("too many authentication failures") || has("no more authentication methods") {
+            return Error::NotPaired(with_tail(format!(
+                "[ssh_auth] {what}: login refused. The app runs ssh with BatchMode (no password \
+                 prompt) and never forwards your agent: set up key login (ssh-copy-id) or an \
+                 IdentityFile in ~/.ssh/config"
+            )));
+        }
+        return Error::Unreachable(with_tail(format!("[unreachable] {what}: the host cannot be reached")));
+    }
+    if code == Some(127) || has("jonggrang: not found") || has("jonggrang: command not found") || has("jonggrang: no such file") {
+        return Error::Refused(with_tail(format!(
+            "[jonggrang_missing] jonggrang is not installed on {} (not on PATH, nor ~/.local/bin/jonggrang)",
+            if ssh { "the host" } else { "this computer" }
+        )));
+    }
+    let how = match code {
+        Some(c) => format!("exit code {c}"),
+        None => "killed".into(),
+    };
+    Error::Closed(with_tail(format!("[exited] the operator server of {what} ended ({how})")))
+}
+
+type Pending = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value>>>>>>;
+
+/// One child process and its JSON-RPC session.
+struct Child {
+    stdin: tokio::sync::Mutex<Option<tokio::process::ChildStdin>>,
+    pending: Pending,
+    next_id: AtomicU64,
+    proc: Arc<Mutex<Option<tokio::process::Child>>>,
+    /// Why it ended, once it did.
+    dead: Arc<Mutex<Option<Error>>>,
+    reader: tokio::task::JoinHandle<()>,
+    init: Value,
+}
+
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+impl Child {
+    async fn spawn(cmd: &StdioCommand, client_name: &str) -> Result<Child> {
+        use tokio::io::{AsyncBufReadExt, BufReader};
+        use tokio::process::Command;
+
+        let what = cmd.what();
+        let mut c = Command::new(&cmd.program);
+        c.args(&cmd.args)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        let mut proc = c.spawn().map_err(|e| {
+            if e.kind() == std::io::ErrorKind::NotFound {
+                match cmd.kind {
+                    TransportKind::Ssh => Error::Invalid(format!(
+                        "[ssh_missing] ssh is not installed here ({}): install OpenSSH",
+                        cmd.program.display()
+                    )),
+                    _ => Error::Refused(format!(
+                        "[jonggrang_missing] jonggrang is not installed on this computer ({})",
+                        cmd.program.display()
+                    )),
+                }
+            } else {
+                Error::Io(Arc::new(e))
+            }
+        })?;
+        let stdin = proc.stdin.take();
+        let stdout = proc.stdout.take().expect("piped stdout");
+        let stderr = proc.stderr.take().expect("piped stderr");
+        let tail: Arc<Mutex<VecDeque<String>>> = Arc::default();
+        let tail2 = tail.clone();
+        let err_task = tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(l)) = lines.next_line().await {
+                let mut t = tail2.lock().unwrap();
+                if t.len() == STDERR_LINES {
+                    t.pop_front();
+                }
+                t.push_back(l);
+            }
+        });
+        let pending: Pending = Arc::new(Mutex::new(Some(HashMap::new())));
+        let proc = Arc::new(Mutex::new(Some(proc)));
+        let dead: Arc<Mutex<Option<Error>>> = Arc::default();
+        let (p2, proc2, dead2, kind) = (pending.clone(), proc.clone(), dead.clone(), cmd.kind);
+        let reader = tokio::spawn(async move {
+            let mut lines = BufReader::new(stdout).lines();
+            loop {
+                let line = match lines.next_line().await {
+                    Ok(Some(l)) => l,
+                    _ => break,
+                };
+                let line = line.trim();
+                // A login shell may print to stdout before exec: skip non-JSON.
+                if !line.starts_with('{') {
+                    continue;
+                }
+                let Ok(msg) = serde_json::from_str::<Value>(line) else { continue };
+                if msg.get("method").is_some() {
+                    continue; // a notification or server request: not used here
+                }
+                let Some(id) = msg.get("id").and_then(Value::as_u64) else { continue };
+                let result = match msg.get("error") {
+                    Some(e) => Err(Error::Rpc {
+                        code: e.get("code").and_then(Value::as_i64).unwrap_or(0),
+                        message: e.get("message").and_then(Value::as_str).unwrap_or("").to_owned(),
+                    }),
+                    None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
+                };
+                let tx = p2.lock().unwrap().as_mut().and_then(|m| m.remove(&id));
+                if let Some(tx) = tx {
+                    let _ = tx.send(result);
+                }
+            }
+            // stdout closed: the child is ending. Collect its exit and stderr.
+            let child = proc2.lock().unwrap().take();
+            let err = match child {
+                None => Error::Closed("closed by this client".into()),
+                Some(mut ch) => {
+                    let status = match tokio::time::timeout(Duration::from_secs(3), ch.wait()).await {
+                        Ok(Ok(s)) => s.code(),
+                        _ => {
+                            let _ = ch.start_kill();
+                            None
+                        }
+                    };
+                    let _ = tokio::time::timeout(Duration::from_secs(1), err_task).await;
+                    let text = tail.lock().unwrap().iter().cloned().collect::<Vec<_>>().join("\n");
+                    classify_exit(kind, &what, status, &text)
+                }
+            };
+            *dead2.lock().unwrap() = Some(err.clone());
+            let waiting = p2.lock().unwrap().take().unwrap_or_default();
+            for (_, tx) in waiting {
+                let _ = tx.send(Err(err.clone()));
+            }
+        });
+        let mut child = Child {
+            stdin: tokio::sync::Mutex::new(stdin),
+            pending,
+            next_id: AtomicU64::new(1),
+            proc,
+            dead,
+            reader,
+            init: Value::Null,
+        };
+        let init = tokio::time::timeout(
+            STDIO_INIT_TIMEOUT,
+            child.request(
+                "initialize",
+                json!({
+                    "protocolVersion": MCP_VERSIONS[0],
+                    "capabilities": {},
+                    "clientInfo": {"name": client_name, "version": env!("CARGO_PKG_VERSION")},
+                }),
+            ),
+        )
+        .await;
+        let init = match init {
+            Ok(r) => r,
+            Err(_) => {
+                child.kill();
+                Err(Error::Unreachable(format!(
+                    "[unreachable] {} did not answer within {}s",
+                    cmd.what(),
+                    STDIO_INIT_TIMEOUT.as_secs()
+                )))
+            }
+        };
+        let init = match init {
+            Ok(v) => v,
+            Err(e) => {
+                child.kill();
+                return Err(e);
+            }
+        };
+        let version = init.get("protocolVersion").and_then(Value::as_str).unwrap_or("");
+        if !MCP_VERSIONS.contains(&version) {
+            child.kill();
+            return Err(Error::VersionMismatch(format!(
+                "[jonggrang_old] the operator server speaks MCP {version:?}; this app speaks {}",
+                MCP_VERSIONS.join(", ")
+            )));
+        }
+        child.notify("notifications/initialized", json!({})).await?;
+        child.init = init;
+        Ok(child)
+    }
+}
+
+impl Child {
+    fn dead_err(&self) -> Error {
+        self.dead
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| Error::Closed("the operator server ended".into()))
+    }
+
+    async fn write(&self, msg: &Value) -> Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let mut line = serde_json::to_vec(msg).map_err(|e| Error::Protocol(e.to_string()))?;
+        line.push(b'\n');
+        let mut g = self.stdin.lock().await;
+        let Some(w) = g.as_mut() else {
+            return Err(self.dead_err());
+        };
+        if w.write_all(&line).await.is_err() || w.flush().await.is_err() {
+            *g = None;
+            return Err(self.dead_err());
+        }
+        Ok(())
+    }
+
+    async fn notify(&self, method: &str, params: Value) -> Result<()> {
+        self.write(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
+            .await
+    }
+
+    async fn request(&self, method: &str, params: Value) -> Result<Value> {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        {
+            let mut g = self.pending.lock().unwrap();
+            match g.as_mut() {
+                Some(m) => {
+                    m.insert(id, tx);
+                }
+                None => return Err(self.dead_err()),
+            }
+        }
+        let sent = self
+            .write(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
+            .await;
+        if let Err(e) = sent {
+            if let Some(m) = self.pending.lock().unwrap().as_mut() {
+                m.remove(&id);
+            }
+            // The reader may still be collecting the exit: prefer its reason.
+            let _ = tokio::time::timeout(Duration::from_secs(2), async {
+                while self.dead.lock().unwrap().is_none() {
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+            })
+            .await;
+            return Err(self.dead.lock().unwrap().clone().unwrap_or(e));
+        }
+        rx.await.unwrap_or_else(|_| Err(self.dead_err()))
+    }
+
+    async fn call_text(&self, tool: &str, args: Value) -> Result<String> {
+        let r = self
+            .request("tools/call", json!({"name": tool, "arguments": args}))
+            .await?;
+        tool_text(tool, &r)
+    }
+
+    fn kill(&self) {
+        if let Some(mut p) = self.proc.lock().unwrap().take() {
+            let _ = p.start_kill();
+        }
+    }
+}
+
+impl Drop for Child {
+    fn drop(&mut self) {
+        self.kill();
+        self.reader.abort();
+    }
+}
+
+/// The text of a `tools/call` result; `isError: true` is an error with the
+/// host's `jonggrang.code` (as the SDK classifies it).
+fn tool_text(tool: &str, r: &Value) -> Result<String> {
+    let text = r
+        .get("content")
+        .and_then(Value::as_array)
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|p| p.get("text").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    if !r.get("isError").and_then(Value::as_bool).unwrap_or(false) {
+        return Ok(text);
+    }
+    let code = r
+        .pointer("/jonggrang/code")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    if code.as_deref() == Some("mode") || text.contains("runs in read-only mode") {
+        return Err(Error::ModeTooLow(text));
+    }
+    Err(Error::Tool {
+        tool: tool.to_owned(),
+        message: text,
+        code,
+    })
+}
+
+/// A [`Transport`] over a child process's stdio (see the module docs).
+pub struct StdioTransport {
+    cmd: StdioCommand,
+    client_name: String,
+    main: Child,
+    events: tokio::sync::OnceCell<Child>,
+    grant: Option<Grant>,
+}
+
+impl StdioTransport {
+    /// Starts `cmd` and runs the MCP handshake (`initialize`,
+    /// `notifications/initialized`).
+    pub async fn open(cmd: StdioCommand, client_name: &str) -> Result<StdioTransport> {
+        #[cfg(any(target_os = "ios", target_os = "android"))]
+        {
+            let _ = (cmd, client_name);
+            return Err(unsupported());
+        }
+        #[cfg(not(any(target_os = "ios", target_os = "android")))]
+        {
+            let main = Child::spawn(&cmd, client_name).await?;
+            let grant = main
+                .init
+                .get("jonggrang")
+                .and_then(|g| serde_json::from_value(g.clone()).ok());
+            Ok(StdioTransport {
+                cmd,
+                client_name: client_name.to_owned(),
+                main,
+                events: tokio::sync::OnceCell::new(),
+                grant,
+            })
+        }
+    }
+
+    /// The `initialize` result.
+    pub fn server_info(&self) -> &Value {
+        &self.main.init
+    }
+
+    /// The command it runs.
+    pub fn command(&self) -> &StdioCommand {
+        &self.cmd
+    }
+
+    /// Whether the long-poll child was started.
+    pub fn has_long_poll_child(&self) -> bool {
+        self.events.initialized()
+    }
+}
+
+/// The error on platforms without child processes (iOS, Android).
+pub fn unsupported() -> Error {
+    Error::Invalid("[unsupported] ssh and local connections are desktop only (macOS, Linux)".into())
+}
+
+impl Transport for StdioTransport {
+    fn call_text<'a>(&'a self, tool: &'a str, args: Value) -> BoxFut<'a, Result<String>> {
+        Box::pin(async move {
+            if !is_long_poll(tool) {
+                return self.main.call_text(tool, args).await;
+            }
+            #[cfg(any(target_os = "ios", target_os = "android"))]
+            {
+                let _ = args;
+                return Err(unsupported());
+            }
+            #[cfg(not(any(target_os = "ios", target_os = "android")))]
+            {
+                let ev = self
+                    .events
+                    .get_or_try_init(|| Child::spawn(&self.cmd, &self.client_name))
+                    .await?;
+                ev.call_text(tool, args).await
+            }
+        })
+    }
+
+    fn tool_names(&self) -> BoxFut<'_, Result<Vec<String>>> {
+        Box::pin(async move {
+            let r = self.main.request("tools/list", json!({})).await?;
+            Ok(r.get("tools")
+                .and_then(Value::as_array)
+                .map(|ts| {
+                    ts.iter()
+                        .filter_map(|t| t.get("name").and_then(Value::as_str).map(str::to_owned))
+                        .collect()
+                })
+                .unwrap_or_default())
+        })
+    }
+
+    fn ping(&self) -> BoxFut<'_, Result<()>> {
+        Box::pin(async move {
+            // The long-poll child dying is a lost connection too.
+            if let Some(ev) = self.events.get() {
+                if ev.dead.lock().unwrap().is_some() {
+                    return Err(ev.dead_err());
+                }
+            }
+            self.main.request("ping", json!({})).await.map(|_| ())
+        })
+    }
+
+    fn close(&self) -> BoxFut<'_, ()> {
+        Box::pin(async move {
+            if let Some(ev) = self.events.get() {
+                ev.kill();
+            }
+            self.main.kill();
+        })
+    }
+
+    fn kind(&self) -> TransportKind {
+        self.cmd.kind
+    }
+
+    fn grant(&self) -> Option<Grant> {
+        self.grant.clone()
+    }
+}
+
+/// Dials a [`StdioCommand`] for a [`crate::Connection`].
+#[derive(Debug, Clone)]
+pub struct StdioConnector {
+    /// What to run.
+    pub cmd: StdioCommand,
+    /// The client name the host logs.
+    pub client_name: String,
+}
+
+impl Connector for StdioConnector {
+    fn connect(&self) -> BoxFut<'_, Result<Connected>> {
+        Box::pin(async move {
+            let t = StdioTransport::open(self.cmd.clone(), &self.client_name).await?;
+            // The operator server's default is control; a 0.48 host says.
+            let mode = match t.grant() {
+                Some(g) => g.mode,
+                None => effective_mode(Mode::Control, &t.tool_names().await?),
+            };
+            Ok(Connected {
+                transport: Arc::new(t),
+                mode,
+            })
+        })
+    }
+}
+
+/// The machines of `jonggrang machine list --json` run with `jonggrang`
+/// (empty when it is missing or fails).
+pub async fn saved_ssh_machines(jonggrang: Option<&Path>) -> Vec<SavedSshMachine> {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        let _ = jonggrang;
+        Vec::new()
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        let Some(bin) = jonggrang.map(Path::to_path_buf).or_else(|| find_jonggrang(None)) else {
+            return Vec::new();
+        };
+        let out = tokio::time::timeout(
+            Duration::from_secs(10),
+            tokio::process::Command::new(bin)
+                .args(["machine", "list", "--json"])
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await;
+        match out {
+            Ok(Ok(o)) if o.status.success() => parse_saved_ssh(&String::from_utf8_lossy(&o.stdout)),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Parses `jonggrang machine list --json` (rows without a target are skipped).
+pub fn parse_saved_ssh(text: &str) -> Vec<SavedSshMachine> {
+    serde_json::from_str::<Vec<Value>>(text)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|v| serde_json::from_value::<SavedSshMachine>(v).ok())
+        .filter(|m| !m.target.trim().is_empty())
+        .collect()
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ssh_targets_parse() {
+        let p = |s| SshTarget::parse(s).unwrap();
+        assert_eq!(p("me@box"), SshTarget { dest: "me@box".into(), port: None });
+        assert_eq!(p("me@box:2222"), SshTarget { dest: "me@box".into(), port: Some(2222) });
+        assert_eq!(p("alias"), SshTarget { dest: "alias".into(), port: None });
+        assert_eq!(p("[::1]:22"), SshTarget { dest: "::1".into(), port: Some(22) });
+        assert_eq!(p("u@[fe80::1]"), SshTarget { dest: "u@fe80::1".into(), port: None });
+        for bad in ["", "-oProxyCommand=x", "a b", "me@", "@h", "h:port", "u@-x", "h:99999"] {
+            assert!(SshTarget::parse(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn ssh_command_is_batch_mode_without_forwarding() {
+        let c = StdioCommand::ssh("me@box:2200", None).unwrap();
+        assert_eq!(c.program, PathBuf::from("ssh"));
+        let a = c.args.join(" ");
+        assert!(a.starts_with("-T -a -x -o BatchMode=yes"), "{a}");
+        assert!(a.contains("ForwardAgent=no") && a.contains("ServerAliveInterval=15"));
+        assert!(a.contains("-p 2200 -- me@box sh -lc"), "{a}");
+        assert_eq!(c.args.last().unwrap(), SSH_REMOTE_COMMAND);
+        assert_eq!(c.kind, TransportKind::Ssh);
+    }
+
+    #[test]
+    fn exits_are_classified() {
+        let ssh = |code, err: &str| classify_exit(TransportKind::Ssh, "ssh h", Some(code), err);
+        let e = ssh(255, "Host key verification failed.");
+        assert!(matches!(e, Error::NotPaired(_)));
+        assert_eq!(stdio_code(&e), Some("ssh_host_key"));
+        let e = ssh(255, "me@h: Permission denied (publickey).");
+        assert!(matches!(e, Error::NotPaired(_)));
+        assert_eq!(stdio_code(&e), Some("ssh_auth"));
+        assert!(e.to_string().contains("BatchMode"));
+        assert!(e.to_string().contains("Permission denied"), "keeps the stderr tail");
+        for s in [
+            "ssh: Could not resolve hostname nope: Name or service not known",
+            "ssh: connect to host 10.0.0.9 port 22: Connection refused",
+            "ssh: connect to host h port 22: Connection timed out",
+        ] {
+            let e = ssh(255, s);
+            assert!(matches!(e, Error::Unreachable(_)), "{s}");
+            assert_eq!(stdio_code(&e), Some("unreachable"));
+        }
+        let e = ssh(127, "sh: 1: exec: /home/me/.local/bin/jonggrang: not found");
+        assert!(matches!(e, Error::Refused(_)));
+        assert_eq!(stdio_code(&e), Some("jonggrang_missing"));
+        let e = ssh(2, "error: unexpected argument '--operator' found\n\nUsage: jonggrang mcp");
+        assert!(matches!(e, Error::VersionMismatch(_)));
+        assert_eq!(stdio_code(&e), Some("jonggrang_old"));
+        let e = classify_exit(TransportKind::Local, "local", Some(1), "boom");
+        assert!(matches!(e, Error::Closed(_)));
+        assert_eq!(stdio_code(&e), Some("exited"));
+        assert!(crate::is_connection_error(&e));
+        assert_eq!(stdio_code(&Error::Closed("x".into())), None);
+    }
+
+    #[test]
+    fn saved_ssh_rows_parse() {
+        let rows = parse_saved_ssh(
+            r#"[{"id":"p1","label":"box","target":"me@box","session":"main","enabled":true,"selected":false},{"id":"p2","target":""}]"#,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].label, "box");
+        assert!(parse_saved_ssh("not json").is_empty());
+    }
+
+    #[test]
+    fn tool_errors_keep_codes() {
+        let r = json!({"content":[{"type":"text","text":"unknown tool: x"}],"isError":true,"jonggrang":{"code":"unknown_tool"}});
+        let e = tool_text("x", &r).unwrap_err();
+        assert!(crate::is_unsupported(&e));
+        let r = json!({"content":[{"type":"text","text":"no"}],"isError":true,"jonggrang":{"code":"mode"}});
+        assert!(matches!(tool_text("x", &r), Err(Error::ModeTooLow(_))));
+        let r = json!({"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]});
+        assert_eq!(tool_text("x", &r).unwrap(), "a\nb");
+    }
+}

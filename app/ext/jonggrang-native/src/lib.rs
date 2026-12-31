@@ -232,10 +232,51 @@ impl Jg {
         Ok(b.device_id())
     }
 
-    /// The paired machines: JSON `[{name,id,ticket,mode,added,expires?,transport,store,lite_fallback}]`.
+    /// The saved machines: JSON `[{name,id,ticket,mode,added,expires?,transport,store,lite_fallback,kind,target}]`.
+    /// `kind` is `iroh`, `lite`, `ssh` or `local`; `target` the ssh target
+    /// (else `null`); `store` `builtin` marks the unsaved "This computer"
+    /// entry, listed when a local jonggrang is found.
     pub async fn machines() -> Result<String, String> {
         let b = bridge()?;
         on_rt(async move { to_json(&b.machines().map_err(err)?) }).await
+    }
+
+    /// Saves an SSH machine (`user@host[:port]` or a `~/.ssh/config`
+    /// alias) reached with `ssh … jonggrang mcp --operator`; `label` names
+    /// it. JSON machine. Nothing is dialled: connect to see if it works.
+    /// Desktop only (`unsupported:` on iOS/Android).
+    pub async fn add_ssh_machine(target: String, label: Option<String>) -> Result<String, String> {
+        let b = bridge()?;
+        on_rt(async move { to_json(&b.add_ssh_machine(&target, label.as_deref()).map_err(stdio_err)?) }).await
+    }
+
+    /// Saves "This computer" (the local `jonggrang mcp --operator`). JSON
+    /// machine. Desktop only.
+    pub async fn add_local_machine(label: Option<String>) -> Result<String, String> {
+        let b = bridge()?;
+        on_rt(async move { to_json(&b.add_local_machine(label.as_deref()).map_err(stdio_err)?) }).await
+    }
+
+    /// The SSH machines saved in jonggrang on this computer (`jonggrang
+    /// machine list --json`), to suggest: JSON `[{id,label,target,session,enabled}]`,
+    /// `[]` without a local jonggrang. Desktop only.
+    pub async fn saved_ssh_machines() -> Result<String, String> {
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            return Err("unsupported: ssh machines are desktop only".into());
+        }
+        let b = bridge()?;
+        on_rt(async move { to_json(&b.saved_ssh_machines().await) }).await
+    }
+
+    /// Whether a local jonggrang was found (PATH, then ~/.local/bin).
+    pub fn local_available() -> bool {
+        bridge().map(|b| b.local_jonggrang().is_some()).unwrap_or(false)
+    }
+
+    /// Renames a saved machine (any kind). JSON machine.
+    pub async fn rename_machine(machine: String, name: String) -> Result<String, String> {
+        let b = bridge()?;
+        on_rt(async move { to_json(&b.rename(&machine, &name).map_err(err)?) }).await
     }
 
     /// Reads a scanned `jonggrang://pair` URI without dialling: JSON `PairOffer`.
@@ -847,6 +888,15 @@ fn tool_err(e: jg_bridge::Error) -> String {
     match &e {
         jg_bridge::Error::Tool { code: None, .. } => e.to_string(),
         _ => format!("[{}] {e}", e.code()),
+    }
+}
+
+/// An ssh/local machine error: `unsupported: …` on iOS/Android, else the
+/// text (it starts with its `[code]`, e.g. `[ssh_auth]`, when it has one).
+fn stdio_err(e: jg_bridge::Error) -> String {
+    match jg_bridge::stdio_code(&e) {
+        Some("unsupported") => format!("unsupported: {e}"),
+        _ => e.to_string(),
     }
 }
 

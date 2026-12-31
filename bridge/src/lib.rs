@@ -21,6 +21,9 @@
 //! - [`Remote::pending_confirms`]: host confirms already waiting when the
 //!   client connects (from `events_history`), to seed the live
 //!   `host.confirm_*` events.
+//! - [`StdioTransport`]: `jonggrang mcp --operator` over SSH or on this
+//!   computer (desktop only), saved with [`Bridge::add_ssh_machine`] /
+//!   [`Bridge::add_local_machine`] next to the paired machines.
 //! - [`Transport`]: the seam to the wire; [`MockTransport`] answers from
 //!   canned replies for tests.
 //!
@@ -47,10 +50,11 @@ mod confirms;
 mod conn;
 mod events;
 mod remote;
+mod stdio;
 mod tools;
 mod transport;
 
-pub use bridge::{Bridge, MachineEntry, PairOffer, PairStep};
+pub use bridge::{Bridge, MachineEntry, PairOffer, PairStep, LOCAL_MACHINE_ID, LOCAL_MACHINE_NAME};
 pub use conn::{
     effective_mode, is_connection_error, Backoff, ConnState, ConnectOptions, Connected,
     Connection, Connector, Effect, Fsm, Input, SdkConnector,
@@ -66,6 +70,11 @@ pub use tools::{
 };
 pub use confirms::{pending_confirms, PendingConfirm, CONFIRM_HISTORY, CONFIRM_KINDS};
 pub use remote::{Remote, Snapshot};
+pub use stdio::{
+    classify_exit, find_jonggrang, parse_saved_ssh, saved_ssh_machines, stdio_code, SavedSshMachine,
+    SshTarget, StdioCommand, StdioConnector, StdioTransport, SSH_REMOTE_COMMAND, STDIO_CODES,
+    STDIO_INIT_TIMEOUT,
+};
 pub use transport::{
     is_long_poll, BoxFut, EventFeed, MockReply, MockTransport, PaneWatch, SdkTransport, Transport,
     TransportKind, LONG_POLL_TOOLS,

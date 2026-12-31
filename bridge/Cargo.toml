@@ -21,7 +21,7 @@ path = "src/lib.rs"
 # ("Local SDK override"). Default features: iroh with tls-auto, the desktop
 # extras and mdns.
 jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "4a5dd2890424a52dfe67cf3207e3c7f67f0388b3" }
-tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "process", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

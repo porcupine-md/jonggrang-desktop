@@ -25,16 +25,22 @@ pub enum TransportKind {
     Iroh,
     /// Plain TCP or WebSocket with a Noise handshake (LAN, VPN).
     Lite,
+    /// `jonggrang mcp --operator` over SSH (stdio).
+    Ssh,
+    /// `jonggrang mcp --operator` on this computer (stdio).
+    Local,
     /// A test double.
     Mock,
 }
 
 impl TransportKind {
-    /// `iroh`, `lite` or `mock`.
+    /// `iroh`, `lite`, `ssh`, `local` or `mock`.
     pub fn as_str(self) -> &'static str {
         match self {
             TransportKind::Iroh => "iroh",
             TransportKind::Lite => "lite",
+            TransportKind::Ssh => "ssh",
+            TransportKind::Local => "local",
             TransportKind::Mock => "mock",
         }
     }
