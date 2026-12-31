@@ -7,8 +7,8 @@ import { effect, Scroll, signal, View } from "nsh";
 import type { Store } from "../../store";
 import { ActionButton, Banner, ConfirmDialog, type ConfirmSpec, Label, LetterAvatar, Pill, StatusIndicator, errorText } from "../../ui";
 import type { ScreenProps } from "../types";
-import { connLine, grantLine, hostRows, oldHostHint, pairingLine } from "./model";
-import { AgentLineRow, InfoRow, SectionLabel, ServerIcon, TextLink } from "./parts";
+import { connLine, connProblem, grantLine, hostRows, isStdio, machineKind, machineMeta, machineTarget, oldHostHint, pairingLine, transportTag } from "./model";
+import { AgentLineRow, InfoRow, SectionLabel, ServerIcon, StdioProblem, TextLink, TransportTag } from "./parts";
 import { agentLines, projectMeta } from "./rows";
 import { canManageSessions, createSessionSpec, killSessionSpec, renameSessionSpec } from "./sessions";
 
@@ -44,6 +44,27 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
   const host = () => (online() ? store.hostInfo() : null);
   const hint = () => (online() ? oldHostHint(store.grant(), store.supports, store.hostInfo()?.version) : null);
   const manage = () => canManageSessions(store);
+  const stdio = () => (saved() ? isStdio(saved()!) : false);
+  const builtin = () => saved()?.store === "builtin";
+  const problem = () => (saved() && !online() ? connProblem(store.conn(), saved()!) : null);
+  const where = () => (saved() ? (machineTarget(saved()!) ?? (machineKind(saved()!) === "local" ? "this computer" : props.machine)) : props.machine);
+  /** ssh / local machines switch the remote session they are scoped to (once the core can). */
+  const canSwitch = () => stdio() && !builtin() && store.canSetSession() && store.canAct();
+  const switchSession = (name: string) => {
+    error.set(null);
+    store.setMachineSession(props.machine, name).catch((e) => error.set(err(e)));
+  };
+  const renameSpec = (): ConfirmSpec => ({
+    title: `Rename ${props.machine}`,
+    confirmLabel: "Rename",
+    fields: [{ id: "name", label: "Name", value: props.machine, required: true }],
+    run: async (v) => {
+      const n = v.name.trim();
+      if (n === props.machine) return;
+      await store.renameMachine(props.machine, n);
+      props.shell.open({ kind: "machine", name: n });
+    },
+  });
 
   effect(() => {
     if (online()) store.loadSessions().catch(() => {});
@@ -70,13 +91,16 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
       <View class="min-h-12 flex-row flex-wrap items-center gap-2 px-6 py-2">
         <ServerIcon />
         <Label size="lg" tone="strong">{props.machine}</Label>
-        <If when={mode()}>
-          <Label size="sm" tone="faint">{[mode(), saved()?.transport].filter(Boolean).join(" · ")}</Label>
+        <If when={saved()}>
+          {(m) => <TransportTag testID="machine-page-tag" label={transportTag(m())} />}
+        </If>
+        <If when={saved()}>
+          {(m) => <Label testID="machine-page-meta" size="sm" tone="faint">{machineMeta(m(), mode())}</Label>}
         </If>
         <Label testID="machine-page-state" size="sm" tone="muted" class="flex-1" truncate>{connLine(store.conn(), props.machine)}</Label>
         <If
           when={online()}
-          else={<ActionButton testID="machine-page-connect" label={here() ? "Reconnect" : "Connect"} kind="primary" size={size()} onPress={() => (here() ? store.reconnect() : store.connect(props.machine).catch((e) => error.set(err(e))))} />}
+          else={<ActionButton testID="machine-page-connect" label={here() ? "Reconnect" : "Connect"} kind="primary" size={size()} onPress={() => (here() ? store.reconnect() : (saved() ? store.connectMachine(saved()!) : store.connect(props.machine)).catch((e) => error.set(err(e))))} />}
         >
           <ActionButton testID="machine-page-disconnect" label="Disconnect" kind="neutral" size={size()} onPress={() => store.disconnect()} />
         </If>
@@ -85,6 +109,9 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
         <View class={column(touch())}>
           <If when={!saved()}>
             <Label tone="muted">{`${props.machine} is not paired.`}</Label>
+          </If>
+          <If when={problem()}>
+            {(p) => <StdioProblem testID="machine-page-problem" problem={p()} host={where()} />}
           </If>
           <If when={online()}>
             <If when={hint()}>
@@ -97,6 +124,9 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
                 </Each>
                 <If when={store.grant()}>
                   {(g) => <InfoRow testID="machine-host-grant" label="granted" value={grantLine(g())} />}
+                </If>
+                <If when={store.conn().transport === "ssh" || store.conn().transport === "local"}>
+                  <InfoRow testID="machine-host-panes" label="panes" value={`refreshed by polling over ${store.conn().transport === "ssh" ? "ssh" : "stdio"}`} />
                 </If>
               </SectionLabel>
             </If>
@@ -140,6 +170,9 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
                           <Pill label="default" />
                         </If>
                         <Label size="sm" tone="muted" class="flex-1">{x().running ? "running" : "stopped"}</Label>
+                        <If when={canSwitch() && x().name !== store.session()}>
+                          <ActionButton testID={`session-${x().name}-switch`} label="Switch" kind="neutral" size={touch() ? "lg" : "sm"} onPress={() => switchSession(x().name)} />
+                        </If>
                         <If when={manage()}>
                           <ActionButton
                             testID={`session-${x().name}-rename`}
@@ -169,10 +202,11 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
           </If>
           <If when={saved()}>
             {(m) => (
-              <SectionLabel title="Pairing" testID="machine-page-pairing">
+              <SectionLabel title={stdio() ? "Connection" : "Pairing"} testID="machine-page-pairing">
                 <View class={rowClass(touch())}>
-                  <Label size="sm" tone="muted" class="flex-1">{pairingLine(m())}</Label>
-                  <If when={!confirm()}>
+                  <Label testID="machine-page-pairing-line" size="sm" tone="muted" class="flex-1">{pairingLine(m())}</Label>
+                  <If when={!confirm() && !builtin()}>
+                    <ActionButton testID="machine-page-rename" label="Rename…" kind="ghost" size={touch() ? "lg" : "sm"} onPress={() => dialog.set(renameSpec())} />
                     <ActionButton testID="machine-page-forget" label="Forget…" kind="ghost" size={touch() ? "lg" : "sm"} onPress={() => confirm.set(true)} />
                   </If>
                 </View>
@@ -180,7 +214,7 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
                   <Banner
                     tone="red"
                     title={`Forget ${props.machine}?`}
-                    message="You will have to pair it again."
+                    message={stdio() ? "You can add it again any time." : "You will have to pair it again."}
                     actions={
                       <>
                         <ActionButton label="Cancel" kind="neutral" size="sm" onPress={() => confirm.set(false)} />

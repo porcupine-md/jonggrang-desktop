@@ -6,7 +6,7 @@
 // them before (kept in Storage), dimmed, with "no agents".
 import { effect, Scroll, signal, Storage, untracked, View, type JSX } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import type { Store } from "../store";
+import type { Machine, Store } from "../store";
 import { itemKey, type NavItem, type OpenMode, type ShellApi } from "../screens";
 import { ItemContextMenu } from "../screens/overlays";
 import { HarnessIcon, Icon, type IconName, IconButton, Label, ProjectRow, SidebarRow, StatusIndicator, v3Status, V3_RADIUS, type V3Status } from "../ui";
@@ -30,6 +30,12 @@ const slug = (s: string) => s.replace(/[^A-Za-z0-9_-]+/g, "-");
 export const SIDEBAR_WIDTH = 288;
 
 // ---------------------------------------------------------------- known spaces
+
+/** "SSH" / "Local" for machines reached over stdio (tunnel and LAN rows stay as they were). */
+const stdioTag = (m: Machine): string | null => {
+  const k = m.kind ?? m.transport;
+  return k === "ssh" ? "SSH" : k === "local" ? "Local" : null;
+};
 
 /** A project seen on a machine: its name and the last branch we saw it on. */
 export interface KnownProject {
@@ -239,6 +245,9 @@ export function Sidebar(props: SidebarProps) {
                     class={`mt-1 h-6 flex-row items-center gap-1.5 px-2 ${V3_RADIUS.row} hover:bg-surface`}
                   >
                     <Label size="sm" tone="faint" medium>{m().name}</Label>
+                    <If when={stdioTag(m())}>
+                      <Label testID={`side-machine-${slug(m().name)}-tag`} size="sm" tone="faint">{`· ${stdioTag(m())}`}</Label>
+                    </If>
                     <If when={m().mode !== "full"}>
                       <Label size="sm" tone="faint">{`· ${m().mode}`}</Label>
                     </If>

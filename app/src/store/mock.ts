@@ -29,6 +29,7 @@ import type {
   Machine,
   Pane,
   PendingConfirm,
+  SavedSshMachine,
   ProjectList,
   Tab,
   TaskDetail,
@@ -74,6 +75,29 @@ export interface MockData {
 }
 
 export { demoData, type MockExtras };
+
+/** The built-in "This computer" entry (listed, unsaved, while a local jonggrang is found). */
+export const MOCK_LOCAL: Machine = {
+  name: "This computer",
+  id: "local",
+  ticket: "",
+  mode: "control",
+  added: 0,
+  expires: null,
+  transport: "local",
+  store: "builtin",
+  lite_fallback: [],
+  kind: "local",
+  target: null,
+};
+
+/** The conn state a failing ssh connect ends in, from the `[code]` of its error. */
+function failedState(reason: string): Partial<ConnState> {
+  const code = /\[([a-z_]+)\]/.exec(reason)?.[1];
+  if (code === "ssh_auth" || code === "ssh_host_key") return { state: "not_paired", reason: `not paired with the host: ${reason}` };
+  if (code === "jonggrang_old") return { state: "incompatible", reason: `protocol version mismatch: ${reason}` };
+  return { state: "offline", attempt: 1, retry_in_ms: 4000, reason: `host unreachable: ${reason}` };
+}
 
 export function mockData(): MockData {
   const tasks: TaskDetail[] = [
@@ -173,6 +197,16 @@ export class MockBackend implements Backend {
   latency = 0;
   /** Calls that fail: method name → error message. */
   failures: Record<string, string> = {};
+  /** False acts like a mobile build: ssh/local calls reject `unsupported:`. */
+  stdioSupported = true;
+  /** A local jonggrang is found: "This computer" is listed. */
+  localFound = false;
+  /** jonggrang's own saved ssh machines (suggestions). */
+  savedSsh: SavedSshMachine[] = [];
+  /** Whether the core can set an ssh/local machine's session. */
+  sessionSupport = true;
+  /** Connecting to an ssh target here fails with this error text (`[ssh_auth] …`). */
+  sshFailures: Record<string, string> = {};
 
   private state: ConnState = { state: "idle", machine: null, project: null };
   private stateWaiters: Waiter[] = [];
@@ -200,6 +234,11 @@ export class MockBackend implements Backend {
   /** The demo host (`JG_MOCK=1`): demo data plus the live clock. */
   static demo(tickMs = 1500): MockBackend {
     const m = new MockBackend(demoData());
+    m.localFound = true;
+    m.savedSsh = [
+      { id: "p1", label: "gpu box", target: "me@gpu.lan", session: "main", enabled: true },
+      { id: "p2", label: "build", target: "me@build.lan", session: null, enabled: true },
+    ];
     m.startLive(tickMs);
     return m;
   }
@@ -410,7 +449,77 @@ export class MockBackend implements Backend {
   // --- machines ---
 
   machines() {
-    return this.call("machines", [], () => this.data.machines);
+    return this.call("machines", [], () => {
+      const local = this.localFound && this.stdioSupported && !this.data.machines.some((m) => m.transport === "local");
+      return local ? [MOCK_LOCAL, ...this.data.machines] : this.data.machines;
+    });
+  }
+  private stdio(): void {
+    if (!this.stdioSupported) throw new Error("unsupported: ssh and local connections are desktop only (macOS, Linux)");
+  }
+  private findMachine(machine: string): Machine | undefined {
+    return this.data.machines.find((m) => m.name === machine || m.id === machine);
+  }
+  addSshMachine(target: string, label?: string, session?: string) {
+    return this.call("addSshMachine", [target, label, session], () => {
+      this.stdio();
+      const t = target.trim();
+      if (!/^[^\s@]+@?[^\s@]*$/.test(t) || t === "" || t.endsWith("@")) throw new Error(`invalid input: bad ssh target ${JSON.stringify(t)}`);
+      const id = `ssh:${t}`;
+      this.data.machines = this.data.machines.filter((m) => m.id !== id);
+      const m: Machine = { name: label?.trim() || t, id, ticket: t, mode: "control", added: 1767139200, expires: null, transport: "ssh", store: "app", lite_fallback: [], kind: "ssh", target: t, session: session ?? null };
+      this.data.machines.push(m);
+      return m;
+    });
+  }
+  addLocalMachine(label?: string) {
+    return this.call("addLocalMachine", [label], () => {
+      this.stdio();
+      if (!this.localFound) throw new Error("refused by the host: [jonggrang_missing] jonggrang is not installed on this computer (not on PATH, nor ~/.local/bin/jonggrang)");
+      const m: Machine = { ...MOCK_LOCAL, name: label?.trim() || MOCK_LOCAL.name, store: "app", added: 1767139200 };
+      this.data.machines = [m, ...this.data.machines.filter((x) => x.transport !== "local")];
+      return m;
+    });
+  }
+  savedSshMachines() {
+    return this.call("savedSshMachines", [], () => {
+      this.stdio();
+      return this.savedSsh;
+    });
+  }
+  localAvailable() {
+    return this.stdioSupported && this.localFound;
+  }
+  renameMachine(machine: string, name: string) {
+    return this.call("renameMachine", [machine, name], () => {
+      const m = this.findMachine(machine);
+      if (!m) throw new Error(`no machine ${machine}`);
+      const n = name.trim();
+      if (n === "") throw new Error("invalid input: empty name");
+      if (this.data.machines.some((x) => x !== m && x.name === n)) throw new Error(`invalid input: a machine named ${n} exists`);
+      if (this.state.machine === m.name) this.state = { ...this.state, machine: n };
+      m.name = n;
+      return m;
+    });
+  }
+  canSetSession() {
+    return this.sessionSupport;
+  }
+  setMachineSession(machine: string, session: string | null) {
+    return this.call("setMachineSession", [machine, session], () => {
+      if (!this.sessionSupport) throw new Error("unsupported: this build cannot set a machine's session");
+      const m = this.findMachine(machine);
+      if (!m) throw new Error(`no machine ${machine}`);
+      m.session = session?.trim() || null;
+      if (this.state.machine === m.name) {
+        // The operator is now scoped to that session: the host reports it as the current one.
+        const scope = m.session ?? "main";
+        this.data.projects = { ...this.data.projects, session: scope };
+        if (this.grantValue) this.grantValue = { ...this.grantValue, session: scope };
+        this.reconnect();
+      }
+      return m;
+    });
   }
   inspectUri(uri: string) {
     if (!uri.startsWith("jonggrang://pair")) throw new Error("not a jonggrang://pair URI");
@@ -453,14 +562,19 @@ export class MockBackend implements Backend {
 
   async connect(machine: string, project?: string | null) {
     this.calls.push(["connect", [machine, project]]);
-    if (!this.data.machines.some((m) => m.name === machine || m.id === machine)) {
+    const saved = this.findMachine(machine);
+    if (!saved) {
       throw new Error(`no machine ${machine}`);
     }
     this.selectProject(project);
     this.setConn({ state: "connecting", attempt: 1, machine, project: project ?? null });
+    const kind = saved.kind ?? saved.transport;
+    const failure = kind === "ssh" ? this.sshFailures[saved.target ?? ""] : undefined;
+    const transport = kind === "ssh" || kind === "local" ? kind : "mock";
     setTimeout(() => {
       if (this.state.machine === machine && this.state.state === "connecting") {
-        this.setConn({ state: "online", transport: "mock", mode: "full", attempt: undefined });
+        if (failure) this.setConn({ attempt: undefined, ...failedState(failure) });
+        else this.setConn({ state: "online", transport, mode: transport === "mock" ? "full" : saved.mode, attempt: undefined, reason: undefined, retry_in_ms: undefined });
       }
     }, 0);
   }

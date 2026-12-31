@@ -4,7 +4,7 @@
 import type { JSX } from "nsh";
 import { Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { HarnessIcon, Icon, Label, StatusIndicator, V3_RADIUS } from "../../ui";
+import { HarnessIcon, Icon, INSTALL_COMMAND, Label, Mono, Pill, StatusIndicator, V3_RADIUS, type StdioError } from "../../ui";
 import { activityLine, type AgentLine } from "./rows";
 
 /** A drawn server (two stacked bars), muted; no font glyph. */
@@ -114,5 +114,37 @@ export function TextLink(props: { label: string; testID?: string; onPress?: () =
     <BaseButton testID={props.testID} accessibilityLabel={props.label} onPress={props.onPress} class={`h-7 flex-row items-center px-1.5 ${V3_RADIUS.row} hover:bg-raised`}>
       <Label tone="blue" medium>{props.label}</Label>
     </BaseButton>
+  );
+}
+
+/** The small transport tag of a machine ("SSH", "Local", "Tunnel", "LAN"). */
+export function TransportTag(props: { label: string; testID?: string }) {
+  return <Pill testID={props.testID} label={props.label} />;
+}
+
+/**
+ * An ssh / local connection failure: what went wrong, what to do, and for a
+ * missing or old jonggrang the install command to run on the host (there is no
+ * remote install action). The ssh stderr tail is kept, faint, for details.
+ */
+export function StdioProblem(props: { problem: StdioError; host: string; testID?: string }) {
+  const p = () => props.problem;
+  return (
+    <View testID={props.testID} class="flex-col gap-1.5">
+      <Label testID={props.testID ? `${props.testID}-title` : undefined} size="sm" tone={p().code === "exited" || p().code === "unreachable" ? "amber" : "red"} medium>{p().title}</Label>
+      <Label testID={props.testID ? `${props.testID}-hint` : undefined} size="sm" tone="muted">{p().hint}</Label>
+      <If when={p().install}>
+        <View testID={props.testID ? `${props.testID}-install` : undefined} class="flex-col gap-1">
+          <Label size="sm" tone="muted">{`Install jonggrang on ${props.host} (in a terminal there):`}</Label>
+          <View class={`bg-raised px-2 py-1.5 ${V3_RADIUS.row}`}>
+            <Mono size="xs" tone="text">{INSTALL_COMMAND}</Mono>
+          </View>
+          <Label size="sm" tone="faint">Then connect again.</Label>
+        </View>
+      </If>
+      <If when={p().stderr}>
+        <Mono testID={props.testID ? `${props.testID}-stderr` : undefined} size="2xs" tone="subtext" truncate>{p().stderr!}</Mono>
+      </If>
+    </View>
   );
 }

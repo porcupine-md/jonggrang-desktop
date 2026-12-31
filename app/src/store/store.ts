@@ -41,6 +41,7 @@ import type {
   Machine,
   Pane,
   Project,
+  SavedSshMachine,
   SessionList,
   Tab,
   TaskAddInput,
@@ -127,6 +128,12 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   // --- state ---
   const conn = signal<ConnState>({ state: "idle", machine: null, project: null });
   const machines = signal<Machine[]>([]);
+  /** jonggrang's saved ssh machines on this computer (suggestions for the SSH form). */
+  const sshSuggestions = signal<SavedSshMachine[]>([]);
+  /** Whether this build can reach hosts over ssh / locally: null until known, false on mobile. */
+  const stdioSupported = signal<boolean | null>(null);
+  /** Whether a local jonggrang was found ("This computer"). */
+  const localAvailable = signal(false);
   const projects = signal<Project[]>([]);
   const session = signal<string | null>(null);
   const currentProject = signal<string | null>(null);
@@ -200,6 +207,28 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       machines.set(await backend.machines());
     } catch (e) {
       fail(e);
+    }
+  }
+
+  /** Loads the ssh suggestions; an `unsupported:` rejection marks ssh/local as unavailable here. */
+  async function loadSshSuggestions(): Promise<void> {
+    try {
+      const list = await backend.savedSshMachines();
+      batch(() => {
+        sshSuggestions.set(list.filter((m) => m.target && m.target.trim() !== ""));
+        stdioSupported.set(true);
+        localAvailable.set(backend.localAvailable());
+      });
+    } catch (e) {
+      if (isUnsupported(e)) {
+        batch(() => {
+          stdioSupported.set(false);
+          localAvailable.set(false);
+          sshSuggestions.set([]);
+        });
+      } else {
+        stdioSupported.set(true);
+      }
     }
   }
 
@@ -580,6 +609,9 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     // signals (read: call; screens should not set them directly)
     conn,
     machines,
+    sshSuggestions,
+    stdioSupported,
+    localAvailable,
     projects,
     session,
     currentProject,
@@ -618,6 +650,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       if (running) return;
       running = true;
       void refreshMachines();
+      void loadSshSuggestions();
       void connLoop();
       paneTimer = setInterval(paneTick, opt.paneTickMs);
     },
@@ -676,6 +709,41 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       return m;
     },
     inspectUri: (uri: string) => backend.inspectUri(uri),
+    loadSshSuggestions,
+    /** Saves an ssh machine (nothing is dialled) and refreshes the list. */
+    async addSshMachine(target: string, label?: string, session?: string): Promise<Machine> {
+      const m = await backend.addSshMachine(target.trim(), label?.trim() || undefined, session?.trim() || undefined);
+      await refreshMachines();
+      return m;
+    },
+    async addLocalMachine(label?: string): Promise<Machine> {
+      const m = await backend.addLocalMachine(label?.trim() || undefined);
+      await refreshMachines();
+      return m;
+    },
+    /** Connects `machine`; the built-in "This computer" is saved first (on first use). */
+    async connectMachine(machine: Machine, project?: string | null): Promise<void> {
+      let name = machine.name;
+      if (machine.store === "builtin") {
+        name = (await backend.addLocalMachine()).name;
+        await refreshMachines();
+      }
+      lastError.set(null);
+      currentProject.set(project ?? null);
+      await backend.connect(name, project ?? null);
+    },
+    async renameMachine(machine: string, name: string): Promise<Machine> {
+      const m = await backend.renameMachine(machine, name.trim());
+      await refreshMachines();
+      return m;
+    },
+    /** Whether ssh/local machines can be scoped to a remote session in this build. */
+    canSetSession: () => backend.canSetSession(),
+    async setMachineSession(machine: string, session: string | null): Promise<Machine> {
+      const m = await backend.setMachineSession(machine, session);
+      await refreshMachines();
+      return m;
+    },
     async forget(machine: string): Promise<void> {
       await backend.forget(machine);
       await refreshMachines();

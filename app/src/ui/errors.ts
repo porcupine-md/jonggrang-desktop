@@ -85,6 +85,8 @@ const lower = (s: string) => s.toLowerCase();
  * `failed` or no code.
  */
 export function errorText(e: unknown): string {
+  const stdio = stdioError(e);
+  if (stdio) return `${stdio.title}. ${stdio.hint}`;
   const { code, message } = parseError(e);
   if (!code) return message;
   if (code === "failed") return message || ERROR_LABEL.failed;
@@ -96,4 +98,72 @@ export function errorText(e: unknown): string {
     detail = detail.replace(/^unknown tool:?\s*/i, "");
   }
   return detail && lower(detail) !== lower(label) ? `${label}: ${detail}` : label;
+}
+
+// ---------------------------------------------------------------- ssh / local (stdio)
+
+/** The codes the stdio transport (ssh / local) puts in its error text (bridge/README.md "Transports"). */
+export const STDIO_CODES = ["ssh_missing", "ssh_auth", "ssh_host_key", "unreachable", "jonggrang_missing", "jonggrang_old", "exited"] as const;
+
+export type StdioCode = (typeof STDIO_CODES)[number];
+
+/** The command that installs (or updates) jonggrang on a host. */
+export const INSTALL_COMMAND = "curl -fsSL https://jonggrang.dev/install.sh | sh";
+
+export interface StdioError {
+  code: StdioCode;
+  /** One line: what went wrong ("SSH login to box refused"). */
+  title: string;
+  /** What to do about it. */
+  hint: string;
+  /** jonggrang is missing or too old on the host: show the install instructions. */
+  install: boolean;
+  /** The ssh / jonggrang stderr tail, when it came with one. */
+  stderr: string | null;
+}
+
+const STDIO_RE = new RegExp(`\\[(${STDIO_CODES.join("|")})\\]\\s*([\\s\\S]*)$`);
+
+/**
+ * The `[code]` of an ssh / local connection error, with friendly text, or null.
+ * The code may follow an SDK prefix ("not paired with the host: [ssh_auth] …"),
+ * so it is looked for anywhere. `host` names the machine in the text (default:
+ * the ssh target from the message, or "this computer").
+ */
+export function stdioError(e: unknown, host?: string): StdioError | null {
+  const m = STDIO_RE.exec(rawText(e));
+  if (!m) return null;
+  const code = m[1] as StdioCode;
+  const rest = m[2];
+  const tail = /\(stderr: ([\s\S]*)\)\s*$/.exec(rest);
+  const stderr = tail ? tail[1].trim() || null : null;
+  const target = /^ssh (\S+?):?\s/.exec(rest)?.[1] ?? null;
+  const local = /local jonggrang|this computer/.test(rest) && !target;
+  const h = host ?? target ?? (local ? "this computer" : "the host");
+  const T = (title: string, hint: string, install = false): StdioError => ({ code, title, hint, install, stderr });
+  switch (code) {
+    case "ssh_missing":
+      return T("ssh is not installed on this computer", "Install OpenSSH, then connect again.");
+    case "ssh_auth":
+      return T(
+        `SSH login to ${h} was refused`,
+        "Add your key to ssh-agent (ssh-add) or set an IdentityFile for this host in ~/.ssh/config. The app never asks for a password.",
+      );
+    case "ssh_host_key":
+      return T(`The host key of ${h} is not trusted`, `Run ssh ${target ?? h} once in a terminal to accept the key, then connect again.`);
+    case "unreachable":
+      return T(`Can't reach ${h}`, "Check the address, your network or VPN. The app keeps retrying.");
+    case "jonggrang_missing":
+      return T(`jonggrang is not installed on ${h}`, `Install jonggrang on ${h}; it must be on PATH or in ~/.local/bin.`, true);
+    case "jonggrang_old":
+      return T(`jonggrang on ${h} is too old`, `Update jonggrang on ${h} to 0.48 or later.`, true);
+    case "exited":
+      return T(`jonggrang on ${h} stopped`, "Reconnecting…");
+  }
+}
+
+/** errorText(), naming `host` in the ssh / local texts. */
+export function connectErrorText(e: unknown, host?: string): string {
+  const s = stdioError(e, host);
+  return s ? `${s.title}. ${s.hint}` : errorText(e);
 }

@@ -33,6 +33,7 @@ import type {
   LayoutPreset,
   Machine,
   PairOffer,
+  SavedSshMachine,
   Pane,
   ProjectList,
   SessionList,
@@ -55,6 +56,22 @@ export interface Backend {
   pairUri(uri: string, name?: string): Promise<Machine>;
   pairLite(addr: string, hostId: string, code: string, name?: string): Promise<Machine>;
   forget(machine: string): Promise<void>;
+  /** Saves an ssh machine (`user@host[:port]` or an alias) scoped to the remote candi
+   * `session` (none: the host's default); nothing is dialled. Desktop only (rejects
+   * `unsupported:` on iOS/Android). */
+  addSshMachine(target: string, label?: string, session?: string): Promise<Machine>;
+  /** Saves "This computer" (the local jonggrang). Desktop only. */
+  addLocalMachine(label?: string): Promise<Machine>;
+  /** jonggrang's own saved ssh machines on this computer, to suggest (rejects `unsupported:` on mobile). */
+  savedSshMachines(): Promise<SavedSshMachine[]>;
+  /** Whether a local jonggrang was found. */
+  localAvailable(): boolean;
+  renameMachine(machine: string, name: string): Promise<Machine>;
+  /** Whether the core can scope an ssh/local machine to a remote session (the native one can; the mock is configurable). */
+  canSetSession(): boolean;
+  /** Sets the remote session of an ssh/local machine (null: the host's default); reconnects it
+   * when connected. Refused for iroh/lite machines. */
+  setMachineSession(machine: string, session: string | null): Promise<Machine>;
 
   // connection
   connect(machine: string, project?: string | null): Promise<void>;
@@ -259,6 +276,19 @@ export function nativeBackend(): Backend {
     forget: async (m) => {
       await Jg.forget(m);
     },
+    addSshMachine: async (t, l, s) => parse<Machine>(await Jg.addSshMachine(t, opt(l), opt(s))),
+    addLocalMachine: async (l) => parse<Machine>(await Jg.addLocalMachine(opt(l))),
+    savedSshMachines: async () => parse<SavedSshMachine[]>(await Jg.savedSshMachines()),
+    localAvailable: () => {
+      try {
+        return Jg.localAvailable();
+      } catch {
+        return false;
+      }
+    },
+    renameMachine: async (m, n) => parse<Machine>(await Jg.renameMachine(m, n)),
+    canSetSession: () => true,
+    setMachineSession: async (m, s) => parse<Machine>(await Jg.setMachineSession(m, s)),
 
     connect: (m, p) => Jg.connect(m, opt(p ?? undefined)),
     disconnect: () => Jg.disconnect(),

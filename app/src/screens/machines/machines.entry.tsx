@@ -10,7 +10,23 @@ const FAST = { teamDebounceMs: 10, paneTickMs: 50, hiddenEvery: 4, eventTimeoutS
 const backend = new MockBackend(mockData());
 backend.latency = 150;
 backend.pairStepMs = 400; // long enough for the test to see "waiting for approval" and press Cancel
+backend.savedSsh = [{ id: "p1", label: "gpu", target: "me@gpu.lan", session: "main", enabled: true }];
+backend.sshFailures = {
+  "me@bad": "[ssh_auth] ssh me@bad: login refused. The app runs ssh with BatchMode (no password prompt) (stderr: me@bad: Permission denied (publickey).)",
+  "me@nojg": "[jonggrang_missing] jonggrang is not installed on the host (not on PATH, nor ~/.local/bin/jonggrang)",
+};
 const store = setStore(backend, FAST);
+/** A local jonggrang appears: "This computer" is listed. */
+const localFound = () => {
+  backend.localFound = true;
+  void store.loadSshSuggestions();
+  void store.refreshMachines();
+};
+/** Acts like a mobile build: ssh/local are unsupported. */
+const mobileBuild = () => {
+  backend.stdioSupported = false;
+  void store.loadSshSuggestions();
+};
 
 // The mock declines code "bad" and expires "old"; a typed code is 8 upper-case
 // characters, so the harness picks the outcome of the next pairing instead.
@@ -59,6 +75,12 @@ function Harness() {
         </View>
         <View testID="harness-old-host" role="button" onPress={oldHost}>
           <Text class="text-foreground">old host</Text>
+        </View>
+        <View testID="harness-local" role="button" onPress={localFound}>
+          <Text class="text-foreground">local</Text>
+        </View>
+        <View testID="harness-mobile-build" role="button" onPress={mobileBuild}>
+          <Text class="text-foreground">mobile build</Text>
         </View>
         <View testID="harness-home" role="button" onPress={() => shell.back()}>
           <Text class="text-foreground">home</Text>

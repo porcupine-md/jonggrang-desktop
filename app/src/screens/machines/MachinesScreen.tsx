@@ -9,9 +9,9 @@ import { Button as BaseButton } from "nsh/base";
 import type { Machine, Project, Store } from "../../store";
 import { ActionButton, Banner, ConfirmDialog, type ConfirmSpec, Icon, InsetCard, Label, LetterAvatar, RoundButton, errorText } from "../../ui";
 import type { ScreenProps, ShellApi } from "../types";
-import { connLine, day } from "./model";
-import { Pairing } from "./Pairing";
-import { AgentLineRow, IconButton, MoreDots, ServerIcon } from "./parts";
+import { AddMachine } from "./AddMachine";
+import { connLine, connProblem, day, machineSlug, isStdio, machineKind, machineMeta, machineTarget, sortMachines, transportTag } from "./model";
+import { AgentLineRow, IconButton, MoreDots, ServerIcon, StdioProblem, TransportTag } from "./parts";
 import { agentLines, boardProject, projectMeta } from "./rows";
 
 export function MachinesScreen(props: ScreenProps) {
@@ -49,19 +49,19 @@ export function MachinesScreen(props: ScreenProps) {
           </BaseButton>
 
           <If when={showPairing()}>
-            <Pairing
+            <AddMachine
               store={store}
               touch={touch()}
-              onPaired={() => pairing.set(false)}
+              onDone={() => pairing.set(false)}
               onCancel={store.machines().length > 0 ? () => pairing.set(false) : undefined}
             />
           </If>
-          <Each of={store.machines()} key={(m) => m.name}>
+          <Each of={sortMachines(store.machines())} key={(m) => m.name}>
             {(m) => <MachineSection store={store} shell={props.shell} machine={m()} touch={touch()} />}
           </Each>
           <If when={store.machines().length > 0 && !pairing()}>
             <View class="flex-row pt-1">
-              <ActionButton testID="machines-pair" label="Pair a machine…" kind="ghost" size={touch() ? "lg" : "md"} onPress={() => pairing.set(true)} />
+              <ActionButton testID="machines-pair" label="Add machine…" kind="ghost" size={touch() ? "lg" : "md"} onPress={() => pairing.set(true)} />
             </View>
           </If>
         </View>
@@ -77,19 +77,36 @@ function MachineSection(props: { store: Store; shell: ShellApi; machine: Machine
   const store = props.store;
   const menu = signal(false);
   const confirm = signal(false);
+  const rename = signal<ConfirmSpec | null>(null);
   const busy = signal(false);
   const error = signal<string | null>(null);
   const name = () => props.machine.name;
+  /** testIDs: the name with spaces and symbols as dashes ("This computer" → this-computer). */
+  const id = () => machineSlug(name());
   const here = () => store.conn().machine === name();
   const online = () => here() && store.online();
   const mode = () => (here() ? (store.mode() ?? props.machine.mode) : props.machine.mode);
   const size = () => (props.touch ? "lg" : "md");
+  /** The unsaved "This computer": no rename / forget until first use saves it. */
+  const builtin = () => props.machine.store === "builtin";
+  const stdio = () => isStdio(props.machine);
+  const problem = () => connProblem(store.conn(), props.machine);
+  const host = () => machineTarget(props.machine) ?? (machineKind(props.machine) === "local" ? "this computer" : name());
 
   const connect = () => {
     error.set(null);
     menu.set(false);
-    (here() ? Promise.resolve(store.reconnect()) : store.connect(name())).catch((e) => error.set(errorText(e)));
+    (here() ? Promise.resolve(store.reconnect()) : store.connectMachine(props.machine)).catch((e) => error.set(errorText(e)));
   };
+  const renameSpec = (): ConfirmSpec => ({
+    title: `Rename ${name()}`,
+    confirmLabel: "Rename",
+    fields: [{ id: "name", label: "Name", value: name(), required: true }],
+    run: async (v) => {
+      const n = v.name.trim();
+      if (n !== name()) await store.renameMachine(name(), n);
+    },
+  });
   const forget = async () => {
     busy.set(true);
     try {
@@ -104,42 +121,51 @@ function MachineSection(props: { store: Store; shell: ShellApi; machine: Machine
     }
   };
   const mutedLine = () =>
-    [connLine(store.conn(), name()), props.machine.expires ? `paired until ${day(props.machine.expires)}` : null].filter(Boolean).join(" · ");
+    [
+      builtin() && !here() ? "jonggrang on this computer" : connLine(store.conn(), name()),
+      props.machine.expires ? `paired until ${day(props.machine.expires)}` : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
 
   return (
-    <View testID={`machine-${name()}`} class="flex-col gap-2 pt-2">
+    <View testID={`machine-${id()}`} class="flex-col gap-2 pt-2">
       <View class="h-8 flex-row items-center gap-2">
         <ServerIcon />
         <Label size="lg" tone="strong" truncate>{name()}</Label>
-        <Label testID={`machine-${name()}-meta`} size="sm" tone="faint" class="flex-1" truncate>{`${mode()} · ${props.machine.transport}`}</Label>
-        <IconButton testID={`machine-${name()}-more`} label={`${name()} actions`} onPress={() => menu.set(!menu())}>
+        <TransportTag testID={`machine-${id()}-tag`} label={transportTag(props.machine)} />
+        <Label testID={`machine-${id()}-meta`} size="sm" tone="faint" class="flex-1" truncate>{machineMeta(props.machine, mode())}</Label>
+        <IconButton testID={`machine-${id()}-more`} label={`${name()} actions`} onPress={() => menu.set(!menu())}>
           <MoreDots />
         </IconButton>
       </View>
 
       <If when={menu() && !confirm()}>
-        <View testID={`machine-${name()}-menu`} class="flex-row flex-wrap items-center gap-2">
-          <ActionButton testID={`machine-${name()}-open`} label="Machine info" kind="neutral" size={size()} onPress={() => props.shell.open({ kind: "machine", name: name() })} />
+        <View testID={`machine-${id()}-menu`} class="flex-row flex-wrap items-center gap-2">
+          <ActionButton testID={`machine-${id()}-open`} label="Machine info" kind="neutral" size={size()} onPress={() => props.shell.open({ kind: "machine", name: name() })} />
           <If when={online()}>
-            <ActionButton testID={`machine-${name()}-disconnect`} label="Disconnect" kind="neutral" size={size()} onPress={() => { menu.set(false); store.disconnect(); }} />
+            <ActionButton testID={`machine-${id()}-disconnect`} label="Disconnect" kind="neutral" size={size()} onPress={() => { menu.set(false); store.disconnect(); }} />
           </If>
           <If when={here() && !online()}>
-            <ActionButton testID={`machine-${name()}-reconnect`} label="Reconnect" kind="neutral" size={size()} onPress={connect} />
+            <ActionButton testID={`machine-${id()}-reconnect`} label="Reconnect" kind="neutral" size={size()} onPress={connect} />
           </If>
-          <ActionButton testID={`machine-${name()}-forget`} label="Forget…" kind="ghost" size={size()} onPress={() => confirm.set(true)} />
+          <If when={!builtin()}>
+            <ActionButton testID={`machine-${id()}-rename`} label="Rename…" kind="neutral" size={size()} onPress={() => { menu.set(false); rename.set(renameSpec()); }} />
+            <ActionButton testID={`machine-${id()}-forget`} label="Forget…" kind="ghost" size={size()} onPress={() => confirm.set(true)} />
+          </If>
         </View>
       </If>
 
       <If when={confirm()}>
         <Banner
-          testID={`machine-${name()}-confirm`}
+          testID={`machine-${id()}-confirm`}
           tone="red"
           title={`Forget ${name()}?`}
-          message="You will have to pair it again."
+          message={stdio() ? "You can add it again any time." : "You will have to pair it again."}
           actions={
             <>
-              <ActionButton testID={`machine-${name()}-forget-no`} label="Cancel" kind="neutral" size="sm" onPress={() => confirm.set(false)} />
-              <ActionButton testID={`machine-${name()}-forget-yes`} label="Forget" kind="danger" size="sm" busy={busy()} onPress={() => void forget()} />
+              <ActionButton testID={`machine-${id()}-forget-no`} label="Cancel" kind="neutral" size="sm" onPress={() => confirm.set(false)} />
+              <ActionButton testID={`machine-${id()}-forget-yes`} label="Forget" kind="danger" size="sm" busy={busy()} onPress={() => void forget()} />
             </>
           }
         />
@@ -148,13 +174,18 @@ function MachineSection(props: { store: Store; shell: ShellApi; machine: Machine
       <If
         when={online()}
         else={
-          <InsetCard testID={`machine-${name()}-card`} padded class="flex-row items-center gap-3">
-            <Label testID={`machine-${name()}-state`} size="sm" tone="muted" class="flex-1">{mutedLine()}</Label>
-            <ActionButton testID={`machine-${name()}-connect`} label={here() ? "Reconnect" : "Connect"} kind="neutral" size={props.touch ? "lg" : "md"} onPress={connect} />
+          <InsetCard testID={`machine-${id()}-card`} padded class="flex-col gap-2">
+            <View class="flex-row items-center gap-3">
+              <Label testID={`machine-${id()}-state`} size="sm" tone="muted" class="flex-1">{mutedLine()}</Label>
+              <ActionButton testID={`machine-${id()}-connect`} label={here() ? "Reconnect" : "Connect"} kind="neutral" size={props.touch ? "lg" : "md"} onPress={connect} />
+            </View>
+            <If when={problem()}>
+              {(p) => <StdioProblem testID={`machine-${id()}-problem`} problem={p()} host={host()} />}
+            </If>
           </InsetCard>
         }
       >
-        <View testID={`machine-${name()}-projects`} class="flex-col gap-2">
+        <View testID={`machine-${id()}-projects`} class="flex-col gap-2">
           <If when={store.projects().length === 0}>
             <InsetCard padded>
               <Label size="sm" tone="muted">No projects on this machine yet.</Label>
@@ -167,8 +198,9 @@ function MachineSection(props: { store: Store; shell: ShellApi; machine: Machine
       </If>
 
       <If when={error()}>
-        <Label testID={`machine-${name()}-error`} size="sm" tone="red">{error()!}</Label>
+        <Label testID={`machine-${id()}-error`} size="sm" tone="red">{error()!}</Label>
       </If>
+      <ConfirmDialog testID={`machine-${id()}-rename-dialog`} spec={rename()} onClose={() => rename.set(null)} />
     </View>
   );
 }

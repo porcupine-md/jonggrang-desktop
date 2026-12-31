@@ -17,7 +17,8 @@ const lineCount = (t: string) => t.split("\n").length;
 
 test("demo data covers every status with long scrollback", () => {
   const d = demoData();
-  expect(d.machines).toHaveLength(2);
+  expect(d.machines).toHaveLength(3);
+  expect(d.machines.map((m) => m.transport)).toEqual(["iroh", "lite", "ssh"]);
   expect(d.projects.projects).toHaveLength(2);
   expect(d.board.agents.length).toBeGreaterThanOrEqual(5);
   const roles = d.board.agents.map((a) => a.role);
@@ -52,7 +53,9 @@ test("live clock grows panes and emits status events", async () => {
   const m = MockBackend.demo(10);
   const store = createStore(m, FAST);
   store.start();
-  await until(() => store.machines().length === 2);
+  // devbox, mac-mini, build-server (ssh) and the built-in "This computer".
+  await until(() => store.machines().length === 4);
+  expect(store.machines()[0].store).toBe("builtin");
   await store.connect("devbox", "app");
   await until(() => store.online() && store.panes().length > 0);
   const before = (await m.paneRead("w1:p7")).length;

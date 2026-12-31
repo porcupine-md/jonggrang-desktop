@@ -1,7 +1,53 @@
 // Pure helpers of the machines screens: connection state per machine, dates,
 // pairing input parsing. No UI here, so they are easy to test.
-import type { ConnState, Grant, HostInfo, Machine, Mode, PairStep } from "../../store";
-import { resolveAgentStatus, type AgentStatus, type PaneStatusSource, type ConnectionStatus, type Tone } from "../../ui";
+import type { ConnState, Grant, HostInfo, Machine, MachineKind, Mode, PairStep } from "../../store";
+import { resolveAgentStatus, stdioError, type AgentStatus, type PaneStatusSource, type ConnectionStatus, type StdioError, type Tone } from "../../ui";
+
+/** How a machine is reached (`kind`, or the transport of an older core). */
+export function machineKind(m: Machine): MachineKind {
+  const k = m.kind ?? m.transport;
+  return k === "ssh" || k === "local" || k === "lite" ? k : "iroh";
+}
+
+/** A machine name as a testID part: lower case, runs of other characters as one dash. */
+export function machineSlug(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "");
+}
+
+/** The transport tag on machine rows and the machine page. */
+export function transportTag(m: Machine): string {
+  return { ssh: "SSH", local: "Local", lite: "LAN", iroh: "Tunnel" }[machineKind(m)];
+}
+
+/** True for ssh / local machines (stdio: added, not paired). */
+export const isStdio = (m: Machine) => machineKind(m) === "ssh" || machineKind(m) === "local";
+
+/** The ssh target of an ssh machine, else null. */
+export function machineTarget(m: Machine): string | null {
+  return machineKind(m) === "ssh" ? (m.target ?? m.ticket ?? null) || null : null;
+}
+
+/** The meta after a machine's name: `control · me@box · session main`. */
+export function machineMeta(m: Machine, mode: Mode | null | undefined): string {
+  return [mode ?? m.mode, machineTarget(m), m.session ? `session ${m.session}` : null].filter(Boolean).join(" · ");
+}
+
+/** Machines in list order: "This computer" (local) first, the rest as saved. */
+export function sortMachines(list: Machine[]): Machine[] {
+  return [...list.filter((m) => machineKind(m) === "local"), ...list.filter((m) => machineKind(m) !== "local")];
+}
+
+/** The ssh / local failure of `machine`'s connection, with friendly text, or null. */
+export function connProblem(conn: ConnState, m: Machine): StdioError | null {
+  if (conn.machine !== m.name || !conn.reason || conn.state === "online" || conn.state === "connecting") return null;
+  return stdioError(conn.reason, machineTarget(m) ?? (machineKind(m) === "local" ? "this computer" : undefined));
+}
+
+/** A typed ssh target: `user@host[:port]` or an alias, no spaces. */
+export function validSshTarget(t: string): boolean {
+  const s = t.trim();
+  return /^([^\s@:]+@)?[^\s@]+$/.test(s);
+}
 
 /** The §6 connection status of `machine` given the store's one connection. */
 export function machineConn(conn: ConnState, machine: string): ConnectionStatus {
@@ -22,6 +68,9 @@ export function machineConn(conn: ConnState, machine: string): ConnectionStatus 
 /** A one-line description of the connection to `machine` (machine rows, page header). */
 export function connLine(conn: ConnState, machine: string): string {
   if (conn.machine !== machine) return "not connected";
+  // An ssh / local failure says what went wrong, not "pair again".
+  const stdio = conn.state !== "online" && conn.state !== "connecting" && conn.reason ? stdioError(conn.reason) : null;
+  if (stdio) return conn.state === "offline" && conn.retry_in_ms ? `${stdio.title} · retrying in ${Math.ceil(conn.retry_in_ms / 1000)}s` : stdio.title;
   switch (conn.state) {
     case "online":
       return ["online", conn.transport && conn.transport !== "mock" ? conn.transport : null, conn.mode].filter(Boolean).join(" · ");
@@ -59,6 +108,10 @@ export function day(secs: number | null | undefined): string | null {
 
 /** The pairing line of a machine: `paired 2026-12-01 · expires 2027-01-31 · mode control`. */
 export function pairingLine(m: Machine): string {
+  if (isStdio(m)) {
+    const how = machineKind(m) === "ssh" ? `ssh ${machineTarget(m) ?? ""}`.trim() : "jonggrang on this computer";
+    return [m.store === "builtin" ? "not saved yet" : `added ${day(m.added) ?? "?"}`, how, m.session ? `session ${m.session}` : null, `mode ${m.mode}`].filter(Boolean).join(" · ");
+  }
   const parts = [`paired ${day(m.added) ?? "?"}`];
   const exp = day(m.expires);
   parts.push(exp ? `expires ${exp}` : "no expiry");

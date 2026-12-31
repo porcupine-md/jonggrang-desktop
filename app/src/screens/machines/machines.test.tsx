@@ -10,7 +10,8 @@ test("lists saved machines, connects and shows projects as inset cards of agents
   await app.waitFor("id:machine-devbox");
   expect(joined(app, "id:machines-title")).toBe("Machines");
   expect(app.shows("id:machines-search")).toBe(true);
-  expect(joined(app, "id:machine-devbox-meta")).toBe("full · iroh");
+  expect(joined(app, "id:machine-devbox-meta")).toBe("full");
+  expect(joined(app, "id:machine-devbox-tag")).toBe("Tunnel");
   // Unconnected: a muted card with the state and Connect.
   expect(joined(app, "id:machine-devbox-state")).toContain("not connected");
   await app.press("id:machine-devbox-connect");
@@ -232,6 +233,108 @@ test("forget asks first, then removes the machine; no machines shows pairing", a
   await app.press("id:machine-devbox-forget-yes");
   await app.waitFor("id:pairing");
   expect(app.shows("id:machine-devbox")).toBe(false);
+});
+
+test("add over SSH: suggestion, connect, then an SSH machine whose page switches sessions", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 900, platform: "linux" });
+  await app.waitFor("id:machines-pair");
+  await app.press("id:machines-pair");
+  await app.press("id:add-method-ssh");
+  await app.waitFor("id:ssh-setup");
+  expect(joined(app, "id:ssh-note")).toContain("~/.ssh");
+  expect(joined(app, "id:ssh-note")).toContain("jonggrang must be installed");
+  await app.waitFor("id:ssh-suggestion-p1");
+  await app.press("id:ssh-suggestion-p1");
+  expect(app.value("id:ssh-target")).toBe("me@gpu.lan");
+  expect(app.value("id:ssh-session")).toBe("main");
+  await app.press("id:ssh-connect");
+  await app.waitFor("id:machine-gpu-projects");
+  expect(app.shows("id:add-machine")).toBe(false);
+  expect(joined(app, "id:machine-gpu-tag")).toBe("SSH");
+  expect(joined(app, "id:machine-gpu-meta")).toContain("me@gpu.lan");
+  expect(joined(app, "id:machine-gpu-meta")).toContain("session main");
+  // The machine page: the tag, the polling hint, and Switch to another session.
+  await app.press("id:machine-gpu-more");
+  await app.press("id:machine-gpu-open");
+  await app.waitFor("id:machine-host-panes");
+  expect(joined(app, "id:machine-page-tag")).toBe("SSH");
+  expect(joined(app, "id:machine-host-panes")).toContain("polling");
+  expect(joined(app, "id:machine-page-pairing-label")).toBe("Connection");
+  await app.waitFor("id:session-new");
+  await app.press("id:session-new");
+  await app.type("id:session-dialog-field-name", "work");
+  await app.press("id:session-dialog-confirm");
+  await app.waitFor("id:session-work-switch");
+  expect(app.shows("id:session-main-switch")).toBe(false);
+  await app.press("id:session-work-switch");
+  await app.waitUntil(() => joined(app, "id:machine-page-meta").includes("session work"));
+  await app.waitFor("id:session-main-switch");
+  // Rename from the page.
+  await app.press("id:machine-page-rename");
+  await app.clear("id:session-dialog-field-name");
+  await app.type("id:session-dialog-field-name", "gpu2");
+  await app.press("id:session-dialog-confirm");
+  await app.waitFor("id:harness-current");
+  await app.waitUntil(() => joined(app, "id:harness-current").includes("gpu2"));
+});
+
+test("SSH failures: friendly text per code, install instructions, saved machine shows the problem", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 900, platform: "linux" });
+  await app.waitFor("id:machines-pair");
+  await app.press("id:machines-pair");
+  await app.press("id:add-method-ssh");
+  await app.type("id:ssh-target", "bad target");
+  expect(app.shows("id:ssh-invalid")).toBe(true);
+  await app.clear("id:ssh-target");
+  await app.type("id:ssh-target", "me@bad");
+  await app.press("id:ssh-connect");
+  await app.waitFor("id:ssh-problem");
+  expect(joined(app, "id:ssh-problem-title")).toBe("SSH login to me@bad was refused");
+  expect(joined(app, "id:ssh-problem-hint")).toContain("ssh-agent");
+  expect(joined(app, "id:ssh-problem-stderr")).toContain("Permission denied");
+  expect(app.shows("id:ssh-problem-install")).toBe(false);
+  await app.clear("id:ssh-target");
+  await app.type("id:ssh-target", "me@nojg");
+  await app.press("id:ssh-connect");
+  await app.waitFor("id:ssh-problem-install");
+  expect(joined(app, "id:ssh-problem-title")).toBe("jonggrang is not installed on me@nojg");
+  expect(joined(app, "id:ssh-problem-install")).toContain("install.sh");
+  // The saved row says the same.
+  expect(joined(app, "id:machine-me-nojg-tag")).toBe("SSH");
+  expect(joined(app, "id:machine-me-nojg-state")).toContain("jonggrang is not installed");
+  expect(app.shows("id:machine-me-nojg-problem-install")).toBe(true);
+});
+
+test("This computer: listed first when a local jonggrang is found, saved on first connect; mobile builds hide SSH", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 900, platform: "linux" });
+  await app.waitFor("id:machine-devbox");
+  expect(app.shows("id:machine-this-computer")).toBe(false);
+  await app.press("id:harness-local");
+  await app.waitFor("id:machine-this-computer");
+  const order = joined(app, "id:screen-machines");
+  expect(order.indexOf("This computer")).toBeLessThan(order.indexOf("devbox"));
+  expect(joined(app, "id:machine-this-computer-tag")).toBe("Local");
+  // Unsaved: no rename / forget yet.
+  await app.press("id:machine-this-computer-more");
+  expect(app.shows("id:machine-this-computer-forget")).toBe(false);
+  await app.press("id:machine-this-computer-connect");
+  await app.waitFor("id:machine-this-computer-projects");
+  await app.press("id:machine-this-computer-more");
+  await app.waitFor("id:machine-this-computer-rename");
+  // Rename a tunnel machine from its row.
+  await app.press("id:machine-devbox-more");
+  await app.press("id:machine-devbox-rename");
+  await app.clear("id:machine-devbox-rename-dialog-field-name");
+  await app.type("id:machine-devbox-rename-dialog-field-name", "devbox2");
+  await app.press("id:machine-devbox-rename-dialog-confirm");
+  await app.waitFor("id:machine-devbox2");
+  // A mobile build: Pair and LAN only.
+  await app.press("id:harness-mobile-build");
+  await app.press("id:machines-pair");
+  await app.waitFor("id:add-method-lan");
+  expect(app.shows("id:add-method-ssh")).toBe(false);
+  await app.press("id:add-method-lan");
+  await app.waitFor("id:pair-addr");
 });
 
 test("agent rows end the activity line with the age (\" · 4m\")", () => {

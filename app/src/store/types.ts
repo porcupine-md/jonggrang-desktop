@@ -13,11 +13,28 @@ export interface Machine {
   mode: Mode;
   added: number;
   expires?: number | null;
-  /** `iroh` or `lite`. */
+  /** `iroh`, `lite`, `ssh` or `local`. */
   transport: string;
-  /** `jonggrang` (tunnel dir) or `app` (lite machines). */
+  /** `jonggrang` (tunnel dir), `app` (lite, ssh, local) or `builtin` (the unsaved "This computer"). */
   store?: string;
   lite_fallback?: string[];
+  /** How it is reached (`iroh`, `lite`, `ssh`, `local`); older cores leave it out (read `transport`). */
+  kind?: MachineKind;
+  /** The ssh target (`user@host[:port]` or a ~/.ssh/config alias); null otherwise. */
+  target?: string | null;
+  /** The remote candi session in scope (ssh/local), once the core stores one. */
+  session?: string | null;
+}
+
+export type MachineKind = "iroh" | "lite" | "ssh" | "local";
+
+/** An ssh machine saved in jonggrang on this computer (`jonggrang machine list --json`), to suggest. */
+export interface SavedSshMachine {
+  id: string;
+  label?: string | null;
+  target: string;
+  session?: string | null;
+  enabled?: boolean;
 }
 
 /** A scanned `jonggrang://pair` URI, before pairing. */
@@ -50,7 +67,7 @@ export interface ConnState {
   attempt?: number;
   retry_in_ms?: number;
   reason?: string;
-  transport?: "iroh" | "lite" | "mock";
+  transport?: "iroh" | "lite" | "ssh" | "local" | "mock";
   mode?: Mode;
   required?: Mode | null;
   granted?: Mode | null;

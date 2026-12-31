@@ -343,6 +343,8 @@ export function demoData(): MockData {
     machines: [
       { name: "devbox", id: "b7f3c2a1d4e5", ticket: "jgt1demo", mode: "full", added: 1767139200, transport: "iroh", store: "jonggrang", lite_fallback: [] },
       { name: "mac-mini", id: "4e1a9c7d2b03", ticket: "jgt1demo2", mode: "control", added: 1767052800, expires: 1769731200, transport: "lite", store: "app", lite_fallback: ["192.168.1.31:7420"] },
+      // An ssh machine (stdio transport); MockBackend.demo() also lists the built-in "This computer".
+      { name: "build-server", id: "ssh:me@build.lan", ticket: "me@build.lan", mode: "control", added: 1767225600, expires: null, transport: "ssh", store: "app", lite_fallback: [], kind: "ssh", target: "me@build.lan", session: null },
     ],
     projects: {
       session: "main",

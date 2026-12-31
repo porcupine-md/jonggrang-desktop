@@ -7,7 +7,8 @@ import type { Machine, PairHandle, PairOffer, PairRequest, PairStep, Store } fro
 import { ActionButton, InsetCard, Label, Pill, StatusIndicator, TabChip, type V3Status, errorText } from "../../ui";
 import { cleanCode, day, isPairUri, pairedLine } from "./model";
 
-type Method = "link" | "ticket" | "lite";
+export type PairMethod = "link" | "ticket" | "lite";
+type Method = PairMethod;
 
 /** v3 field: raised fill, radius 6, no border; mono because links, tickets and codes are code. */
 const INPUT = "h-9 rounded-[6px] bg-raised px-3 font-mono text-[13px] leading-[18px] text-foreground focus:ring-1 focus:ring-tone-blue";
@@ -42,6 +43,10 @@ export interface PairingProps {
   /** Called with the new machine after a successful pairing. */
   onPaired?: (m: Machine) => void;
   onCancel?: () => void;
+  /** The method shown first (default the link; "lite" for Add machine › LAN). */
+  initialMethod?: PairMethod;
+  /** The card's title (default "Pair a machine"). */
+  title?: string;
 }
 
 function Field(props: { label: string; children: import("nsh").JSX.Element }) {
@@ -54,7 +59,7 @@ function Field(props: { label: string; children: import("nsh").JSX.Element }) {
 }
 
 export function Pairing(props: PairingProps) {
-  const method = signal<Method>("link");
+  const method = signal<Method>(props.initialMethod ?? "link");
   const link = signal("");
   const ticket = signal("");
   const addr = signal("");
@@ -154,7 +159,7 @@ export function Pairing(props: PairingProps) {
   return (
     <InsetCard testID="pairing" padded class="gap-3 p-4">
       <View class="flex-row items-center justify-between">
-        <Label size="lg" tone="strong">Pair a machine</Label>
+        <Label size="lg" tone="strong">{props.title ?? "Pair a machine"}</Label>
         <If when={props.onCancel}>
           <ActionButton testID="pair-cancel" label="Cancel" kind="ghost" size="sm" onPress={() => {
             cancelPairing();
