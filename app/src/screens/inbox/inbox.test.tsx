@@ -1,5 +1,6 @@
 // Inbox over the mock store: buckets, unread, desktop hover actions, mobile swipes. Toasts are the shell's (shell/shell.test.tsx).
 import { expect, open, test } from "nsh/test";
+import { isChromeLine, previewLine } from "./model";
 
 const ENTRY = "./inbox.entry.tsx";
 
@@ -76,4 +77,42 @@ test("phone: two-line rows and swipe actions", async () => {
   // Tap opens the pane.
   await app.press("id:inbox-row-lead");
   expect(app.texts("id:opened").join(" ")).toContain("lead");
+});
+
+// A Claude Code screen as pane_read returns it on the real host (REPORT.txt).
+const CLAUDE_SCREEN = [
+  "> hello",
+  "",
+  "● Hi! The calculator tests pass. What should I work on next?",
+  "",
+  "✻ Cogitating… (3s · esc to interrupt)",
+  "╭──────────────────────────────────────────────╮",
+  "│ >                                            │",
+  "╰──────────────────────────────────────────────╯",
+  "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+  "  ✗ Auto-update failed · Try claude doctor",
+  "",
+].join("\n");
+
+test("preview skips harness chrome and prefers the agent's last message", () => {
+  expect(previewLine(CLAUDE_SCREEN)).toBe("Hi! The calculator tests pass. What should I work on next?");
+  for (const l of ["⏵⏵ bypass permissions on", "❯", "╰────╯", "│ > │", "✻ Thinking… (esc to interrupt)", "⠋ Working...", "Auto-update failed"]) {
+    expect(isChromeLine(l)).toBe(true);
+  }
+  expect(isChromeLine("● Done.")).toBe(false);
+  // A question with no bullet still wins over chrome.
+  expect(previewLine("Run the migration now?\n❯ \n  ? for shortcuts\n")).toBe("Run the migration now?");
+  // codex bullet; plain output falls back to the last non-chrome line.
+  expect(previewLine("• Patched src/a.ts\n› \n")).toBe("Patched src/a.ts");
+  expect(previewLine("$ make\nbuild ok\n")).toBe("build ok");
+  expect(previewLine("worker-1: allow rm -rf build/? (y/n)\n")).toBe("worker-1: allow rm -rf build/? (y/n)");
+  expect(previewLine(undefined)).toBe("");
+});
+
+test("desktop: the row's preview line is the agent's message, not the status bar", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
+  await app.waitFor("id:inbox-row-worker-1");
+  await app.press("id:hook-claude-w1");
+  await app.waitUntil(() => app.texts("id:inbox-row-worker-1-detail").join("").includes("calculator tests pass"));
+  expect(app.texts("id:inbox-row-worker-1-detail").join("")).not.toContain("bypass");
 });

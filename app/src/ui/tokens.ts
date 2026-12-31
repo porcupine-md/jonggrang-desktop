@@ -149,6 +149,33 @@ export function agentStatus(status?: string | null): AgentStatus {
   }
 }
 
+/** Precedence when two sources disagree (tokens.md §6 "one status per agent"):
+ * needs-you / blocked / error 4 > working 3 > done 2 > idle 1 > unknown 0.
+ * Done outranks idle: the pane's program says the turn finished (unseen work),
+ * while team_status only knows the agent is not on a task. */
+export const RESOLVE_PRIORITY: Record<AgentStatus, number> = {
+  blocked: 4,
+  "needs-you": 4,
+  error: 4,
+  working: 3,
+  done: 2,
+  idle: 1,
+  unknown: 0,
+};
+
+/** The one agent status every surface shows (sidebar, board, machines page, Inbox,
+ * overlays). Merges the pane's program status (candi pane agent: done / working /
+ * permission …) with the team's status (team_status agent: idle / working …),
+ * the more urgent one winning by RESOLVE_PRIORITY; on a tie the pane wins.
+ * One exception: team_status "stopped" is final (the team stopped the agent, its
+ * pane may still show the last program state), so it reads idle. */
+export function resolveAgentStatus(paneStatus?: string | null, teamStatus?: string | null): AgentStatus {
+  if ((teamStatus ?? "").toLowerCase() === "stopped") return "idle";
+  const pane = agentStatus(paneStatus);
+  const team = agentStatus(teamStatus);
+  return RESOLVE_PRIORITY[team] > RESOLVE_PRIORITY[pane] ? team : pane;
+}
+
 export const STATUS_TABLES: Record<StatusVariant, Record<AgentStatus, StatusSpec>> = {
   chrome: CHROME_STATUS,
   tab: TAB_STATUS,

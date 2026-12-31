@@ -25,6 +25,11 @@ const hooks: Record<string, () => void> = {
   "hook-block-w1": () => backend.emit({ type: "agent_status", pane: "w1:p2", status: "blocked" }),
   "hook-done-w2": () => backend.emit({ type: "agent_status", pane: "w1:p3", status: "done" }),
   "hook-text-w1": () => backend.setPaneText("w1:p2", "worker-1: allow rm -rf build/? (y/n)\n"),
+  "hook-claude-w1": () =>
+    backend.setPaneText(
+      "w1:p2",
+      "● Hi! The calculator tests pass.\n\n╭────────╮\n│ >      │\n╰────────╯\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
+    ),
 };
 
 mount(() => (

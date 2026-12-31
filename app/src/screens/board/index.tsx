@@ -8,7 +8,7 @@ import { Input } from "nsh/base";
 import type { Agent, Store } from "../../store";
 import {
   Badge,
-  agentStatus,
+  resolveAgentStatus,
   BOARD_STATUS,
   ConfirmDialog,
   type ConfirmSpec,
@@ -187,8 +187,11 @@ export function BoardScreen(props: ScreenProps) {
 
   // ------------------------------------------------------------ agents
 
+  /** One status per agent (tokens.md §6): the pane's program status merged with team_status. */
+  const statusOf = (a: Agent) => resolveAgentStatus(store.panes().find((p) => p.agent?.name === a.name)?.agent?.status, a.status);
+
   const agentRow = (a: () => Agent) => {
-    const st = () => agentStatus(a().status);
+    const st = () => statusOf(a());
     return (
       <View testID={`board-agent-${a().name}`} class="flex-row flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
         <StatusGlyph status={st()} variant="board" />
@@ -199,7 +202,7 @@ export function BoardScreen(props: ScreenProps) {
         <If when={a().role}>
           <Mono size="xs" tone="muted">{a().role!}</Mono>
         </If>
-        <Mono size="xs" tone={BOARD_STATUS[st()].tone}>{a().status ?? BOARD_STATUS[st()].label}</Mono>
+        <Mono size="xs" tone={BOARD_STATUS[st()].tone}>{a().status && resolveAgentStatus(a().status) === st() ? a().status! : BOARD_STATUS[st()].label}</Mono>
         <If when={taskOf(a().name)}>
           <Mono size="xs" tone="subtext">{`→ ${taskOf(a().name)}`}</Mono>
         </If>
@@ -237,7 +240,7 @@ export function BoardScreen(props: ScreenProps) {
         {(a) => (
           <Button
             testID={`board-chip-${a().name}`}
-            label={`${BOARD_STATUS[agentStatus(a().status)].glyph} ${a().name} ${a().kind ?? ""} ${a().context_used != null ? `${Math.round(a().context_used! * 100)}%` : ""}`.trim()}
+            label={`${BOARD_STATUS[statusOf(a())].glyph} ${a().name} ${a().kind ?? ""} ${a().context_used != null ? `${Math.round(a().context_used! * 100)}%` : ""}`.trim()}
             variant="ghost"
             size="sm"
             onPress={() => openAgent(a().name)}

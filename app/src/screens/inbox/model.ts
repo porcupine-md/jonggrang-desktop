@@ -4,7 +4,7 @@
 // an age shows only for a change the app saw; the host sends no timestamps.
 import { signal, type Signal } from "nsh";
 import type { Agent, Pane, Store, TaskSummary } from "../../store";
-import { agentStatus, type AgentStatus } from "../../ui";
+import { resolveAgentStatus, type AgentStatus } from "../../ui";
 
 /** Inbox buckets, in display order. Pinned rows sit above all of them. */
 export type Bucket = "pinned" | "needs" | "approval" | "working" | "done" | "idle";
@@ -84,6 +84,54 @@ export function lastLine(text: string | undefined): string {
   return "";
 }
 
+/** Harness chrome, not something the agent said: Claude Code / codex / pi status
+ * bars, input-box borders, the empty prompt, spinners and update notices. */
+const CHROME_RES: RegExp[] = [
+  /^[\s─━│┃╭╮╰╯┌┐└┘├┤┬┴┼═║╔╗╚╝▔▁\-|+]*$/, // box borders, rules
+  /^[│┃|]\s*[>❯›]?\s*[│┃|]?$/, // empty input box row
+  /^[>❯›]\s*$/, // empty prompt
+  /^[>❯›]\s+(Try ".*"|Ask .*|Type .*)$/, // prompt placeholder
+  /⏵⏵|⏸/, // Claude Code mode line
+  /bypass permissions|accept edits|auto-accept|plan mode|shift\+tab to cycle|\? for shortcuts/i,
+  /auto-update failed|update available|new version available/i,
+  /esc to (interrupt|cancel)|ctrl\+c to (interrupt|stop)/i, // spinners: "✻ Thinking… (esc to interrupt)"
+  /^[✻✽✢✳✶✷✸✹✺·*⠁-⣿◐◓◑◒]\s+\S+(…|\.\.\.)/, // spinner without a hint
+  /context left until auto-compact|tokens? (used|left)|^\d+% context left/i,
+];
+
+/** True for a line that is harness chrome (see CHROME_RES), not output. */
+export function isChromeLine(line: string): boolean {
+  const l = line.trim();
+  return !l || CHROME_RES.some((re) => re.test(l));
+}
+
+/** Strip a leading box border so "│ ● text │" reads as "● text". */
+const unbox = (l: string) => l.replace(/^[│┃]\s?/, "").replace(/\s?[│┃]$/, "").trim();
+
+/** Assistant line: Claude Code "●", codex "•", pi "◆" bullets. */
+const ASSISTANT_RE = /^[●•◆⏺]\s+/;
+/** Lines from the bottom searched for an assistant line or question. */
+const PREVIEW_LOOKBACK = 60;
+const isQuestion = (l: string) => /\?\s*$|\(y\/n\)\s*\??$/i.test(l);
+
+/** The Inbox preview: the last thing the agent said (an assistant line or a
+ * question), skipping harness chrome; else the last non-chrome line. */
+export function previewLine(text: string | undefined): string {
+  if (!text) return "";
+  const lines = text.split("\n");
+  let fallback = "";
+  // Look back over the latest screenful only: an old bullet far up is stale.
+  for (let i = lines.length - 1; i >= Math.max(0, lines.length - PREVIEW_LOOKBACK); i--) {
+    if (isChromeLine(lines[i])) continue;
+    const l = unbox(lines[i]);
+    if (!l || isChromeLine(l)) continue;
+    if (ASSISTANT_RE.test(l)) return l.replace(ASSISTANT_RE, "");
+    if (isQuestion(l)) return l;
+    if (!fallback) fallback = l;
+  }
+  return fallback;
+}
+
 /** The project name the board belongs to (the connection's, else the board's path). */
 export function projectName(store: Store): string | null {
   const explicit = store.currentProject() ?? store.conn().project;
@@ -116,10 +164,10 @@ export function inboxRows(store: Store): InboxRow[] {
 
   for (const a of store.agents()) {
     const pane = paneOf(store, a.name);
-    const status = agentStatus(pane?.agent?.status ?? a.status);
+    const status = resolveAgentStatus(pane?.agent?.status, a.status);
     const approvalTask = reviews.find((t) => t.assignee === a.name) ?? null;
     const task = tasks.find((t) => t.assignee === a.name && t.status !== "done" && t.status !== "cancelled");
-    const out = lastLine(pane ? texts[pane.id] : undefined);
+    const out = previewLine(pane ? texts[pane.id] : undefined);
     const detail = isNeedsYou(status) ? out || STATUS_WORD[status] : out || (task ? `${task.id}: ${task.title}` : "");
     rows.push({
       key: `agent:${a.name}`,
@@ -200,7 +248,7 @@ export function observeStatuses(store: Store, now = Date.now()): { name: string;
   let dirty = false;
   for (const a of store.agents()) {
     const pane = paneOf(store, a.name);
-    const status = agentStatus(pane?.agent?.status ?? a.status);
+    const status = resolveAgentStatus(pane?.agent?.status, a.status);
     const old = prev[a.name];
     if (old && old[0] === status) {
       next[a.name] = old;

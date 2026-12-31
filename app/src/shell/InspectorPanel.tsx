@@ -3,7 +3,7 @@
 import type { Store } from "../store";
 import { itemLabel, type NavItem } from "../screens";
 import { BOARD_STATUS, Inspector, type InspectorField, type Tone } from "../ui";
-import { agentStatus } from "./status";
+import { resolveAgentStatus } from "./status";
 
 interface Section {
   title: string;
@@ -20,7 +20,7 @@ function details(store: Store, item: NavItem | null): { title: string; subtitle?
       if (pane?.cwd) fields.push({ label: "cwd", value: pane.cwd });
       return { title: item.name, subtitle: "shell", sections: [{ title: "Pane", fields }] };
     }
-    const status = BOARD_STATUS[agentStatus(pane?.agent?.status ?? agent.status)];
+    const status = BOARD_STATUS[resolveAgentStatus(pane?.agent?.status, agent.status)];
     const agentFields: InspectorField[] = [{ label: "status", value: `${status.glyph} ${status.label}`, tone: status.tone }];
     if (agent.role) agentFields.push({ label: "role", value: agent.role });
     if (agent.kind) agentFields.push({ label: "harness", value: agent.kind });

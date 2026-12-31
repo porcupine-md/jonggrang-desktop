@@ -1,6 +1,6 @@
 // UI kit: render + basic interactions, through the Gallery entry.
 import { expect, open, test } from "nsh/test";
-import { STATUS_PRIORITY, contextTone, worstStatus, MODE_HINTS, harnessTone } from "./tokens";
+import { STATUS_PRIORITY, contextTone, worstStatus, MODE_HINTS, harnessTone, resolveAgentStatus } from "./tokens";
 
 const desktop = { width: 1200, height: 2400, platform: "linux" as const };
 
@@ -16,6 +16,24 @@ test("pure helpers follow tokens.md §6", () => {
   expect(MODE_HINTS.NAVIGATE[1]).toEqual({ key: "↑/↓", label: "workspace" });
   expect(harnessTone("claude")).toBe("info");
   expect(harnessTone("pi")).toBe("review");
+});
+
+test("resolveAgentStatus: needs-you/blocked > working > done > idle, pane wins ties", () => {
+  // The real-host case: pane program says done, team_status says idle.
+  expect(resolveAgentStatus("done", "idle")).toBe("done");
+  expect(resolveAgentStatus("idle", "done")).toBe("done");
+  expect(resolveAgentStatus("done", "working")).toBe("working");
+  expect(resolveAgentStatus("working", "idle")).toBe("working");
+  expect(resolveAgentStatus("permission", "working")).toBe("blocked");
+  expect(resolveAgentStatus("done", "needs_you")).toBe("needs-you");
+  expect(resolveAgentStatus("idle", "failed")).toBe("error");
+  expect(resolveAgentStatus(undefined, "stopped")).toBe("idle");
+  // A stopped agent is idle whatever its pane last showed.
+  expect(resolveAgentStatus("working", "stopped")).toBe("idle");
+  expect(resolveAgentStatus("running", null)).toBe("working");
+  expect(resolveAgentStatus(null, undefined)).toBe("unknown");
+  // Tie: the pane's word wins.
+  expect(resolveAgentStatus("blocked", "error")).toBe("blocked");
 });
 
 test("renders every component", async () => {

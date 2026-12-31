@@ -1,6 +1,6 @@
 // Store data → what the shell chrome shows (status glyphs, counts, breakpoints).
 import type { Agent, Pane, Store } from "../store";
-import { agentStatus, type AgentStatus } from "../ui";
+import { agentStatus, resolveAgentStatus, type AgentStatus } from "../ui";
 import type { LayoutClass } from "../screens";
 
 /** Window width → layout class (docs/design/README.md §2). */
@@ -10,7 +10,7 @@ export function layoutFor(width: number): LayoutClass {
   return "desktop";
 }
 
-export { agentStatus };
+export { agentStatus, resolveAgentStatus };
 
 /** The inspector docks beside the main view from 1280pt; below it is an overlay. */
 export const INSPECTOR_DOCK_MIN = 1280;
@@ -36,7 +36,7 @@ export function agentEntries(store: Store): AgentEntry[] {
     .agents()
     .map((a) => {
       const pane = panes.find((p) => p.agent?.name === a.name);
-      return { name: a.name, status: agentStatus(pane?.agent?.status ?? a.status), role: a.role, pane, agent: a };
+      return { name: a.name, status: resolveAgentStatus(pane?.agent?.status, a.status), role: a.role, pane, agent: a };
     })
     .sort((x, y) => ORDER[x.status] - ORDER[y.status] || x.name.localeCompare(y.name));
 }

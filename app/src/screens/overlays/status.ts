@@ -1,7 +1,7 @@
 // Agent and pane lookups the overlays need. Status mapping is the shared
-// agentStatus() from src/ui (screens may not import src/shell).
+// resolveAgentStatus() from src/ui (screens may not import src/shell).
 import type { Pane, Store } from "../../store";
-import { agentStatus, type AgentStatus } from "../../ui";
+import { resolveAgentStatus, type AgentStatus } from "../../ui";
 
 export const needsYou = (s: AgentStatus) => s === "blocked" || s === "needs-you" || s === "error";
 
@@ -18,7 +18,7 @@ export function agentRows(store: Store): AgentRow[] {
   const panes = store.panes();
   return store.agents().map((a) => {
     const pane = panes.find((p) => p.agent?.name === a.name);
-    return { name: a.name, status: agentStatus(pane?.agent?.status ?? a.status), role: a.role, kind: a.kind, pane };
+    return { name: a.name, status: resolveAgentStatus(pane?.agent?.status, a.status), role: a.role, kind: a.kind, pane };
   });
 }
 

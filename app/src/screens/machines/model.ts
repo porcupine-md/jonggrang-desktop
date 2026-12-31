@@ -1,7 +1,7 @@
 // Pure helpers of the machines screens: connection state per machine, dates,
 // pairing input parsing. No UI here, so they are easy to test.
 import type { ConnState, Machine, Mode } from "../../store";
-import { agentStatus, type AgentStatus, type ConnectionStatus, type Tone } from "../../ui";
+import { resolveAgentStatus, type AgentStatus, type ConnectionStatus, type Tone } from "../../ui";
 
 /** The §6 connection status of `machine` given the store's one connection. */
 export function machineConn(conn: ConnState, machine: string): ConnectionStatus {
@@ -87,8 +87,10 @@ export function pairedLine(m: Machine): string {
  * Agent status (any harness word) → the ui kit's AgentStatus. The shared
  * agentStatus() maps everything the same except a missing/empty status, which
  * it calls "unknown"; on a machine page an agent with no status is idle, so
- * that one case is kept here.
+ * that one case is kept here. `paneStatus` (the agent's pane program status)
+ * is merged in by the shared resolveAgentStatus() precedence (tokens.md §6).
  */
-export function agentStatusOf(status?: string | null): AgentStatus {
-  return (status ?? "") === "" ? "idle" : agentStatus(status);
+export function agentStatusOf(status?: string | null, paneStatus?: string | null): AgentStatus {
+  if ((status ?? "") === "" && (paneStatus ?? "") === "") return "idle";
+  return resolveAgentStatus(paneStatus, status);
 }
