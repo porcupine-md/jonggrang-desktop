@@ -1,7 +1,10 @@
-// An in-memory host for tests and offline runs (`JG_MOCK=1`): one machine,
-// one project with a small team, two workspaces. Actions change the data
-// and emit the events a real host would. Tests drive it with `emit`,
-// `setPaneText` and `setConn`.
+// An in-memory host for tests and offline runs. Tests use `new MockBackend()`
+// over `mockData()`: one machine, one project with a small team, two
+// workspaces. The app under `JG_MOCK=1` uses `MockBackend.demo()`: the richer
+// host in mock-data/ (two machines, two projects, six agents in every status,
+// long scrollback that grows on a timer). Actions change the data and emit
+// the events a real host would. Tests drive it with `emit`, `setPaneText`
+// and `setConn`.
 
 import type { Backend } from "./backend";
 import type {
@@ -18,6 +21,18 @@ import type {
   TaskSummary,
   Workspace,
 } from "./types";
+import { demoData, type MockExtras } from "./mock-data/demo";
+import { runLive } from "./mock-data/live";
+
+/** Pane scrollback the mock keeps (older lines are dropped). */
+const MAX_PANE_LINES = 3000;
+
+/** The last `n` lines of `text` (a trailing newline does not count as a line). */
+function tail(text: string, n: number): string {
+  const parts = text.split("\n");
+  const end = text.endsWith("\n") ? n + 1 : n;
+  return parts.length > end ? parts.slice(-end).join("\n") : text;
+}
 
 // JSON.stringify(undefined) is undefined, which JSON.parse rejects: void calls
 // (forget, ...) return undefined and must pass through untouched.
@@ -33,7 +48,11 @@ export interface MockData {
   tabs: Tab[];
   panes: Pane[];
   paneText: Record<string, string>;
+  /** Demo-only state (memory, diffs, files, report, prompts, other projects). */
+  extras?: MockExtras;
 }
+
+export { demoData, type MockExtras };
 
 export function mockData(): MockData {
   const tasks: TaskDetail[] = [
@@ -140,9 +159,27 @@ export class MockBackend implements Backend {
   private log: JgEvent[] = [];
   private eventWaiters: Waiter[] = [];
   private resetNext = false;
+  private stopLive: (() => void) | null = null;
 
   constructor(data: MockData = mockData()) {
     this.data = data;
+  }
+
+  /** The demo host (`JG_MOCK=1`): demo data plus the live clock. */
+  static demo(tickMs = 1500): MockBackend {
+    const m = new MockBackend(demoData());
+    m.startLive(tickMs);
+    return m;
+  }
+
+  /** Starts the live clock (panes grow, statuses change); idempotent. */
+  startLive(tickMs = 1500): void {
+    if (!this.stopLive) this.stopLive = runLive(this, tickMs);
+  }
+
+  stopLiveClock(): void {
+    this.stopLive?.();
+    this.stopLive = null;
   }
 
   // --- test controls ---
@@ -161,6 +198,34 @@ export class MockBackend implements Backend {
 
   setPaneText(pane: string, text: string): void {
     this.data.paneText[pane] = text;
+  }
+
+  /** Appends output to a pane (keeps the last MAX_PANE_LINES lines). */
+  appendPane(pane: string, text: string): void {
+    const next = (this.data.paneText[pane] ?? "") + text;
+    this.data.paneText[pane] = tail(next, MAX_PANE_LINES);
+  }
+
+  /**
+   * Sets an agent's status by pane id or agent name, on its pane and its board
+   * entry, and emits `agent_status` (as candi would). Unknown agents are ignored.
+   */
+  setAgentStatus(paneOrAgent: string, status: string, from?: string): void {
+    const pane = this.data.panes.find((p) => p.id === paneOrAgent || p.agent?.name === paneOrAgent);
+    const name = pane?.agent?.name ?? paneOrAgent;
+    const a = this.data.board.agents.find((x) => x.name === name || x.id === name);
+    const prev = pane?.agent?.status ?? a?.status ?? null;
+    if (pane?.agent) pane.agent.status = status;
+    if (a) a.status = status;
+    if (pane) {
+      this.emit({ type: "agent_status", pane: pane.id, tab: pane.tab, workspace: pane.workspace, project: pane.project, status, from: from ?? prev });
+    }
+  }
+
+  /** Sets a task's status and emits the ledger event (`family.action`). */
+  setTaskStatus(id: string, status: string, family: "task" | "review" = "task", action: string = status): void {
+    this.setTask(id, { status });
+    this.ledger(family, action, id, this.data.tasks[id]?.assignee ?? undefined);
   }
 
   setConn(patch: Partial<ConnState>): void {
@@ -190,9 +255,39 @@ export class MockBackend implements Backend {
     if (this.state.state !== "online") throw new Error("not connected");
   }
 
-  private ledger(family: "task" | "review" | "agent" | "lease", action: string, task?: string, agent?: string): void {
+  /** Emits a ledger event, as the host does on every board change. */
+  ledger(family: "task" | "review" | "agent" | "lease", action: string, task?: string, agent?: string): void {
     this.seq += 1;
-    this.emit({ type: "ledger", family, action, kind: `${family}.${action}`, seq: this.seq, task, agent, project: "app" });
+    this.emit({ type: "ledger", family, action, kind: `${family}.${action}`, seq: this.seq, task, agent, project: this.state.project ?? "app" });
+  }
+
+  /** Demo: shows another project's board (boards are kept per project in extras). */
+  private selectProject(project: string | null | undefined): void {
+    const boards = this.data.extras?.boards;
+    if (!boards || !project || !boards[project]) return;
+    const current = this.data.projects.projects.find((p) => p.path === this.data.board.project)?.name;
+    if (!current || current === project) return;
+    boards[current] = { board: this.data.board, tasks: this.data.tasks };
+    this.data.board = boards[project].board;
+    this.data.tasks = boards[project].tasks;
+    delete boards[project];
+  }
+
+  /** Demo: answers a pending permission prompt in `pane` with y (true) or n/esc (false). */
+  private answerPrompt(pane: string, yes: boolean): void {
+    const p = this.data.extras?.prompts[pane];
+    if (!p) return;
+    delete this.data.extras!.prompts[pane];
+    this.appendPane(pane, yes ? p.yes : p.no);
+    this.setAgentStatus(pane, p.after ?? "working");
+  }
+
+  /** Demo: a y/n/esc answer in keys or sent text. */
+  private promptAnswer(input: string): boolean | null {
+    const k = input.trim().toLowerCase();
+    if (k === "y" || k === "yes" || k === "1" || k === "enter") return true;
+    if (k === "n" || k === "no" || k === "esc" || k === "escape" || k === "3") return false;
+    return null;
   }
 
   private setTask(id: string, patch: Partial<TaskSummary>): void {
@@ -252,6 +347,7 @@ export class MockBackend implements Backend {
     if (!this.data.machines.some((m) => m.name === machine || m.id === machine)) {
       throw new Error(`no machine ${machine}`);
     }
+    this.selectProject(project);
     this.setConn({ state: "connecting", attempt: 1, machine, project: project ?? null });
     setTimeout(() => {
       if (this.state.machine === machine && this.state.state === "connecting") {
@@ -271,6 +367,7 @@ export class MockBackend implements Backend {
   }
   setProject(project: string | null) {
     this.calls.push(["setProject", [project]]);
+    this.selectProject(project);
     this.state = { ...this.state, project };
   }
   connState() {
@@ -328,23 +425,50 @@ export class MockBackend implements Backend {
     return this.call("paneRead", [pane, lines, screen], () => {
       const t = this.data.paneText[pane];
       if (t === undefined) throw new Error(`no pane ${pane} in this operator's scope (see pane_list)`);
-      return t;
+      return lines && lines > 0 ? tail(t, lines) : t;
     });
   }
   diff(task?: string, maxBytes?: number) {
-    return this.call("diff", [task, maxBytes], () => `diff --git a/src/login.tsx b/src/login.tsx\n+// ${task ?? "working tree"}\n`);
+    return this.call("diff", [task, maxBytes], () => {
+      const x = this.data.extras;
+      if (x) return x.diffs[task ?? ""] ?? "";
+      return `diff --git a/src/login.tsx b/src/login.tsx\n+// ${task ?? "working tree"}\n`;
+    });
   }
   filesRead(path: string, maxBytes?: number) {
-    return this.call("filesRead", [path, maxBytes], () => `// ${path}\n`);
+    return this.call("filesRead", [path, maxBytes], () => {
+      const x = this.data.extras;
+      if (!x) return `// ${path}\n`;
+      const f = x.files[path];
+      if (f === undefined) throw new Error(`${path}: no such file`);
+      return f;
+    });
   }
   memorySearch(query?: string, path?: string, limit?: number) {
-    return this.call("memorySearch", [query, path, limit], () => [] as unknown);
+    return this.call("memorySearch", [query, path, limit], () => {
+      const x = this.data.extras;
+      if (!x) return [] as unknown;
+      const q = (query ?? "").toLowerCase();
+      const prefix = (path ?? "").replace(/\*.*$/, "");
+      const hits = (x.memory as { title: string; body: string; about: string[] }[]).filter(
+        (n) =>
+          (!q || n.title.toLowerCase().includes(q) || n.body.toLowerCase().includes(q)) &&
+          (!path || n.about.some((a) => a.startsWith(prefix) || prefix.startsWith(a.replace(/\*.*$/, "")))),
+      );
+      return hits.slice(0, limit ?? 10) as unknown;
+    });
   }
   memoryGet(id: string) {
-    return this.call("memoryGet", [id], () => ({ id }) as unknown);
+    return this.call("memoryGet", [id], () => {
+      const x = this.data.extras;
+      if (!x) return { id } as unknown;
+      const n = (x.memory as { id: string }[]).find((m) => m.id === id);
+      if (!n) throw new Error(`no memory node ${id}`);
+      return n as unknown;
+    });
   }
   report(since?: string) {
-    return this.call("report", [since], () => ({ tasks: [], agents: [], totals: {} }) as unknown);
+    return this.call("report", [since], () => this.data.extras?.report ?? ({ tasks: [], agents: [], totals: {} } as unknown));
   }
 
   // --- actions ---
@@ -385,6 +509,7 @@ export class MockBackend implements Backend {
   private agentStatus(agent: string, status: string, action: string) {
     const a = this.data.board.agents.find((x) => x.name === agent || x.id === agent);
     if (!a) throw new Error(`no agent ${agent}`);
+    if (this.data.extras) this.setAgentStatus(a.name, status === "stopped" ? "idle" : status);
     a.status = status;
     this.ledger("agent", action, undefined, a.name);
     return "(ok)" as unknown;
@@ -396,7 +521,14 @@ export class MockBackend implements Backend {
     return this.call("agentRestart", [agent], () => this.agentStatus(agent, "idle", "restart"));
   }
   agentPrompt(agent: string, text: string, wait?: number) {
-    return this.call("agentPrompt", [agent, text, wait], () => "(sent)" as unknown);
+    return this.call("agentPrompt", [agent, text, wait], () => {
+      const pane = this.data.extras && this.data.panes.find((p) => p.agent?.name === agent);
+      if (pane) {
+        this.appendPane(pane.id, `> ${text}\n\n⏺ On it.\n\n✻ Working… (1s · ↑ 120 tokens · esc to interrupt)\n`);
+        if (pane.agent?.status !== "working") this.setAgentStatus(pane.id, "working");
+      }
+      return "(sent)" as unknown;
+    });
   }
   reviewApprove(task: string, note?: string) {
     return this.call("reviewApprove", [task, note], () => {
@@ -414,12 +546,20 @@ export class MockBackend implements Backend {
   }
   paneSend(pane: string, text: string, enter?: boolean) {
     return this.call("paneSend", [pane, text, enter], () => {
-      this.data.paneText[pane] = (this.data.paneText[pane] ?? "") + text + (enter ? "\n" : "");
+      const answer = this.data.extras?.prompts[pane] ? this.promptAnswer(text) : null;
+      if (answer !== null) this.answerPrompt(pane, answer);
+      else this.appendPane(pane, text + (enter ? "\n" : ""));
       return "(ok)" as unknown;
     });
   }
   paneKeys(pane: string, keys: string[]) {
-    return this.call("paneKeys", [pane, keys], () => "(ok)" as unknown);
+    return this.call("paneKeys", [pane, keys], () => {
+      if (this.data.extras?.prompts[pane] && keys.length > 0) {
+        const answer = this.promptAnswer(keys[0]);
+        if (answer !== null) this.answerPrompt(pane, answer);
+      }
+      return "(ok)" as unknown;
+    });
   }
   paneZoom(pane: string, mode?: string) {
     return this.call("paneZoom", [pane, mode], () => "(ok)" as unknown);

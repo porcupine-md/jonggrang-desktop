@@ -15,14 +15,14 @@ import { createStore, type Store, type StoreOptions } from "./store";
 export * from "./types";
 export type { Backend } from "./backend";
 export { nativeBackend, mockRequested } from "./backend";
-export { MockBackend, mockData, kindOf, type MockData } from "./mock";
+export { MockBackend, mockData, demoData, kindOf, type MockData, type MockExtras } from "./mock";
 export { createStore, EVENT_KINDS, UNREAD_STATUSES, type Store, type StoreOptions } from "./store";
 
 let shared: Store | null = null;
 
 /** The app's backend: the mock when `JG_MOCK=1`, else the native core. */
 export function defaultBackend(): Backend {
-  return mockRequested() ? new MockBackend() : nativeBackend();
+  return mockRequested() ? MockBackend.demo() : nativeBackend();
 }
 
 /** The app-wide store, created and started on first use. */
