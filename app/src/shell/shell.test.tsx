@@ -4,7 +4,7 @@ import type { Agent, Pane, Store } from "../store";
 import { boardAgentStatus } from "../screens/board/model";
 import { agentStatusOf } from "../screens/machines/model";
 import { paneStatus as paneHeaderStatus } from "../screens/panes/model";
-import { agentEntries } from "./status";
+import { agentAge, agentEntries } from "./status";
 
 const ENTRY = "./shell.entry.tsx";
 
@@ -390,4 +390,16 @@ test("one agent + pane: sidebar, board strip, machine page and pane header agree
     };
     expect(got).toEqual({ sidebar: c.want, board: c.want, machine: c.want, header: c.want });
   }
+});
+
+test("agent age: team_status last_seen is Unix seconds (ms also accepted)", () => {
+  const now = 1_798_747_516_000;
+  const nowS = now / 1000;
+  const agent = (last_seen: unknown) => ({ name: "w", last_seen }) as unknown as Agent;
+  expect(agentAge(agent(nowS - 240), now)).toBe("4m");
+  expect(agentAge(agent(nowS - 2 * 3600), now)).toBe("2h");
+  expect(agentAge(agent(nowS - 5), now)).toBe("now");
+  expect(agentAge(agent(now - 240_000), now)).toBe("4m");
+  expect(agentAge(agent(undefined), now)).toBe("");
+  expect(agentAge(agent(0), now)).toBe("");
 });

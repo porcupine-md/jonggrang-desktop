@@ -89,9 +89,15 @@ export function agentTaskTitle(store: Store, a: Agent): string | null {
   return t?.title ?? id;
 }
 
-/** `4m`, `2h` since the agent was last seen (team_status `last_seen`, epoch ms); "" when unknown. */
+/** team_status `last_seen` → epoch ms. The host sends Unix seconds; a value already in ms passes through. */
+export function lastSeenMs(v: unknown): number | null {
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return null;
+  return v < 1e12 ? v * 1000 : v;
+}
+
+/** `4m`, `2h` since the agent was last seen (team_status `last_seen`, Unix seconds); "" when unknown. */
 export function agentAge(a: Agent, now = Date.now()): string {
-  const since = typeof a.last_seen === "number" && Number.isFinite(a.last_seen) ? a.last_seen : null;
+  const since = lastSeenMs(a.last_seen);
   if (!since) return "";
   const s = Math.max(0, Math.floor((now - since) / 1000));
   if (s < 30) return "now";
