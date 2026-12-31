@@ -165,8 +165,11 @@ export function createPaneFeed(store: Store) {
         else plain.update(term, text, force);
       },
     } as PaneSource,
-    /** The Terminal palette: ANSI colours as theme tokens. */
-    palette: () => ansiPalette(colorScheme(), (n) => String(token(n as never))),
+    /** The Terminal palette: ANSI colours as theme tokens, drawn on the v3 surface. */
+    palette: () => {
+      const lookup = (n: string) => String(token(n as never));
+      return { ...ansiPalette(colorScheme(), lookup), background: lookup("surface") };
+    },
   };
 }
 

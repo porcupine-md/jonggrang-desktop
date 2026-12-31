@@ -29,3 +29,18 @@ export const CLAUDE_TEXT = [
   pad("  ⏵⏵ bypass permissions on (shift+tab to cycle)", W - 36) + "Context left until auto-compact: 42%",
   "",
 ].join("\n");
+
+/** Claude Code's permission menu at the end of the pane (paneConfirm, the needs-you sheet). */
+export const CLAUDE_MENU = [
+  "● Bash(rm -rf target/ node_modules/.cache)",
+  "╭──────────────────────────────────────────────────╮",
+  "│ Bash command                                     │",
+  "│   rm -rf target/ node_modules/.cache             │",
+  "│                                                  │",
+  "│ Do you want to proceed?                          │",
+  "│ ❯ 1. Yes                                         │",
+  "│   2. Yes, and don't ask again for rm commands    │",
+  "│   3. No, and tell Claude what to do differently  │",
+  "╰──────────────────────────────────────────────────╯",
+  "",
+].join("\n");

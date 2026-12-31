@@ -6,7 +6,7 @@ import { Window } from "nsh/desktop";
 import { MockBackend, setStore } from "../../store";
 import type { NavItem, ShellApi } from "../types";
 import { AgentScreen } from "./index";
-import { CLAUDE_TEXT } from "./fixtures";
+import { CLAUDE_MENU, CLAUDE_TEXT } from "./fixtures";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 50, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 50 };
 export function mountPanes(opts: { host047?: boolean } = {}) {
@@ -59,6 +59,9 @@ function Controls() {
       </View>
       <View testID="ctl-claude" role="button" onPress={() => show(CLAUDE_TEXT)}>
         <Text class="text-foreground">claude</Text>
+      </View>
+      <View testID="ctl-menu" role="button" onPress={() => show(CLAUDE_MENU)}>
+        <Text class="text-foreground">menu</Text>
       </View>
       <View testID="ctl-fail-prompt" role="button" onPress={() => (mock.failures.agentPrompt = "worker-1 is not running")}>
         <Text class="text-foreground">failprompt</Text>

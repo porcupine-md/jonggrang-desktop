@@ -1,25 +1,30 @@
-// Desktop / tablet agent view (README §4.5): header, actions, needs-you
-// callout, the pane's Terminal, composer. Tabs and splits around it are the
-// shell's (app-side layout); ⊟ asks the shell for a split.
+// Desktop / tablet agent pane (v3, design/previews/v3/desktop-main.png): one
+// 28 pt header line (harness, name, muted task · cwd, status, split / zoom / ⋯),
+// a pending confirm inline in that line (amber Needs you, the question, Yes /
+// No) so it never covers the terminal, the full-bleed terminal on surface and
+// a slim prompt line. Display controls, context, Approve, Esc and agent
+// actions are in ⋯. Tabs and splits around it are the shell's.
 import { Clipboard, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import type { Store } from "../../store";
 import {
-  Badge,
-  Button,
-  ContextMeter,
-  IconButton,
-  Menu,
-  Mono,
-  StatusGlyph,
-  TEXT_SIZE,
-  type MenuEntry,
+  ActionButton,
   ConfirmDialog,
-  type ConfirmSpec, errorText } from "../../ui";
+  type ConfirmSpec,
+  errorText,
+  HarnessIcon,
+  Label,
+  Menu,
+  type MenuEntry,
+  Pill,
+  StatusIndicator,
+  v3Status,
+} from "../../ui";
 import type { NavItem, ShellApi } from "../types";
 import type { PaneController } from "./controller";
 import { paneItem, paneLabel, stopSpec } from "./model";
-import { PaneView } from "./PaneView";
+import { HeaderButton } from "./PaneIcons";
+import { createPaneTools, paneDisplay, PaneView } from "./PaneView";
 
 export interface AgentViewProps {
   store: Store;
@@ -28,38 +33,59 @@ export interface AgentViewProps {
   c: PaneController;
 }
 
-const AGENT_MENU: MenuEntry[] = [
-  { id: "restart", label: "Restart Agent" },
-  { id: "stop", label: "Stop Agent…", destructive: true },
-  { id: "zoom", label: "Zoom on Host", separator: true },
-  { id: "copy", label: "Copy Pane Id" },
-];
-const SHELL_MENU: MenuEntry[] = [
-  { id: "zoom", label: "Zoom on Host" },
-  { id: "copy", label: "Copy Pane Id" },
-];
-
 export function AgentView(props: AgentViewProps) {
   const c = props.c;
-  const composerOpen = signal(true);
   const draft = signal("");
   const sending = signal(false);
   const sendError = signal<string | null>(null);
   const confirm = signal<ConfirmSpec | null>(null);
+  const tools = createPaneTools();
   const item = props.item;
-  const where = () => {
+  const canAct = () => props.store.canAct() && !!c.pane();
+  /** The muted part of the header line: task title · cwd (or the shell's title). */
+  const sub = () => {
     const parts: string[] = [];
-    const project = c.pane()?.project ?? (item.kind === "agent" ? item.project : null);
-    if (project) parts.push(project);
-    const machine = item.kind === "agent" ? item.machine ?? props.store.conn().machine : null;
-    if (machine) parts.push(`on ${machine}`);
-    return parts.join(" ");
+    const t = c.task();
+    if (t) parts.push(t.title);
+    else if (c.isAgent()) parts.push("no task");
+    const cwd = c.pane()?.cwd ?? (!c.isAgent() ? c.pane()?.title : null);
+    if (cwd) parts.push(cwd);
+    return parts.join(" · ");
   };
   const splitTargets = (): MenuEntry[] =>
     props.store
       .panes()
       .filter((p) => p.id !== c.pane()?.id && p.kind !== "board")
       .map((p) => ({ id: p.id, label: paneLabel(p) }));
+
+  /** ⋯: display first, then what the agent knows about itself, then actions. */
+  const more = (): MenuEntry[] => {
+    const t = tools;
+    const list: MenuEntry[] = [];
+    const used = c.agent()?.context_used;
+    const model = c.agent()?.model;
+    if (typeof model === "string" && model) list.push({ id: "info-model", label: model, disabled: true });
+    if (typeof used === "number") list.push({ id: "info-context", label: `Context ${Math.round(used * 100)}% used`, disabled: true });
+    if (c.pane()) {
+      const display: MenuEntry[] = [
+        { id: "smaller", label: "Smaller Text", disabled: !t.canShrink() },
+        { id: "larger", label: "Larger Text", disabled: !t.canGrow() },
+        { id: "fit", label: "Fit Width", checked: t.fitting(), disabled: t.wrapping() },
+        { id: "wrap", label: "Wrap Long Lines", checked: paneDisplay.wrap() },
+      ];
+      if (c.feed.mode() === "stream" && c.feed.hasOlder()) display.push({ id: "older", label: "Load Earlier Output", disabled: c.feed.loadingOlder() });
+      list.push(...display.map((m, i) => (i === 0 && list.length ? { ...m, separator: true } : m)));
+    }
+    if (canAct()) {
+      const actions: MenuEntry[] = [];
+      if (c.approvable()) actions.push({ id: "approve", label: `Approve ${c.task()?.id ?? ""}`.trim() });
+      if (c.isAgent()) actions.push({ id: "prompt-esc", label: "Send Esc" }, { id: "restart", label: "Restart Agent" }, { id: "stop", label: "Stop Agent…", destructive: true });
+      else actions.push({ id: "prompt-esc", label: "Send Esc" });
+      actions.push({ id: "copy", label: "Copy Pane Id" });
+      list.push(...actions.map((m, i) => (i === 0 && list.length ? { ...m, separator: true } : m)));
+    }
+    return list;
+  };
 
   const submit = async () => {
     if (sending()) return;
@@ -74,91 +100,84 @@ export function AgentView(props: AgentViewProps) {
     }
   };
   const onMenu = (id: string) => {
-    if (id === "restart") c.restart();
+    if (id === "smaller") tools.smaller();
+    else if (id === "larger") tools.larger();
+    else if (id === "fit") tools.toggleFit();
+    else if (id === "wrap") tools.toggleWrap();
+    else if (id === "older") void c.feed.older().catch(() => {});
+    else if (id === "approve") c.approve();
+    else if (id === "prompt-esc") c.esc();
+    else if (id === "restart") c.restart();
     else if (id === "stop") confirm.set(stopSpec(c.label(), c.task()?.id, c.stop));
-    else if (id === "zoom") c.zoom();
     else if (id === "copy") {
       const p = c.pane();
       if (p) void Clipboard.writeText(p.id);
     }
   };
+  const asking = () => !!c.confirm() && props.store.canAct();
+  const status = () => v3Status(c.status());
 
   return (
-    <View testID="agent-view" class="flex-1 flex-col bg-background">
-      {/* Header (56pt): identity, task line, actions. */}
-      <View testID="agent-header" class="flex-row items-start gap-3 border-b border-border px-4 py-2">
-        <View class="flex-1 flex-col gap-0.5">
-          <View class="flex-row items-center gap-2">
-            <StatusGlyph testID="agent-status" status={c.status()} variant="board" size="lg" />
-            <Text testID="agent-name" class={`${TEXT_SIZE.lg} font-semibold text-foreground`}>{c.label()}</Text>
-            <If when={c.agent()?.kind}>
-              <Badge testID="agent-harness" label={c.agent()!.kind!} tone="accent" />
-            </If>
-            <If when={c.agent()?.role}>
-              <Mono size="xs" tone="muted">{c.agent()!.role!}</Mono>
-            </If>
-            <Mono testID="agent-where" size="xs" tone="muted" truncate>{where()}</Mono>
+    <View testID="agent-view" class="flex-1 flex-col bg-surface">
+      {/* One 28 pt line: identity, muted task · cwd, inline confirm, icon buttons. */}
+      <View testID="agent-header" class="h-7 flex-row items-center gap-2 border-b border-hairline bg-surface pl-3 pr-1.5">
+        <If when={c.agent()?.kind}>
+          <HarnessIcon testID="agent-harness" harness={c.agent()!.kind!} />
+        </If>
+        <Label testID="agent-name" tone="strong" medium>{c.label()}</Label>
+        <If when={!asking()}>
+          <BaseButton
+            testID="agent-task"
+            accessibilityLabel={c.task() ? `Task ${c.task()!.id}` : sub()}
+            onPress={() => props.shell.inspect(item)}
+            class="shrink flex-row items-center rounded-[4px] px-1 hover:bg-raised"
+          >
+            <Label testID="agent-sub" tone="muted" truncate>{sub()}</Label>
+          </BaseButton>
+          <If when={c.approvable()}>
+            <Pill testID="agent-approval" label="Approval" tone="blue" />
+          </If>
+          <If when={status() !== "idle" && status() !== "needs-you"}>
+            <StatusIndicator testID="agent-status" status={status()} showIdle={false} />
+          </If>
+        </If>
+        <If when={asking()}>
+          <View testID="callout" class="flex-1 flex-row items-center gap-2">
+            <Pill label="Needs you" tone="amber" />
+            <Label testID="callout-text" class="flex-1" tone="text" truncate>{c.question() ?? ""}</Label>
+            <ActionButton testID="callout-yes" label="Yes" kind="attention" size="sm" onPress={() => c.answer(true)} />
+            <ActionButton testID="callout-no" label="No" kind="neutral" size="sm" onPress={() => c.answer(false)} />
           </View>
-          <View class="flex-row items-center gap-2">
-            <If
-              when={c.task()}
-              else={
-                <Mono testID="agent-cwd" size="xs" tone="muted" truncate>
-                  {c.isAgent() ? "no task" : c.pane()?.cwd ?? c.pane()?.title ?? ""}
-                </Mono>
-              }
-            >
-              <BaseButton testID="agent-task" accessibilityLabel={`Task ${c.task()!.id}`} onPress={() => props.shell.inspect(item)} class="flex-row items-center gap-1 rounded-sm hover:bg-accent">
-                <Mono size="xs" tone="accent">{c.task()!.id}</Mono>
-                <Mono size="xs" tone="subtext" truncate>{`— ${c.task()!.title}`}</Mono>
-              </BaseButton>
-            </If>
-            <If when={c.phrase()}>
-              <Mono testID="agent-phrase" size="xs" tone={c.status() === "working" ? "info" : c.approvable() || c.question() ? "error" : "muted"}>
-                {`· ${c.phrase()}`}
-              </Mono>
-            </If>
-            <If when={typeof c.agent()?.context_used === "number"}>
-              <ContextMeter testID="agent-context" used={c.agent()!.context_used!} />
-            </If>
-          </View>
-        </View>
-        <If when={props.store.canAct() && c.pane()}>
-          <View testID="agent-actions" class="flex-row items-center gap-1.5">
-            <If when={c.approvable()}>
-              <Button testID="action-approve" label="Approve" variant="primary" size="sm" busy={props.store.pending().includes(`reviewApprove:${c.task()?.id}`)} onPress={c.approve} />
-            </If>
-            <Button testID="action-prompt" label={c.isAgent() ? "Prompt…" : "Send…"} variant={c.approvable() ? "secondary" : "primary"} size="sm" onPress={() => composerOpen.set(!composerOpen())} />
-            <Button testID="action-esc" label="Esc" variant="outline" size="sm" onPress={c.esc} />
+        </If>
+        <If when={!asking()}>
+          <View class="flex-1" />
+        </If>
+        <View testID="agent-tools" class="flex-row items-center gap-0.5">
+          <If when={splitTargets().length > 0}>
             <Menu
               testID="split-menu"
-              trigger={<IconButton testID="action-split" icon="⊟" label="Split right with…" size="sm" />}
+              trigger={<HeaderButton testID="action-split" icon="split" label="Split right with…" />}
               items={splitTargets()}
               onSelect={(id) => {
                 const p = props.store.panes().find((x) => x.id === id);
                 if (p) props.shell.open(paneItem(p, item), "split");
               }}
             />
-            <Menu testID="agent-menu" trigger={<IconButton testID="action-more" icon="⋯" label="More" size="sm" />} items={c.isAgent() ? AGENT_MENU : SHELL_MENU} onSelect={onMenu} />
-          </View>
-        </If>
-      </View>
-
-      {/* Needs-you callout (G3 fallback: a `(y/n)` last line). */}
-      <If when={c.question() && props.store.canAct()}>
-        <View testID="callout" class="mx-3 mt-3 flex-row items-center gap-3 rounded-(--radius) border border-destructive bg-err/10 px-3 py-2">
-          <StatusGlyph status="needs-you" variant="board" />
-          <Mono testID="callout-text" class="flex-1" truncate>{c.question() ?? ""}</Mono>
-          <Button testID="callout-yes" label="Yes" keyHint="y" variant="primary" size="sm" onPress={() => c.answer(true)} />
-          <Button testID="callout-no" label="No" keyHint="n" variant="outline" size="sm" onPress={() => c.answer(false)} />
+          </If>
+          <If when={canAct()}>
+            <HeaderButton testID="action-zoom" icon="zoom" label="Zoom pane on host" onPress={c.zoom} />
+          </If>
+          <If when={more().length > 0}>
+            <Menu testID="agent-menu" trigger={<HeaderButton testID="action-more" icon="more" label="More" />} items={more()} onSelect={onMenu} />
+          </If>
         </View>
-      </If>
+      </View>
 
       <If
         when={c.pane()}
         else={
           <View testID="agent-nopane" class="flex-1 items-center justify-center p-6">
-            <Mono tone="muted">{`${c.label()} has no pane on this host right now.`}</Mono>
+            <Label tone="muted">{`${c.label()} has no pane on this host right now.`}</Label>
           </View>
         }
       >
@@ -167,32 +186,30 @@ export function AgentView(props: AgentViewProps) {
           cols={c.feed.mode() === "stream" ? c.feed.cols() : undefined}
           revision={c.feed.revision()}
           palette={c.feed.palette()}
-          onOlder={() => void c.feed.older().catch(() => {})}
-          hasOlder={c.feed.mode() === "stream" && c.feed.hasOlder()}
-          loadingOlder={c.feed.loadingOlder()}
+          tools={tools}
           feedMode={c.feed.mode()}
         />
       </If>
 
-      {/* Composer: one paste then Enter. */}
-      <If when={composerOpen() && props.store.canAct() && c.pane()}>
-        <View testID="composer" class="flex-row items-end gap-2 border-t border-border bg-card px-3 py-2">
-          <Text class={`${TEXT_SIZE.sm} text-muted-foreground`}>✎</Text>
+      {/* Slim prompt line: Enter sends (agent_prompt, or pane_send + Enter for a shell). */}
+      <If when={canAct()}>
+        <View testID="composer" class="h-8 flex-row items-center gap-2 border-t border-hairline bg-surface px-3">
+          <Text class="font-mono text-[13px] leading-[18px] text-faint">›</Text>
           <Input
             testID="composer-input"
-            class={`flex-1 font-mono ${TEXT_SIZE.sm} text-foreground`}
-            multiline
-            submitBehavior="submit"
+            class="flex-1 font-mono text-[13px] leading-[18px] text-foreground"
             placeholder={`${c.isAgent() ? "Prompt" : "Send to"} ${c.label()}…`}
             value={draft()}
             onChange={(e) => draft.set(e.value)}
             onSubmit={() => void submit()}
           />
-          <Button testID="composer-send" label="Send" keyHint="⏎" variant="primary" size="sm" busy={sending()} disabled={!draft().trim()} onPress={() => void submit()} />
+          <If when={draft().trim() || sending()}>
+            <ActionButton testID="composer-send" label="Send" trailing="⏎" kind="ghost" size="sm" busy={sending()} onPress={() => void submit()} />
+          </If>
         </View>
       </If>
-      <If when={sendError() && composerOpen() && c.pane()}>
-        <Mono testID="composer-error" class="bg-card px-3 pb-2" size="xs" tone="error">{`✖ ${sendError()}`}</Mono>
+      <If when={sendError() && canAct()}>
+        <Label testID="composer-error" class="bg-surface px-3 pb-1.5" size="sm" tone="red">{`✖ ${sendError()}`}</Label>
       </If>
 
       <ConfirmDialog spec={confirm()} onClose={() => confirm.set(null)} />

@@ -2,10 +2,16 @@
 // mobile live pane (key bar, compose sheet, swipe, pane map), terminal input parsing.
 import { expect, open, test } from "nsh/test";
 import { CLAUDE_COLS, CLAUDE_TEXT } from "./fixtures";
-import { coalesce, parseTerminalData, resolvePane, taskOf, yesNoPrompt } from "./model";
+import { CLAUDE_MENU } from "./fixtures";
+import { coalesce, paneConfirm, parseTerminalData, resolvePane, taskOf, yesNoPrompt } from "./model";
 import { contentCols, fitFontSize, lineCols } from "./PaneView";
 
 const ENTRY = "./panes.entry.tsx";
+/** Opens the desktop pane's ⋯ menu and picks an entry. */
+const desktopMenu = async (app: Awaited<ReturnType<typeof open>>, id: string) => {
+  await app.press("id:action-more");
+  await app.press(`id:agent-menu-${id}`);
+};
 const calls = async (app: Awaited<ReturnType<typeof open>>) => {
   await app.press("id:ctl-calls");
   const log = app.texts("id:shell-log").join("\n").split("\n");
@@ -20,6 +26,21 @@ test("terminal input: keys immediately, text batched, pastes as text", () => {
   expect(coalesce([{ text: "a" }, { text: "b" }, { key: "enter" }])).toEqual([{ text: "ab" }, { key: "enter" }]);
   expect(yesNoPrompt("x\n> Allow edit? (y/n)\n")).toBe("> Allow edit? (y/n)");
   expect(yesNoPrompt("done\n")).toBe(null);
+});
+
+test("confirms: a (y/n) line, or Claude Code's numbered menu with its keys", () => {
+  expect(paneConfirm("x\n> Allow edit? (y/n)\n")).toEqual({ question: "> Allow edit? (y/n)", yes: "y", no: "n", noHint: "No sends n" });
+  const menu = paneConfirm(CLAUDE_MENU)!;
+  expect(menu.question).toBe("Do you want to proceed?");
+  expect(menu.yes).toBe("1");
+  expect(menu.no).toBe("esc");
+  expect(menu.always).toEqual({ key: "2", label: "Always allow rm" });
+  // A menu without a "don't ask again" choice offers no Always allow.
+  const two = paneConfirm("Do you want to make this edit?\n❯ 1. Yes\n  2. No, tell Claude\n")!;
+  expect(two.always).toBe(undefined);
+  expect(two.yes).toBe("1");
+  expect(paneConfirm("Do you want to proceed?\nmaybe later\n")).toBe(null);
+  expect(paneConfirm("all done\n")).toBe(null);
 });
 
 test("model: pane and task resolution", () => {
@@ -40,25 +61,32 @@ test("model: pane and task resolution", () => {
   expect(taskOf(tasks, "nobody")).toBe(null);
 });
 
-test("desktop: header, approve, callout, esc, composer, split", async () => {
+test("desktop: one-line header, inline confirm, ⋯ approve / esc, composer, split", async () => {
   const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
-  await app.waitFor("id:agent-actions");
+  await app.waitFor("id:agent-tools");
   expect(app.shows("id:screen-panes")).toBe(true);
   expect(app.shows("id:live-pane")).toBe(false);
   expect(app.texts("id:agent-name")).toContain("worker-1");
-  expect(app.texts("id:agent-header").join(" ")).toContain("api-auth");
-  expect(app.texts("id:agent-header").join(" ")).toContain("awaiting approval");
   expect(app.shows("id:agent-harness")).toBe(true);
-  // Pane content (polled) and the y/n callout.
+  // No floating display bar and no action row: split / zoom / ⋯ only.
+  expect(app.shows("id:pane-tools")).toBe(false);
+  expect(app.shows("id:action-zoom")).toBe(true);
+  // The y/n confirm sits inline in the header (it replaces the task line meanwhile).
   await app.waitFor("id:callout");
   expect(app.texts("id:callout-text").join(" ")).toContain("(y/n)");
+  expect(app.shows("id:agent-sub")).toBe(false);
   await app.press("id:callout-yes");
-  await app.press("id:action-esc");
-  await app.press("id:action-approve");
+  await app.press("id:callout-no");
+  await desktopMenu(app, "prompt-esc");
+  await desktopMenu(app, "approve");
   let log = await calls(app);
   expect(log).toContain('paneKeys(["w1:p2",["y"]])');
+  expect(log).toContain('paneKeys(["w1:p2",["n"]])');
   expect(log).toContain('paneKeys(["w1:p2",["esc"]])');
   expect(log).toContain('reviewApprove(["api-auth"');
+  // Zoom → pane_zoom on the host.
+  await app.press("id:action-zoom");
+  expect(await calls(app)).toContain("paneZoom");
   // Composer → agent_prompt.
   await app.type("id:composer-input", "run the tests");
   await app.press("id:composer-send");
@@ -68,36 +96,88 @@ test("desktop: header, approve, callout, esc, composer, split", async () => {
   await app.press("id:action-split");
   await app.press("label:lead");
   expect(app.texts("id:shell-log").join("\n")).toContain("open:lead:split");
-  // Task click → inspector.
+  // Without a confirm the header shows the muted task title · cwd; a click opens the inspector.
+  await app.press("id:ctl-text");
+  await app.waitFor("id:agent-sub");
+  expect(app.shows("id:callout")).toBe(false);
+  // (api-auth was approved above, so worker-1's task is now login-form.)
+  expect(app.texts("id:agent-sub").join(" ")).toContain("Login form");
   await app.press("id:agent-task");
   expect(app.texts("id:shell-log").join("\n")).toContain("inspect:agent");
 });
 
+test("desktop: Claude Code's menu confirms inline; No sends esc", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
+  await app.waitFor("id:agent-tools");
+  await app.press("id:ctl-menu");
+  await app.waitUntil(() => app.texts("id:callout-text").join("") === "Do you want to proceed?");
+  await app.press("id:callout-yes");
+  await app.press("id:callout-no");
+  const log = await calls(app);
+  expect(log).toContain('paneKeys(["w1:p2",["1"]])');
+  expect(log).toContain('paneKeys(["w1:p2",["esc"]])');
+});
+
 test("desktop: read-only hides every action", async () => {
   const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
-  await app.waitFor("id:agent-actions");
+  await app.waitFor("id:action-zoom");
   await app.press("id:ctl-readonly");
-  await app.waitFor("id:agent-header");
-  expect(app.shows("id:agent-actions")).toBe(false);
+  await app.waitUntil(() => !app.shows("id:action-zoom"));
+  expect(app.shows("id:agent-header")).toBe(true);
   expect(app.shows("id:composer")).toBe(false);
   expect(app.shows("id:callout")).toBe(false);
 });
 
-test("phone: live pane, key bar, compose sheet, swipe and pane map", async () => {
+/** The phone opens on a (y/n) confirm: answer it so its sheet closes. */
+const answerSheet = async (app: Awaited<ReturnType<typeof open>>) => {
+  await app.waitFor("id:needs-yes");
+  await app.press("id:needs-yes");
+  await app.waitUntil(() => !app.shows("id:needs-yes"));
+};
+
+test("phone: title, banner + needs-you sheet, key capsule, prompt line, compose, swipe, pane map", async () => {
   const app = await open(ENTRY, { width: 390, height: 844 });
-  await app.waitFor("id:keybar");
+  await app.waitFor("id:keys");
   expect(app.shows("id:live-pane")).toBe(true);
   expect(app.shows("id:agent-view")).toBe(false);
-  expect(app.texts("id:live-name")).toContain("worker-1");
-  // Key bar: Esc, sticky Ctrl + arrow.
-  await app.press("id:keybar-esc");
-  await app.press("id:keybar-ctrl");
-  await app.press("id:keybar-up");
+  // Centred title: the task, then agent · project · machine.
+  expect(app.texts("id:live-title").join("")).toBe("Auth API");
+  expect(app.texts("id:live-name").join("")).toBe("worker-1 · app · devbox");
+  // Needs you: amber banner and the sheet; a y/n confirm offers no Always allow.
+  expect(app.shows("id:live-banner")).toBe(true);
+  await app.waitFor("id:needs-yes");
+  expect(app.texts("id:needs-question").join("")).toContain("(y/n)");
+  expect(app.shows("id:needs-always")).toBe(false);
+  await answerSheet(app);
+  // The banner reopens it.
+  await app.press("id:live-banner");
+  await app.waitFor("id:needs-no");
+  await app.press("id:needs-no");
+  await app.waitUntil(() => !app.shows("id:needs-no"));
   let log = await calls(app);
+  expect(log).toContain('paneKeys(["w1:p2",["y"]])');
+  expect(log).toContain('paneKeys(["w1:p2",["n"]])');
+  // Key capsule: esc, sticky ctrl + tab, ⇧tab, ^C.
+  await app.press("id:keys-esc");
+  await app.press("id:keys-ctrl");
+  await app.press("id:keys-tab");
+  await app.press("id:keys-shift+tab");
+  await app.press("id:keys-ctrl+c");
+  log = await calls(app);
   expect(log).toContain('paneKeys(["w1:p2",["esc"]])');
-  expect(log).toContain('paneKeys(["w1:p2",["ctrl+up"]])');
+  expect(log).toContain('paneKeys(["w1:p2",["ctrl+tab"]])');
+  expect(log).toContain('paneKeys(["w1:p2",["shift+tab"]])');
+  expect(log).toContain('paneKeys(["w1:p2",["ctrl+c"]])');
+  // Prompt line + round send → agent_prompt.
+  await app.type("id:live-prompt-input", "next step");
+  await app.press("id:live-send");
+  log = await calls(app);
+  expect(log).toContain('agentPrompt(["worker-1","next step"');
+  // ‹ back asks the shell.
+  await app.press("id:live-back");
+  expect(app.texts("id:shell-log").join("\n")).toContain("back");
   // Compose sheet → agent_prompt.
-  await app.press("id:keybar-compose");
+  await app.press("id:keys-compose");
   await app.waitFor("id:compose-input");
   await app.type("id:compose-input", "hello");
   await app.press("id:compose-send");
@@ -105,17 +185,30 @@ test("phone: live pane, key bar, compose sheet, swipe and pane map", async () =>
   expect(log).toContain('agentPrompt(["worker-1","hello"');
   // Swipe the header left → next pane of the tab (worker-2).
   await app.drag("id:live-header", { x: -150, y: 0 });
-  expect(app.texts("id:live-name")).toContain("worker-2");
+  expect(app.texts("id:live-name").join("")).toContain("worker-2");
   // Pane map → lead.
   await app.press("id:live-map");
   await app.waitFor("id:map-w1-p1");
   await app.press("id:map-w1-p1");
-  expect(app.texts("id:live-name")).toContain("lead");
+  expect(app.texts("id:live-name").join("")).toContain("lead");
+});
+
+test("phone: Claude Code's menu offers Always allow in the sheet", async () => {
+  const app = await open(ENTRY, { width: 390, height: 844 });
+  await answerSheet(app);
+  await app.press("id:ctl-menu");
+  await app.waitFor("id:needs-always");
+  expect(app.texts("id:needs-question").join("")).toBe("Do you want to proceed?");
+  expect(app.texts("id:needs-always").join("")).toContain("Always allow rm");
+  expect(app.texts("id:needs-tell").join("")).toContain("No sends esc");
+  await app.press("id:needs-always");
+  await app.waitUntil(() => !app.shows("id:needs-always"));
+  expect(await calls(app)).toContain('paneKeys(["w1:p2",["2"]])');
 });
 
 test("desktop: Stop Agent… confirms first; cancel keeps the agent", async () => {
   const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
-  await app.waitFor("id:agent-actions");
+  await app.waitFor("id:agent-tools");
   await app.press("id:action-more");
   await app.press("label:Stop Agent…");
   await app.waitFor("id:confirm-dialog");
@@ -146,7 +239,8 @@ test("desktop: a refused prompt shows the error and keeps the draft", async () =
 
 test("phone: Stop agent… confirms; a refused compose shows the error", async () => {
   const app = await open(ENTRY, { width: 390, height: 844 });
-  await app.waitFor("id:keybar");
+  await app.waitFor("id:keys");
+  await answerSheet(app);
   await app.press("id:live-more");
   await app.press("label:Stop agent…");
   await app.waitFor("id:confirm-dialog");
@@ -161,7 +255,7 @@ test("phone: Stop agent… confirms; a refused compose shows the error", async (
   expect(await calls(app)).toContain('agentStop(["worker-1"');
   // Compose sheet with a refused prompt: the sheet stays open with the error.
   await app.press("id:ctl-fail-prompt");
-  await app.press("id:keybar-compose");
+  await app.press("id:keys-compose");
   await app.waitFor("id:compose-input");
   await app.type("id:compose-input", "hello");
   await app.press("id:compose-send");
@@ -188,7 +282,8 @@ test("no-wrap model: columns and the fit font size", () => {
 
 test("phone: wide Claude Code output scrolls sideways instead of wrapping; A−/A+ and Fit", async () => {
   const app = await open(ENTRY, { width: 390, height: 844 });
-  await app.waitFor("id:keybar");
+  await app.waitFor("id:keys");
+  await answerSheet(app);
   await app.press("id:ctl-claude");
   await app.waitUntil(() => (grid(app)?.cols ?? 0) >= CLAUDE_COLS);
   let g = grid(app)!;
@@ -200,34 +295,60 @@ test("phone: wide Claude Code output scrolls sideways instead of wrapping; A−/
   expect(app.shows("id:pane-wrap")).toBe(false); // wrap is desktop-only
   // The prompt line is the last one.
   expect(app.texts("id:pane-last").join("")).toContain("⏵⏵ bypass permissions");
-  await app.press("id:pane-larger");
+  // Display controls live in the title's menu on a phone, never over the terminal.
+  expect(app.shows("id:pane-tools")).toBe(false);
+  const menu = async (id: string) => {
+    await app.press("id:live-more");
+    await app.press(`id:live-menu-${id}`);
+  };
+  await menu("larger");
   await app.waitUntil(() => grid(app)?.font === 13);
-  await app.press("id:pane-smaller");
-  await app.press("id:pane-smaller");
+  await menu("smaller");
+  await menu("smaller");
   await app.waitUntil(() => grid(app)?.font === 11);
   // Fit: smaller font, still every column, no wider than the pane.
-  await app.press("id:pane-fit");
+  await menu("fit");
   await app.waitUntil(() => grid(app)?.mode === "fit");
   await app.waitUntil(() => (grid(app)?.font ?? 99) < 11 && (grid(app)?.cols ?? 0) >= CLAUDE_COLS);
   expect(app.layout("id:pane-terminal")!.width).toBeLessThan(391);
-  await app.press("id:pane-fit");
+  await menu("fit");
   await app.waitUntil(() => grid(app)?.mode === "scroll");
-  await app.press("id:pane-larger"); // back to the default step for later tests
+  await menu("larger"); // back to the default step for later tests
 });
 
 test("desktop: no wrap by default; Wrap fits the grid to a narrower pane", async () => {
   const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
-  await app.waitFor("id:agent-actions");
+  await app.waitFor("id:agent-tools");
   await app.press("id:ctl-claude");
   await app.waitUntil(() => (grid(app)?.cols ?? 0) >= CLAUDE_COLS);
   expect(grid(app)!.mode).toBe("scroll");
-  // A pane narrower than the content: wrap on → the grid is the pane's width.
+  // A pane narrower than the content: wrap on (⋯) → the grid is the pane's width.
   await app.setViewport(700, 800);
-  await app.waitFor("id:pane-wrap");
-  await app.press("id:pane-wrap");
+  await app.waitFor("id:action-more");
+  await desktopMenu(app, "wrap");
   await app.waitUntil(() => grid(app)?.mode === "wrap" && (grid(app)?.cols ?? 999) < CLAUDE_COLS);
-  await app.press("id:pane-wrap");
+  await desktopMenu(app, "wrap");
   await app.waitUntil(() => grid(app)?.mode === "scroll" && (grid(app)?.cols ?? 0) >= CLAUDE_COLS);
+});
+
+test("desktop: the header is one 28 pt line; the confirm is inside it, never over the terminal", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
+  await app.waitFor("id:callout");
+  await app.waitUntil(() => (app.layout("id:pane-room")?.height ?? 0) > 0);
+  const header = app.layout("id:agent-header")!;
+  const room = app.layout("id:pane-room")!;
+  const callout = app.layout("id:callout")!;
+  expect(Math.round(header.height)).toBe(28);
+  // The confirm is in the header line, above the terminal's box.
+  expect(callout.y).toBeGreaterThanOrEqual(header.y);
+  expect(callout.y + callout.height).toBeLessThanOrEqual(header.y + header.height + 0.5);
+  expect(header.y + header.height).toBeLessThanOrEqual(room.y + 0.5);
+  // The composer is a slim line under the terminal.
+  const composer = app.layout("id:composer")!;
+  expect(Math.round(composer.height)).toBeLessThanOrEqual(33);
+  expect(composer.y).toBeGreaterThanOrEqual(room.y + room.height - 0.5);
+  // The terminal is never taller than the box it is drawn in.
+  await app.waitUntil(() => (app.layout("id:pane-terminal")?.height ?? 9999) <= (app.layout("id:pane-room")?.height ?? 0) + 0.5);
 });
 
 test("keymap from key_names: a key the host cannot name goes as its raw sequence", () => {
@@ -250,11 +371,13 @@ test("stream: live pane over the stream, marked seen, older output paged in", as
   await app.press("id:ctl-text");
   await app.waitUntil(() => app.texts("id:pane-last").join("").includes("all tests pass"));
   // Older output: pane_read with an offset past what the stream gave; an empty page hides the button.
-  await app.waitFor("id:pane-older");
-  await app.press("id:pane-older");
-  await app.waitUntil(() => !app.shows("id:pane-older"));
+  await desktopMenu(app, "older");
   log = await calls(app);
   expect(log).toMatch(/paneReadAnsi\(\["w1:p2",\{"offset":\d+,"lines":200,"ansi":true\}\]\)/);
+  // The empty page hides the entry.
+  await app.press("id:action-more");
+  await app.waitFor("id:agent-menu-wrap");
+  expect(app.shows("id:agent-menu-older")).toBe(false);
 });
 
 test("0.47 host: the stream is refused, the view polls pane_read", async () => {
@@ -264,5 +387,7 @@ test("0.47 host: the stream is refused, the view polls pane_read", async () => {
   await app.press("id:ctl-text");
   await app.waitUntil(() => app.texts("id:pane-last").join("").includes("all tests pass"));
   expect(await calls(app)).toContain('paneRead(["w1:p2"');
-  expect(app.shows("id:pane-older")).toBe(false);
+  await app.press("id:action-more");
+  await app.waitFor("id:agent-menu-wrap");
+  expect(app.shows("id:agent-menu-older")).toBe(false);
 });

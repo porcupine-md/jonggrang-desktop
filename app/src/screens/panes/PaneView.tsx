@@ -10,13 +10,13 @@
 // No wrap: pane_read lines are as wide as the host's terminal (120+ columns),
 // and the Terminal sizes its grid to its own width, so a 390 pt phone would
 // wrap them and break box drawing. The Terminal is therefore as wide as the
-// widest line (plus slack) inside a horizontal Scroll; A−/A+, a pinch or Fit
-// change the font size instead. It follows the end, so the prompt stays in
+// widest line (plus slack) inside a horizontal Scroll; the ⋯ menu's text
+// size and Fit, or a pinch, change the font size instead. It follows the end, so the prompt stays in
 // view. On desktop (`allowWrap`) the user may turn wrap on: the Terminal then
 // fills the pane and wraps only lines wider than it.
 import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { Terminal, type TerminalPalette, type TerminalRef } from "nsh/base";
-import { IconButton, TEXT_SIZE } from "../../ui";
+import { TEXT_SIZE } from "../../ui";
 import { TERMINAL_FONT } from "./fonts";
 import { charCells } from "./vt";
 
@@ -96,21 +96,53 @@ export interface PaneViewProps {
   testID?: string;
   /** Offer the wrap toggle (desktop). Without it lines never wrap. */
   allowWrap?: boolean;
-  /** Touch-sized display controls (phone). */
-  touch?: boolean;
   /** The host pane's columns (pane stream): the grid is this wide, not the widest line. */
   cols?: number;
   /** Changes whenever the source has something new to draw (pane stream). */
   revision?: number;
   /** Terminal colours (ANSI colours as theme tokens). */
   palette?: TerminalPalette;
-  /** Loads older output (pane_read paging); the button shows while `hasOlder`. */
-  onOlder?: () => void;
-  hasOlder?: boolean;
-  loadingOlder?: boolean;
   /** Where the content comes from (stream / poll), for tests. */
   feedMode?: string;
+  /** Receives the view's font size and mode, for display controls drawn elsewhere (the ⋯ menu). */
+  tools?: PaneTools;
+  /** Receives the Terminal's handle (focus for the phone's keyboard button). */
+  onTerminal?: (ref: TerminalRef) => void;
 }
+
+/** What the display controls need from one PaneView: its font size and mode. */
+interface PaneToolsState {
+  fontSize: number;
+  base: number;
+  fitting: boolean;
+  wrapping: boolean;
+}
+
+/**
+ * The display controls' handle on a PaneView. The controls live in a ⋯ menu
+ * (desktop pane header, phone title menu), never over the terminal's text.
+ */
+export function createPaneTools() {
+  const state = signal<PaneToolsState>({ fontSize: 13, base: 13, fitting: false, wrapping: false });
+  const setSize = (size: number) => {
+    paneDisplay.fit.set(false);
+    paneDisplay.step.set(Math.round(clamp(size, FONT_MIN, FONT_MAX)) - state().base);
+  };
+  return {
+    state,
+    fontSize: () => state().fontSize,
+    fitting: () => state().fitting,
+    wrapping: () => state().wrapping,
+    setSize,
+    canShrink: () => state().fitting || state().fontSize > FONT_MIN,
+    canGrow: () => state().fitting || state().fontSize < FONT_MAX,
+    smaller: () => setSize(state().fontSize - 1),
+    larger: () => setSize(state().fontSize + 1),
+    toggleFit: () => paneDisplay.fit.set(!paneDisplay.fit()),
+    toggleWrap: () => paneDisplay.wrap.set(!paneDisplay.wrap()),
+  };
+}
+export type PaneTools = ReturnType<typeof createPaneTools>;
 
 export function PaneView(props: PaneViewProps) {
   const source = props.source ?? plainTextSource();
@@ -136,6 +168,11 @@ export function PaneView(props: PaneViewProps) {
   );
 
   effect(() => {
+    const st = { fontSize: fontSize(), base: base(), fitting: fitting(), wrapping: wrapping() };
+    props.tools?.state.set(st);
+  });
+
+  effect(() => {
     const t = term();
     const text = props.text;
     void props.revision;
@@ -151,7 +188,7 @@ export function PaneView(props: PaneViewProps) {
   return (
     <View
       testID={id}
-      class="flex-1 bg-background p-3"
+      class="flex-1 overflow-hidden bg-surface px-3 py-1"
       onPinchEnd={(e) => setSize(fontSize() * e.scale)}
       onPinch={(e) => {
         if (e.phase === "start") pinch = 1;
@@ -159,11 +196,17 @@ export function PaneView(props: PaneViewProps) {
         if (e.phase === "end") setSize(fontSize() * pinch);
       }}
     >
-      <View class="flex-1" onLayout={(e) => room.set({ w: e.bounds.size.width, h: e.bounds.size.height })}>
-        <Scroll testID={`${id}-scroll`} horizontal zoomable={false} scrollable={!wrapping()} class="flex-1">
+      {/* The Scroll is absolute so the Terminal's height never props this box open:
+          when a banner or prompt line appears around it, the box shrinks and the
+          terminal follows, instead of keeping its old height under the card. */}
+      <View testID={`${id}-room`} class="flex-1 overflow-hidden" onLayout={(e) => room.set({ w: e.bounds.size.width, h: e.bounds.size.height })}>
+        <Scroll testID={`${id}-scroll`} horizontal zoomable={false} scrollable={!wrapping()} class="absolute inset-0">
           <Terminal
             testID={`${id}-terminal`}
-            ref={(r: TerminalRef) => term.set(r)}
+            ref={(r: TerminalRef) => {
+              term.set(r);
+              props.onTerminal?.(r);
+            }}
             style={{ width: width(), height: room().h }}
             fontFamily={TERMINAL_FONT}
             palette={props.palette}
@@ -181,55 +224,6 @@ export function PaneView(props: PaneViewProps) {
             }}
           />
         </Scroll>
-      </View>
-
-      <View testID={`${id}-tools`} class="absolute right-4 top-4 flex-row gap-0.5 rounded-sm border border-border bg-card p-0.5">
-        <IconButton
-          testID={`${id}-smaller`}
-          icon="A−"
-          label="Smaller text"
-          size={props.touch ? "md" : "sm"}
-          disabled={!fitting() && fontSize() <= FONT_MIN}
-          onPress={() => setSize(fontSize() - 1)}
-        />
-        <IconButton
-          testID={`${id}-larger`}
-          icon="A+"
-          label="Larger text"
-          size={props.touch ? "md" : "sm"}
-          disabled={!fitting() && fontSize() >= FONT_MAX}
-          onPress={() => setSize(fontSize() + 1)}
-        />
-        <If when={!wrapping()}>
-          <IconButton
-            testID={`${id}-fit`}
-            icon="⇔"
-            label="Fit width"
-            size={props.touch ? "md" : "sm"}
-            selected={paneDisplay.fit()}
-            onPress={() => paneDisplay.fit.set(!paneDisplay.fit())}
-          />
-        </If>
-        <If when={props.onOlder && props.hasOlder}>
-          <IconButton
-            testID={`${id}-older`}
-            icon="⇞"
-            label="Load earlier output"
-            size={props.touch ? "md" : "sm"}
-            disabled={!!props.loadingOlder}
-            onPress={() => props.onOlder?.()}
-          />
-        </If>
-        <If when={props.allowWrap}>
-          <IconButton
-            testID={`${id}-wrap`}
-            icon="↩"
-            label="Wrap long lines"
-            size={props.touch ? "md" : "sm"}
-            selected={paneDisplay.wrap()}
-            onPress={() => paneDisplay.wrap.set(!paneDisplay.wrap())}
-          />
-        </If>
       </View>
 
       {/* The last line for screen readers and tests (the Terminal's cells are not text views). */}

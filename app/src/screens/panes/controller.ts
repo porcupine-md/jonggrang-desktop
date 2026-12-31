@@ -10,12 +10,12 @@ import {
   agentOf,
   coalesce,
   paneStatus,
+  paneConfirm,
   parseTerminalData,
   resolvePane,
   siblings,
   statusPhrase,
   taskOf,
-  yesNoPrompt,
   type PaneInput,
 } from "./model";
 import { createPaneFeed } from "./stream";
@@ -52,7 +52,9 @@ export function createPaneController(store: Store, item: () => NavItem) {
   const validKey = (k: string) => store.isValidKey(k);
   /** The key bar: the default keys the host can name (Ctrl, paste and compose are ours). */
   const keyBar: KeyId[] = DEFAULT_KEYBAR.filter((k) => ["ctrl", "paste", "compose"].includes(k) || keyNames.names.includes(k));
-  const question = computed(() => yesNoPrompt(text()));
+  /** The confirm the pane shows (a `(y/n)` line or a numbered menu), with its answer keys. */
+  const confirm = computed(() => paneConfirm(text()));
+  const question = computed(() => confirm()?.question ?? null);
   const tabPanes = computed(() => siblings(store.panes(), pane()));
   const canAct = computed(() => store.canAct() && !!pane());
   const approvable = computed(() => task()?.status === "approval");
@@ -121,6 +123,7 @@ export function createPaneController(store: Store, item: () => NavItem) {
     text,
     feed,
     keyBar,
+    confirm,
     question,
     tabPanes,
     canAct,
@@ -138,9 +141,13 @@ export function createPaneController(store: Store, item: () => NavItem) {
       const p = pane();
       if (p) store.paneKeys(p.id, ["esc"]).catch(ignore);
     },
-    answer: (yes: boolean) => {
+    /** Answers the pane's confirm: true = yes, false = no, "always" = don't ask again. */
+    answer: (choice: boolean | "always") => {
       const p = pane();
-      if (p) store.paneKeys(p.id, [yes ? "y" : "n"]).catch(ignore);
+      const cf = confirm();
+      if (!p || !cf) return;
+      const key = choice === "always" ? cf.always?.key : choice ? cf.yes : cf.no;
+      if (key) store.paneKeys(p.id, [key]).catch(ignore);
     },
     approve: () => {
       const t = task();

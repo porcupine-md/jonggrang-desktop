@@ -64,6 +64,61 @@ export function yesNoPrompt(text: string): string | null {
   return /\(y\/n\)\s*\??$/i.test(l) ? l : null;
 }
 
+/** A confirm the pane is showing, with the keys that answer it. */
+export interface PaneConfirm {
+  /** The question line (`Allow edit? (y/n)`, `Do you want to proceed?`). */
+  question: string;
+  /** The key that answers yes. */
+  yes: string;
+  /** The key that answers no. */
+  no: string;
+  /** "Yes, and don't ask again …" when the menu offers it. */
+  always?: { key: string; label: string };
+  /** What No does, for the mobile sheet's footnote. */
+  noHint: string;
+}
+
+const MENU_OPTION = /^[\s│|]*(?:[❯›>)]\s*)?(\d)\.\s+(.+?)[\s│|]*$/;
+const BOX_EDGE = /^[\s│|]+|[\s│|]+$/g;
+
+/**
+ * The confirm the pane ends with: a `(y/n)` last line (G3 fallback), or a
+ * Claude Code style numbered menu ("Do you want to proceed?" then `1. Yes`,
+ * `2. Yes, and don't ask again …`, `3. No …`) in the last lines. Nothing else
+ * counts: the UI never invents a choice the program does not offer.
+ */
+export function paneConfirm(text: string): PaneConfirm | null {
+  const yn = yesNoPrompt(text);
+  if (yn) return { question: yn, yes: "y", no: "n", noHint: "No sends n" };
+  const lines = text.replace(/\s+$/, "").split("\n").slice(-14);
+  let qi = -1;
+  for (let i = lines.length - 1; i >= 0; i--) {
+    if (/\bDo you want to\b.*\?/.test(lines[i])) {
+      qi = i;
+      break;
+    }
+  }
+  if (qi < 0) return null;
+  const options = lines
+    .slice(qi + 1)
+    .map((l) => MENU_OPTION.exec(l))
+    .filter((m): m is RegExpExecArray => !!m)
+    .map((m) => ({ key: m[1], label: m[2].trim() }));
+  const always = options.find((o) => /don.t ask again|always/i.test(o.label));
+  const yes = options.find((o) => /^yes\b/i.test(o.label) && o !== always);
+  const no = options.find((o) => /^no\b/i.test(o.label));
+  if (!yes || !no) return null;
+  const what = always ? /don.t ask again for\s+(.+?)(?:\s+commands)?(?:\s+in\s.*)?$/i.exec(always.label) : null;
+  return {
+    question: lines[qi].replace(BOX_EDGE, ""),
+    yes: yes.key,
+    // Claude Code: Esc is "No, and tell Claude what to do differently".
+    no: "esc",
+    always: always ? { key: always.key, label: what ? `Always allow ${what[1]}` : "Always allow" } : undefined,
+    noHint: "No sends esc",
+  };
+}
+
 /** The panes of the same host tab as `pane` (mobile swipe and pane map). */
 export function siblings(panes: Pane[], pane: Pane | null): Pane[] {
   if (!pane) return [];
