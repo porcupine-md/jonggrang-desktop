@@ -51,17 +51,38 @@ pub trait Transport: Send + Sync + 'static {
     fn kind(&self) -> TransportKind;
 }
 
-/// The real transport: one SDK [`Session`] and its operator stream.
+/// The tools that block on the host until something happens (long-polls).
+/// They go to a stream of their own: see [`SdkTransport`].
+pub const LONG_POLL_TOOLS: &[&str] = &["events_wait"];
+
+/// Whether `tool` is sent on the long-poll stream rather than the main one.
+pub fn is_long_poll(tool: &str) -> bool {
+    LONG_POLL_TOOLS.contains(&tool)
+}
+
+/// The real transport: one SDK [`Session`] and two operator streams.
+///
+/// The host's operator server answers one stream's requests one at a time,
+/// so an `events_wait` long-poll (up to 30 s) would hold up every snapshot,
+/// `pane_read` and action behind it. Long-polls ([`LONG_POLL_TOOLS`]) go to
+/// a second stream, opened on first use; everything else uses the first.
+/// Event cursors live in the operator server's memory, so every long-poll
+/// stays on that one second stream.
 pub struct SdkTransport {
     session: Session,
     op: Operator,
+    events: tokio::sync::OnceCell<Operator>,
 }
 
 impl SdkTransport {
     /// Opens the operator stream of `session` (this is where a dial fails).
     pub async fn open(session: Session) -> Result<Self> {
         let op = session.operator().await?;
-        Ok(SdkTransport { session, op })
+        Ok(SdkTransport {
+            session,
+            op,
+            events: tokio::sync::OnceCell::new(),
+        })
     }
 
     /// The SDK session, e.g. for [`Session::terminal`].
@@ -77,7 +98,13 @@ impl SdkTransport {
 
 impl Transport for SdkTransport {
     fn call_text<'a>(&'a self, tool: &'a str, args: Value) -> BoxFut<'a, Result<String>> {
-        Box::pin(self.op.call_text(tool, args))
+        if !is_long_poll(tool) {
+            return Box::pin(self.op.call_text(tool, args));
+        }
+        Box::pin(async move {
+            let op = self.events.get_or_try_init(|| self.session.operator()).await?;
+            op.call_text(tool, args).await
+        })
     }
 
     fn tool_names(&self) -> BoxFut<'_, Result<Vec<String>>> {
@@ -96,6 +123,9 @@ impl Transport for SdkTransport {
 
     fn close(&self) -> BoxFut<'_, ()> {
         Box::pin(async move {
+            if let Some(ev) = self.events.get() {
+                ev.close().await;
+            }
             self.op.close().await;
             self.session.close().await;
         })
@@ -246,5 +276,18 @@ impl Transport for MockTransport {
 
     fn kind(&self) -> TransportKind {
         TransportKind::Mock
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_events_wait_goes_to_the_long_poll_stream() {
+        assert!(is_long_poll("events_wait"));
+        for t in ["projects_list", "team_status", "pane_read", "pane_send", "agent_prompt"] {
+            assert!(!is_long_poll(t), "{t}");
+        }
     }
 }

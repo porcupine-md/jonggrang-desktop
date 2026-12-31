@@ -1,0 +1,65 @@
+Real-host run: the app (no JG_MOCK) against the paired machine jg-uji
+(iroh, control mode; candi session jg-uji: lead, worker-1, worker-2, 8 panes).
+Run under Xvfb :99, driven with xdotool, captured with ImageMagick import.
+Date: 2026-12-31 (task real-host-e2e-2).
+
+FIXED (bridge/)
+---------------
+1. Snapshots arrived 25-30 s after connecting ("No projects on this machine
+   yet", "No agents in this project"). Cause: the host's operator server
+   answers one stream's requests one at a time, so the store's events_wait
+   long-poll held up every projects_list / team_status / pane_read behind
+   it. SdkTransport now sends events_wait on a second operator stream of its
+   own, opened on first use (bridge/src/transport.rs). Measured with
+   `cargo run --example latency -- jg-uji`: projects_list during a pending
+   events_wait went from 29.7 s to 0.18 s. API_GAPS.txt item 25.
+2. The board's reviews call failed with "protocol error: task_list result:
+   expected ident": an empty task_list is the plain text "no tasks", not
+   `[]`. Remote::task_list maps that text to an empty list
+   (bridge/src/remote.rs). API_GAPS.txt item 24.
+
+WORKS (screenshots in this folder)
+----------------------------------
+- Connect: Machines lists jg-uji; Connect goes online (iroh, control) at once.
+  The machine page shows the real project, session and pairing.
+  desktop-project.png
+- Sidebar: Machines > jg-uji > jg-uji > lead, worker-1, worker-2 and
+  "Shells (4)", each with its status glyph (○ idle, ✔ done). It updates
+  live from agent_status events.
+- Agent pane: shows the real Claude Code terminal text through pane_read
+  polling, and updates as the agent writes. desktop-agent-pane.png
+- Prompt: typing "hello" in the prompt bar of idle worker-2 and pressing
+  Enter sent it; the agent's reply appeared in the pane within seconds, and
+  its status went working -> done (header, tab, sidebar, Activity).
+  desktop-prompt.png
+- Inbox: real agents grouped by status (DONE 1, IDLE 2), with the last
+  pane line and Mark unread / Open. desktop-inbox.png
+- Activity: real events since connect ("worker-2 is working",
+  "worker-2 finished"). desktop-activity.png
+- Board: the real (empty) board: 0 tasks, Agents 3, Reviews 0, agent strip
+  at the bottom; no error banner. desktop-board.png
+- Files: diff reports "clean"; opening calc.py by path shows the real file
+  with highlighting. The tree is partial (G5: no directory listing).
+  desktop-files.png
+- Mobile 390x844: bottom tabs, the project page, Inbox and an agent screen
+  with the key bar. mobile-project.png, mobile-inbox.png, mobile-agent.png
+
+DOES NOT WORK / ROUGH EDGES (not fixed here: outside this task's paths)
+-----------------------------------------------------------------------
+- Mobile agent pane: pane_read lines are as wide as the host's terminal,
+  so on a 390 pt screen they wrap and break up Claude Code's box drawing
+  (mobile-agent.png). It needs horizontal scroll or no-wrap in the
+  Terminal view (src/screens/panes).
+- Inbox preview line is Claude Code's status bar ("bypass permissions
+  on ...") with an unrenderable glyph (⏵⏵ shows as a box), not the agent's
+  last message. The preview needs to skip Claude Code's chrome lines
+  (src/screens/inbox).
+- Agent status differs by source: the sidebar and pane use the pane's
+  program status (worker-2 "done"), while the project page and the board's
+  agent strip use team_status (worker-2 "idle"). Both are real data; the UI
+  should pick one per surface (tokens.md §6).
+- Not exercised: tasks, reviews, leases and approvals (the jg-uji board is
+  empty, and this task must not change it), read-only mode, and reconnect
+  after the host goes away.
+- Under Xvfb with no window manager the window opens at 1280x800;
+  `xdotool windowsize` resized it to 1440x900 and 390x844 for the shots.

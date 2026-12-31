@@ -104,3 +104,15 @@ NSH (not jonggrang)
 23. NSH 0.12 has no camera / QR scanner widget, so mobile pairing pastes
     the jonggrang://pair link instead of scanning it (spec §6.6). The gap
     is on the NSH side, not in jonggrang; closes when NSH ships a scanner.
+
+REAL HOST (found against a live host, real-host-e2e-2)
+------------------------------------------------------
+24. task_list answers an empty list with the plain text "no tasks", not
+    `[]`, so the SDK's typed decoder fails ("protocol error: task_list
+    result: expected ident"). The bridge maps that text to an empty list.
+    Closes when task_list returns JSON `[]` (or the SDK decodes it).
+25. The host's operator server answers one operator stream's requests one
+    at a time: a pending events_wait (up to 30 s) delays every other call
+    on that stream. The bridge opens a second operator stream just for
+    events_wait (one more operator process per device on the host).
+    Closes when the operator server handles requests concurrently.

@@ -113,15 +113,19 @@ impl Remote {
 
     /// Runs one tool from its SDK argument struct and decodes its typed
     /// result. Fills `project` from [`Remote::with_project`] when unset.
-    pub async fn run<P: Tool>(&self, mut args: P) -> Result<P::Output> {
+    pub async fn run<P: Tool>(&self, args: P) -> Result<P::Output> {
+        P::decode(self.run_text(args).await?)
+    }
+
+    /// As [`Remote::run`], returning the tool's raw result text.
+    async fn run_text<P: Tool>(&self, mut args: P) -> Result<String> {
         if let (Some(slot), Some(p)) = (args.project_slot(), &self.project) {
             if slot.is_none() {
                 *slot = Some(p.clone());
             }
         }
         let v = serde_json::to_value(&args).map_err(|e| Error::Invalid(e.to_string()))?;
-        let text = self.report(self.t.call_text(P::NAME, v).await)?;
-        P::decode(text)
+        self.report(self.t.call_text(P::NAME, v).await)
     }
 
     /// Calls any tool by name; its text parsed as JSON (a JSON string when
@@ -172,7 +176,13 @@ impl Remote {
         if let Some(s) = status {
             a = a.status(s);
         }
-        self.run(a).await
+        // An empty list comes back as the plain text "no tasks", not `[]`
+        // (API_GAPS.txt item 24); the SDK's decoder rejects it.
+        let text = self.run_text(a).await?;
+        if text.trim() == "no tasks" {
+            return Ok(Vec::new());
+        }
+        TaskListArgs::decode(text)
     }
 
     /// `task_get`.

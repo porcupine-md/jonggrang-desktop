@@ -492,3 +492,13 @@ fn inspect_uri_reads_the_spec_vectors() {
         assert!(Bridge::inspect_uri(uri).is_err(), "accepted {uri}");
     }
 }
+
+#[tokio::test]
+async fn empty_task_list_text_decodes_as_no_tasks() {
+    // The host answers an empty task_list with the text "no tasks", not `[]`.
+    let mock = MockTransport::new();
+    mock.reply("task_list", "no tasks");
+    let remote = Remote::new(Arc::new(mock.clone()));
+    assert!(remote.task_list(None).await.unwrap().is_empty());
+    assert!(remote.reviews().await.unwrap().is_empty());
+}

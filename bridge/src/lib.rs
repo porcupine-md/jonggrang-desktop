@@ -51,7 +51,9 @@ pub use events::{
     CandiAction, Event, EventBatch, EventFilter, LedgerEvent, LedgerFamily, Subscription,
 };
 pub use remote::{Remote, Snapshot};
-pub use transport::{BoxFut, MockReply, MockTransport, SdkTransport, Transport, TransportKind};
+pub use transport::{
+    is_long_poll, BoxFut, MockReply, MockTransport, SdkTransport, Transport, TransportKind, LONG_POLL_TOOLS,
+};
 
 /// The SDK, for its argument structs (`api::TaskAddArgs`, ...) and types.
 pub use jonggrang_sdk;
