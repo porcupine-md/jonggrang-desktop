@@ -146,11 +146,20 @@ export function LivePane(props: LivePaneProps) {
           </View>
         }
       >
-        <PaneView testID="pane" text={c.text()} fontSize={12} touch label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined} />
+        <PaneView testID="pane" text={c.text()} fontSize={12} touch label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined}
+          source={c.feed.source}
+          cols={c.feed.mode() === "stream" ? c.feed.cols() : undefined}
+          revision={c.feed.revision()}
+          palette={c.feed.palette()}
+          onOlder={() => void c.feed.older().catch(() => {})}
+          hasOlder={c.feed.mode() === "stream" && c.feed.hasOlder()}
+          loadingOlder={c.feed.loadingOlder()}
+          feedMode={c.feed.mode()}
+        />
       </If>
 
       <If when={props.store.canAct() && c.pane()}>
-        <KeyBar testID="keybar" onKey={onKey} ctrl={ctrl()} onCtrlChange={(v) => ctrl.set(v)} />
+        <KeyBar testID="keybar" keys={c.keyBar} onKey={onKey} ctrl={ctrl()} onCtrlChange={(v) => ctrl.set(v)} />
       </If>
 
       <BottomSheet testID="compose" open={composeOpen()} onClose={() => composeOpen.set(false)} title={`${c.isAgent() ? "Prompt" : "Send to"} ${c.label()}`}

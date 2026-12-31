@@ -229,3 +229,40 @@ test("desktop: no wrap by default; Wrap fits the grid to a narrower pane", async
   await app.press("id:pane-wrap");
   await app.waitUntil(() => grid(app)?.mode === "scroll" && (grid(app)?.cols ?? 0) >= CLAUDE_COLS);
 });
+
+test("keymap from key_names: a key the host cannot name goes as its raw sequence", () => {
+  const valid = (k: string) => !["home", "pageup"].includes(k);
+  expect(parseTerminalData("\x1b[Hx\x1b[A", valid)).toEqual([{ text: "\x1b[Hx" }, { key: "up" }]);
+  expect(parseTerminalData("\x1b[5~", valid)).toEqual([{ text: "\x1b[5~" }]);
+  expect(parseTerminalData("\x1b[5~")).toEqual([{ key: "pageup" }]);
+});
+
+test("stream: live pane over the stream, marked seen, older output paged in", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
+  await app.waitUntil(() => app.texts("id:pane-feed").join("") === "stream");
+  let log = await calls(app);
+  expect(log).toContain('paneStream(["w1:p2",1000])');
+  expect(log).toContain('markSeen([{"pane":"w1:p2"}])');
+  expect(log).not.toContain('paneRead(["w1:p2"');
+  // Host width: the grid is the host's 120 columns.
+  await app.waitUntil(() => grid(app)?.need === 120);
+  // Live output reaches the view without polling.
+  await app.press("id:ctl-text");
+  await app.waitUntil(() => app.texts("id:pane-last").join("").includes("all tests pass"));
+  // Older output: pane_read with an offset past what the stream gave; an empty page hides the button.
+  await app.waitFor("id:pane-older");
+  await app.press("id:pane-older");
+  await app.waitUntil(() => !app.shows("id:pane-older"));
+  log = await calls(app);
+  expect(log).toMatch(/paneReadAnsi\(\["w1:p2",\{"offset":\d+,"lines":200,"ansi":true\}\]\)/);
+});
+
+test("0.47 host: the stream is refused, the view polls pane_read", async () => {
+  const app = await open("./panes047.entry.tsx", { width: 1200, height: 800, platform: "linux" });
+  await app.waitUntil(() => app.texts("id:pane-feed").join("") === "poll");
+  await app.waitFor("id:callout");
+  await app.press("id:ctl-text");
+  await app.waitUntil(() => app.texts("id:pane-last").join("").includes("all tests pass"));
+  expect(await calls(app)).toContain('paneRead(["w1:p2"');
+  expect(app.shows("id:pane-older")).toBe(false);
+});

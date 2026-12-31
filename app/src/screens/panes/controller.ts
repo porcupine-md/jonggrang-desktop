@@ -1,7 +1,8 @@
 // State and actions of one agent/shell pane view, shared by the desktop agent
-// view and the mobile live pane. Polls the pane while mounted (4 Hz while
-// visible) and batches typed text: special keys go out at once via
-// pane_keys, text via pane_send on Enter or after a short pause.
+// view and the mobile live pane. Watches the pane's live stream while mounted
+// (pane_read polling on a 0.47 host, stream.ts), marks it seen, and batches
+// typed text: special keys go out at once via pane_keys (names from
+// key_names), text via pane_send on Enter or after a short pause.
 import { computed, effect, signal, untracked } from "nsh";
 import type { Store } from "../../store";
 import type { NavItem } from "../types";
@@ -17,6 +18,8 @@ import {
   yesNoPrompt,
   type PaneInput,
 } from "./model";
+import { createPaneFeed } from "./stream";
+import { DEFAULT_KEYBAR, type KeyId } from "../../ui";
 
 /** Typed text waits this long for more before it is sent without Enter. */
 export const TYPE_FLUSH_MS = 400;
@@ -41,26 +44,37 @@ export function createPaneController(store: Store, item: () => NavItem) {
   const task = computed(() => (isAgent() ? taskOf(store.tasks(), label()) : null));
   const status = computed(() => paneStatus(pane(), agent()));
   const phrase = computed(() => statusPhrase(status(), task()));
-  const text = computed(() => {
-    const p = pane();
-    return p ? store.paneText()[p.id] ?? "" : "";
-  });
+  const feed = createPaneFeed(store);
+  const paneId = computed(() => pane()?.id ?? null);
+  const text = computed(() => feed.text());
+  /** pane_keys names the host takes (key_names). */
+  const keyNames = store.keyNames();
+  const validKey = (k: string) => store.isValidKey(k);
+  /** The key bar: the default keys the host can name (Ctrl, paste and compose are ours). */
+  const keyBar: KeyId[] = DEFAULT_KEYBAR.filter((k) => ["ctrl", "paste", "compose"].includes(k) || keyNames.names.includes(k));
   const question = computed(() => yesNoPrompt(text()));
   const tabPanes = computed(() => siblings(store.panes(), pane()));
   const canAct = computed(() => store.canAct() && !!pane());
   const approvable = computed(() => task()?.status === "approval");
 
-  // Poll while mounted; mark visible (union with the other mounted views).
+  // Stream (or poll) while mounted; mark visible (union with the other mounted views).
   effect(() => {
-    const p = pane();
-    if (!p) return;
-    const id = p.id;
-    const unwatch = store.watchPane(id);
+    const id = paneId();
+    if (!id) return;
+    const stopFeed = untracked(() => feed.show(id));
     untracked(() => store.setVisiblePanes([...store.visiblePanes().filter((x) => x !== id), id]));
     return () => {
-      unwatch();
+      stopFeed();
       untracked(() => store.setVisiblePanes(store.visiblePanes().filter((x) => x !== id)));
     };
+  });
+
+  // Shown → seen (mark_seen on a 0.48 host); again whenever it turns unseen while shown.
+  effect(() => {
+    const p = pane();
+    if (!p?.unseen) return;
+    const id = p.id;
+    queueMicrotask(() => store.markSeen(id));
   });
 
   const ignore = () => {}; // errors reach store.lastError (shown by Overlays)
@@ -105,14 +119,16 @@ export function createPaneController(store: Store, item: () => NavItem) {
     status,
     phrase,
     text,
+    feed,
+    keyBar,
     question,
     tabPanes,
     canAct,
     approvable,
     /** What the Terminal reports (`onData`). */
-    onData: (data: string) => send(parseTerminalData(data)),
+    onData: (data: string) => send(parseTerminalData(data, validKey)),
     /** A named key (key bar, Esc button). */
-    key: (k: string) => send([{ key: k }]),
+    key: (k: string) => send(validKey(k) ? [{ key: k }] : []),
     /** Literal text (paste), not followed by Enter. */
     typeText: (t: string) => {
       const p = pane();

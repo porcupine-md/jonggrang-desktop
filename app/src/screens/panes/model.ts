@@ -33,7 +33,7 @@ export function taskOf(tasks: TaskSummary[], agent: string): TaskSummary | null 
 /** The pane's status: the pane's live agent status, else the board's. */
 export function paneStatus(pane: Pane | null, agent: Agent | null): AgentStatus {
   if (!pane?.agent && !agent) return "unknown";
-  return resolveAgentStatus(pane?.agent?.status, agent?.status);
+  return resolveAgentStatus(pane, agent?.status);
 }
 
 /** `working`, `blocked: permission`, `idle`… for the header's second line. */
@@ -105,16 +105,22 @@ const ESCAPES: Record<string, string> = {
 /**
  * Splits what a `Terminal` reports (`onData`) into literal text and named keys:
  * Return → `enter`, Esc, arrows, Tab, Backspace and `ctrl+<letter>`. Bracketed
- * pastes come through as text.
+ * pastes come through as text. With `valid` (the host's key names), a key it
+ * cannot name (`home`, `pageup`… are not 0.48 key names) goes as its raw
+ * sequence in the text instead.
  */
-export function parseTerminalData(data: string): PaneInput[] {
+export function parseTerminalData(data: string, valid?: (key: string) => boolean): PaneInput[] {
   const out: PaneInput[] = [];
   let text = "";
   const flush = () => {
     if (text) out.push({ text });
     text = "";
   };
-  const key = (k: string) => {
+  const key = (k: string, raw: string) => {
+    if (valid && !valid(k)) {
+      text += raw;
+      return;
+    }
     flush();
     out.push({ key: k });
   };
@@ -129,17 +135,17 @@ export function parseTerminalData(data: string): PaneInput[] {
     }
     const esc = Object.keys(ESCAPES).find((s) => data.startsWith(s, i));
     if (esc) {
-      key(ESCAPES[esc]);
+      key(ESCAPES[esc], esc);
       i += esc.length;
       continue;
     }
     const c = data[i];
     const code = c.charCodeAt(0);
-    if (c === "\r" || c === "\n") key("enter");
-    else if (c === "\x1b") key("esc");
-    else if (c === "\t") key("tab");
-    else if (c === "\x7f" || c === "\b") key("backspace");
-    else if (code > 0 && code < 27) key(`ctrl+${String.fromCharCode(code + 96)}`);
+    if (c === "\r" || c === "\n") key("enter", c);
+    else if (c === "\x1b") key("esc", c);
+    else if (c === "\t") key("tab", c);
+    else if (c === "\x7f" || c === "\b") key("backspace", c);
+    else if (code > 0 && code < 27) key(`ctrl+${String.fromCharCode(code + 96)}`, c);
     else text += c;
     i += 1;
   }

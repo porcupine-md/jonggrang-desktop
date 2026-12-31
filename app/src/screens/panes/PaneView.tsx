@@ -1,11 +1,11 @@
 // The pane's own content in a Terminal widget (never candi's chrome).
 //
-// Renderer seam: today the store polls `pane_read` (plain text, no ANSI) into
-// `store.paneText()`. A `PaneSource` turns whatever the host gives into bytes
-// for the terminal: `plainTextSource` writes the new tail when the text only
-// grew, else resets and redraws. When the operator API gets a per-pane ANSI
-// stream (API_GAPS.txt), add a source that writes the stream's chunks as they
-// come and pass it as `source`; nothing else here changes.
+// Renderer seam: a `PaneSource` turns whatever the host gives into bytes for
+// the terminal. On a 0.48 host the pane stream feeds a VtScreen and its
+// TerminalRenderer (stream.ts, vt.ts); on an older host `plainTextSource`
+// writes the polled pane_read text (append when it only grew, else redraw).
+// With the stream, `cols` is the host pane's width and `revision` says when
+// the screen changed.
 //
 // No wrap: pane_read lines are as wide as the host's terminal (120+ columns),
 // and the Terminal sizes its grid to its own width, so a 390 pt phone would
@@ -14,15 +14,16 @@
 // change the font size instead. It follows the end, so the prompt stays in
 // view. On desktop (`allowWrap`) the user may turn wrap on: the Terminal then
 // fills the pane and wraps only lines wider than it.
-import { computed, effect, Scroll, signal, Text, View } from "nsh";
-import { Terminal, type TerminalRef } from "nsh/base";
+import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { Terminal, type TerminalPalette, type TerminalRef } from "nsh/base";
 import { IconButton, TEXT_SIZE } from "../../ui";
 import { TERMINAL_FONT } from "./fonts";
+import { charCells } from "./vt";
 
 /** Feeds a terminal from the host's pane content. */
 export interface PaneSource {
   /** Called whenever the polled text changes; writes to the terminal what changed. `force` redraws all of it (the grid was resized). */
-  update(term: Pick<TerminalRef, "write" | "reset">, text: string, force?: boolean): void;
+  update(term: Pick<TerminalRef, "write" | "reset">, text: string, force?: boolean, view?: { cols: number; rows: number }): void;
 }
 
 /** A plain-text source: newline → CRLF, append when the text only grew, else redraw. */
@@ -54,25 +55,6 @@ export const SLACK_COLS = 2;
 const LINE_EM = 1.5;
 /** A text engine may round a cell a little wider than 0.6 em: 2 % more room. */
 const CELL_SLACK = 1.02;
-
-/** Cells a character takes: 0 (combining, joiners, variation selectors), 2 (CJK, emoji), else 1. */
-function charCells(cp: number): number {
-  if ((cp >= 0x300 && cp <= 0x36f) || (cp >= 0x200b && cp <= 0x200f) || (cp >= 0xfe00 && cp <= 0xfe0f)) return 0;
-  if (
-    (cp >= 0x1100 && cp <= 0x115f) ||
-    (cp >= 0x2e80 && cp <= 0xa4cf) ||
-    (cp >= 0xac00 && cp <= 0xd7a3) ||
-    (cp >= 0xf900 && cp <= 0xfaff) ||
-    (cp >= 0xfe30 && cp <= 0xfe4f) ||
-    (cp >= 0xff00 && cp <= 0xff60) ||
-    (cp >= 0xffe0 && cp <= 0xffe6) ||
-    (cp >= 0x1f300 && cp <= 0x1f64f) ||
-    (cp >= 0x1f900 && cp <= 0x1f9ff) ||
-    (cp >= 0x20000 && cp <= 0x3fffd)
-  )
-    return 2;
-  return 1;
-}
 
 /** Terminal columns a line takes. */
 export function lineCols(line: string): number {
@@ -116,6 +98,18 @@ export interface PaneViewProps {
   allowWrap?: boolean;
   /** Touch-sized display controls (phone). */
   touch?: boolean;
+  /** The host pane's columns (pane stream): the grid is this wide, not the widest line. */
+  cols?: number;
+  /** Changes whenever the source has something new to draw (pane stream). */
+  revision?: number;
+  /** Terminal colours (ANSI colours as theme tokens). */
+  palette?: TerminalPalette;
+  /** Loads older output (pane_read paging); the button shows while `hasOlder`. */
+  onOlder?: () => void;
+  hasOlder?: boolean;
+  loadingOlder?: boolean;
+  /** Where the content comes from (stream / poll), for tests. */
+  feedMode?: string;
 }
 
 export function PaneView(props: PaneViewProps) {
@@ -129,7 +123,8 @@ export function PaneView(props: PaneViewProps) {
 
   // Widest line seen, never shrinking: a narrower grid would re-wrap and redraw.
   let widest = MIN_COLS;
-  const cols = computed(() => (widest = Math.max(widest, contentCols(props.text))));
+  const cols = computed(() => (props.cols ? Math.max(MIN_COLS, props.cols) : (widest = Math.max(widest, contentCols(props.text)))));
+  const view = () => untracked(() => grid());
   const base = () => props.fontSize ?? 13;
   const wrapping = () => !!props.allowWrap && paneDisplay.wrap();
   const fitting = () => paneDisplay.fit() && !wrapping() && room().w > 0;
@@ -143,7 +138,8 @@ export function PaneView(props: PaneViewProps) {
   effect(() => {
     const t = term();
     const text = props.text;
-    if (t) source.update(t, text);
+    void props.revision;
+    if (t) source.update(t, text, false, view());
   });
 
   const setSize = (size: number) => {
@@ -170,6 +166,8 @@ export function PaneView(props: PaneViewProps) {
             ref={(r: TerminalRef) => term.set(r)}
             style={{ width: width(), height: room().h }}
             fontFamily={TERMINAL_FONT}
+            palette={props.palette}
+            scrollback={5000}
             fontSize={fontSize()}
             lineHeight={Math.round(fontSize() * LINE_EM)}
             readOnly={!props.onData}
@@ -179,7 +177,7 @@ export function PaneView(props: PaneViewProps) {
               grid.set({ cols: e.cols, rows: e.rows });
               // The emulator wrapped what it had at the old size: draw it again.
               const t = term();
-              if (t) source.update(t, props.text, true);
+              if (t) source.update(t, props.text, true, { cols: e.cols, rows: e.rows });
             }}
           />
         </Scroll>
@@ -212,6 +210,16 @@ export function PaneView(props: PaneViewProps) {
             onPress={() => paneDisplay.fit.set(!paneDisplay.fit())}
           />
         </If>
+        <If when={props.onOlder && props.hasOlder}>
+          <IconButton
+            testID={`${id}-older`}
+            icon="⇞"
+            label="Load earlier output"
+            size={props.touch ? "md" : "sm"}
+            disabled={!!props.loadingOlder}
+            onPress={() => props.onOlder?.()}
+          />
+        </If>
         <If when={props.allowWrap}>
           <IconButton
             testID={`${id}-wrap`}
@@ -227,6 +235,9 @@ export function PaneView(props: PaneViewProps) {
       {/* The last line for screen readers and tests (the Terminal's cells are not text views). */}
       <Text testID={`${id}-last`} class={`absolute bottom-0 left-0 opacity-0 ${TEXT_SIZE.xs} text-muted-foreground`}>
         {props.text.replace(/\s+$/, "").split("\n").pop() ?? ""}
+      </Text>
+      <Text testID={`${id}-feed`} class={`absolute bottom-0 left-0 opacity-0 ${TEXT_SIZE.xs} text-muted-foreground`} accessibilityElementsHidden>
+        {props.feedMode ?? "poll"}
       </Text>
       {/* The grid as the terminal reports it, and the display mode (tests). */}
       <Text testID={`${id}-grid`} class={`absolute bottom-0 left-0 opacity-0 ${TEXT_SIZE.xs} text-muted-foreground`} accessibilityElementsHidden>

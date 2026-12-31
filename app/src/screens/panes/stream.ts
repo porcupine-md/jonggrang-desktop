@@ -1,0 +1,173 @@
+// One pane's content feed: the live pane stream (0.48) into a VtScreen, or
+// pane_read polling on an older host. The controller makes one per view and
+// points it at the pane it shows; PaneView draws it through `source`.
+import { colorScheme, signal, token } from "nsh";
+import { isUnsupported, type PaneStreamEvent, type Store } from "../../store";
+import { plainTextSource, type PaneSource } from "./PaneView";
+import { ansiPalette, TerminalRenderer, VtScreen } from "./vt";
+
+/** History kept from the stream snapshot (lines). */
+export const STREAM_SCROLLBACK = 1000;
+/** Lines per "Load earlier output" page (pane_read offset). */
+export const PAGE_LINES = 200;
+/** Output is drawn at most this often (ms); chunks in between are batched. */
+export const FRAME_MS = 33;
+/** A lagged / ended stream is watched again after this long (ms). */
+export const REWATCH_MS = 500;
+
+export type FeedMode = "idle" | "stream" | "poll";
+
+export function createPaneFeed(store: Store) {
+  /** stream: the VtScreen is the content; poll: store.paneText is (0.47 host or no stream). */
+  const mode = signal<FeedMode>("idle");
+  /** Bumped when the screen changed (once per frame at most). */
+  const revision = signal(0);
+  /** The screen's plain text (stream mode). */
+  const screenText = signal("");
+  /** Host columns (stream mode), else 0. */
+  const cols = signal(0);
+  /** Older history can be paged in; false once a page comes back empty. */
+  const hasOlder = signal(true);
+  const loadingOlder = signal(false);
+
+  let vt = new VtScreen(80, 24, STREAM_SCROLLBACK * 5);
+  let paneId: string | null = null;
+  let stop: (() => void) | null = null;
+  let unwatch: (() => void) | null = null;
+  let frame: number | undefined;
+  let rewatch: number | undefined;
+  /** Panes whose host refused the stream (older host): poll them from now on. */
+  const noStream = new Set<string>();
+
+  const renderer = new TerminalRenderer();
+  const plain = plainTextSource();
+  let lastMode: FeedMode = "idle";
+
+  const flush = () => {
+    frame = undefined;
+    cols.set(vt.cols);
+    screenText.set(vt.plainText());
+    revision.set(revision() + 1);
+  };
+  const schedule = () => {
+    if (frame === undefined) frame = setTimeout(flush, FRAME_MS);
+  };
+
+  function poll(id: string): void {
+    if (unwatch) return;
+    unwatch = store.watchPane(id);
+    mode.set("poll");
+  }
+
+  function onEvent(id: string, e: PaneStreamEvent): void {
+    if (id !== paneId) return;
+    switch (e.type) {
+      case "snapshot":
+        vt.loadSnapshot(e);
+        hasOlder.set(true);
+        unwatch?.();
+        unwatch = null;
+        mode.set("stream");
+        if (frame !== undefined) clearTimeout(frame);
+        flush();
+        return;
+      case "data":
+        vt.write(e.text);
+        schedule();
+        return;
+      case "resize":
+        vt.resize(e.cols, e.rows);
+        schedule();
+        return;
+      case "exit":
+        // The pane closed: keep its last screen.
+        stop = null;
+        return;
+      case "lagged":
+      case "end":
+        stop = null;
+        rewatch = setTimeout(() => id === paneId && start(id), REWATCH_MS);
+        return;
+      case "error":
+        stop = null;
+        if (isUnsupported(e.message)) noStream.add(id);
+        poll(id);
+        return;
+    }
+  }
+
+  function start(id: string): void {
+    if (noStream.has(id)) return poll(id);
+    stop = store.streamPane(id, (e) => onEvent(id, e), STREAM_SCROLLBACK);
+  }
+
+  return {
+    mode,
+    revision,
+    cols,
+    hasOlder,
+    loadingOlder,
+    /** The pane's text: the stream's screen, or the polled text. */
+    text: (): string => (mode() === "stream" ? screenText() : paneId ? store.paneText()[paneId] ?? "" : ""),
+    /** The VtScreen (tests, copy). */
+    screen: () => vt,
+    /** Shows `id` (null: nothing). Returns the cleanup. */
+    show(id: string | null): () => void {
+      paneId = id;
+      if (!id) return () => {};
+      vt = new VtScreen(80, 24, STREAM_SCROLLBACK * 5);
+      renderer.invalidate();
+      start(id);
+      return () => {
+        stop?.();
+        unwatch?.();
+        stop = unwatch = null;
+        if (frame !== undefined) clearTimeout(frame);
+        if (rewatch !== undefined) clearTimeout(rewatch);
+        frame = rewatch = undefined;
+        paneId = null;
+        mode.set("idle");
+      };
+    },
+    /** Pages older history in from pane_read (offset = lines back from the end). */
+    async older(): Promise<void> {
+      const id = paneId;
+      if (!id || mode() !== "stream" || loadingOlder()) return;
+      loadingOlder.set(true);
+      try {
+        const offset = vt.history.length + vt.rows;
+        const page = await store.paneReadAnsi(id, { offset, lines: PAGE_LINES, ansi: true });
+        if (id !== paneId) return;
+        const rows = page.replace(/\n$/, "").split("\n");
+        if (!page.trim()) hasOlder.set(false);
+        else {
+          vt.prependHistory(rows);
+          if (rows.length < PAGE_LINES) hasOlder.set(false);
+          flush();
+        }
+      } catch (e) {
+        if (isUnsupported(e)) hasOlder.set(false);
+        else throw e;
+      } finally {
+        loadingOlder.set(false);
+      }
+    },
+    /** The PaneView source: the VtScreen in stream mode, else the polled text. */
+    source: {
+      update(term, text, force, view) {
+        const m = mode();
+        if (m !== lastMode) {
+          renderer.invalidate();
+          plain.update(term, "", true);
+          lastMode = m;
+        }
+        if (m === "stream") renderer.render(term, vt, view ?? { cols: vt.cols, rows: vt.rows }, force);
+        else plain.update(term, text, force);
+      },
+    } as PaneSource,
+    /** The Terminal palette: ANSI colours as theme tokens. */
+    palette: () => ansiPalette(colorScheme(), (n) => String(token(n as never))),
+  };
+}
+
+export type PaneFeed = ReturnType<typeof createPaneFeed>;

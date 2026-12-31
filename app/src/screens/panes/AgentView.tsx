@@ -163,7 +163,16 @@ export function AgentView(props: AgentViewProps) {
           </View>
         }
       >
-        <PaneView testID="pane" text={c.text()} allowWrap label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined} />
+        <PaneView testID="pane" text={c.text()} allowWrap label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined}
+          source={c.feed.source}
+          cols={c.feed.mode() === "stream" ? c.feed.cols() : undefined}
+          revision={c.feed.revision()}
+          palette={c.feed.palette()}
+          onOlder={() => void c.feed.older().catch(() => {})}
+          hasOlder={c.feed.mode() === "stream" && c.feed.hasOlder()}
+          loadingOlder={c.feed.loadingOlder()}
+          feedMode={c.feed.mode()}
+        />
       </If>
 
       {/* Composer: one paste then Enter. */}
