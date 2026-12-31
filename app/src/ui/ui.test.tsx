@@ -1,0 +1,132 @@
+// UI kit: render + basic interactions, through the Gallery entry.
+import { expect, open, test } from "nsh/test";
+import { STATUS_PRIORITY, contextTone, worstStatus, MODE_HINTS, harnessTone } from "./tokens";
+
+const desktop = { width: 1200, height: 2400, platform: "linux" as const };
+
+test("pure helpers follow tokens.md §6", () => {
+  expect(worstStatus(["idle", "working", "done"])).toBe("done");
+  expect(worstStatus(["working", "blocked"])).toBe("blocked");
+  expect(worstStatus([])).toBe("unknown");
+  expect(STATUS_PRIORITY.working).toBeGreaterThan(STATUS_PRIORITY.idle);
+  expect(contextTone(0.2)).toBe("ok");
+  expect(contextTone(0.6)).toBe("warn");
+  expect(contextTone(0.9)).toBe("error");
+  expect(MODE_HINTS.NORMAL[0]).toEqual({ key: "ctrl+b", label: "prefix" });
+  expect(MODE_HINTS.NAVIGATE[1]).toEqual({ key: "↑/↓", label: "workspace" });
+  expect(harnessTone("claude")).toBe("info");
+  expect(harnessTone("pi")).toBe("review");
+});
+
+test("renders every component", async () => {
+  const app = await open("./gallery.entry.tsx", desktop);
+  for (const id of ["gallery", "sidebar-demo", "tabbar", "pane-1", "hintbar", "task-t2", "task-card", "palette", "keybar", "empty", "meter"]) {
+    expect(app.shows(`id:${id}`)).toBe(true);
+  }
+  // Status: glyph plus label, candi chrome colours.
+  expect(app.texts("id:dot-working").join(" ")).toContain("◐");
+  expect(app.texts("id:dot-working").join(" ")).toContain("working");
+  expect(app.texts("id:dot-blocked").join(" ")).toContain("●");
+  expect(app.texts("id:dot-done").join(" ")).toContain("✔");
+  expect(app.texts("id:dot-idle").join(" ")).toContain("○");
+  expect(app.texts("id:dot-unknown").join(" ")).toContain("·");
+  // Pane title, hint bar summary and mode badge.
+  expect(app.texts("id:pane-1-title")[0]).toBe("worker-1 · claude · t1");
+  const hint = app.texts("id:hintbar").join("");
+  expect(hint).toContain("NORMAL");
+  expect(hint).toContain("ctrl+b");
+  expect(hint).toContain("3 agents");
+  expect(hint).toContain("1 blocked");
+  expect(hint).toContain("jonggrang 0.1.0");
+  // Tab badges and zoom marker.
+  const tabs = app.texts("id:tabbar").join(" ");
+  expect(tabs).toContain("!");
+  expect(tabs).toContain("done Z");
+  expect(app.texts("id:meter").join("")).toContain("38%");
+  expect(app.texts("id:task-t2").join(" ")).toContain("t1");
+});
+
+test("buttons, tabs, segments and rows report presses", async () => {
+  const app = await open("./gallery.entry.tsx", desktop);
+  await app.press("id:btn-primary");
+  expect(app.texts("id:last-action")[0]).toBe("save");
+  expect(app.enabled("id:btn-disabled")).toBe(false);
+  await app.press("id:icon-more");
+  expect(app.texts("id:last-action")[0]).toBe("more");
+  await app.press("id:tabbar-review");
+  expect(app.texts("id:last-action")[0]).toBe("tab:review");
+  await app.press("id:tabbar-add");
+  expect(app.texts("id:last-action")[0]).toBe("tab:add");
+  await app.press("id:seg-memory");
+  expect(app.texts("id:last-action")[0]).toBe("seg:memory");
+  await app.press("id:space-scratch");
+  expect(app.texts("id:last-action")[0]).toBe("space:scratch");
+  await app.press("id:agents-section-action");
+  expect(app.texts("id:last-action")[0]).toBe("sort:priority");
+  expect(app.texts("id:agents-section").join(" ")).toContain("priority");
+  await app.press("id:agent-w1");
+  expect(app.texts("id:last-action")[0]).toBe("agent:worker-1");
+  await app.press("id:task-t2");
+  expect(app.texts("id:last-action")[0]).toBe("task:t2");
+  await app.press("id:card-approve");
+  expect(app.texts("id:last-action")[0]).toBe("approve");
+  await app.press("id:empty-action");
+  expect(app.texts("id:last-action")[0]).toBe("pair");
+});
+
+test("desktop toolbar, source list, inspector", async () => {
+  const app = await open("./gallery.entry.tsx", desktop);
+  expect(app.texts("id:toolbar").join(" ")).toContain("worker-1");
+  expect(app.texts("id:inspector").join(" ")).toContain("needs you");
+  await app.press("id:src-inbox");
+  expect(app.texts("id:last-action")[0]).toBe("src:inbox");
+  await app.press("id:src-w1");
+  expect(app.texts("id:last-action")[0]).toBe("src:worker-1");
+  await app.press("id:src-mbp-toggle");
+  expect(app.texts("id:last-action")[0]).toBe("src:toggle");
+  await app.press("id:toolbar-search");
+  expect(app.texts("id:last-action")[0]).toBe("search");
+});
+
+test("key bar: plain keys, sticky ctrl, quick row", async () => {
+  const app = await open("./gallery.entry.tsx", desktop);
+  await app.press("id:keybar-esc");
+  expect(app.texts("id:last-action")[0]).toBe("key:esc");
+  await app.press("id:keybar-ctrl");
+  await app.press("id:keybar-up");
+  expect(app.texts("id:last-action")[0]).toBe("key:ctrl+up");
+  await app.press("id:keybar-up");
+  expect(app.texts("id:last-action")[0]).toBe("key:up");
+  await app.longPress("id:keybar-ctrl");
+  expect(app.shows("id:keybar-quick")).toBe(true);
+  await app.press("id:keybar-ctrl-c");
+  expect(app.texts("id:last-action")[0]).toBe("key:ctrl+c");
+  expect(app.shows("id:keybar-quick")).toBe(false);
+});
+
+test("menu, sheet and palette", async () => {
+  const app = await open("./gallery.entry.tsx", desktop);
+  await app.press("id:menu-trigger");
+  await app.waitFor("id:menu-keybinds");
+  await app.press("id:menu-keybinds");
+  expect(app.texts("id:last-action")[0]).toBe("menu:keybinds");
+
+  await app.press("id:sheet-open");
+  await app.waitFor("id:sheet-body");
+  await app.press("id:sheet-close");
+  await app.waitFor("id:sheet-body", { state: "gone" });
+
+  expect(app.texts("id:palette").join(" ")).toContain("worker-2");
+  await app.press("id:palette >> text:worker-2");
+  expect(app.texts("id:last-action")[0]).toBe("palette:w2");
+});
+
+test("toast and dark scheme", async () => {
+  const app = await open("./gallery.entry.tsx", { ...desktop, colorScheme: "dark" });
+  expect(app.texts("id:toast").join(" ")).toContain("worker-3 needs you");
+  const dark = app.viewStyle("id:gallery")?.backgroundColor;
+  await app.press("id:scheme-toggle");
+  const light = app.viewStyle("id:gallery")?.backgroundColor;
+  expect(dark).toBe("#1e1e2eff");
+  expect(light).toBe("#e6e9efff");
+});

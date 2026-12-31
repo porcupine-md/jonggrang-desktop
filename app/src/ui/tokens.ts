@@ -1,0 +1,249 @@
+// Status glyphs, colours and type scale from docs/design/tokens.md (§4, §6).
+// Every class string is a full literal so `nsh build` can check it.
+
+/** A colour role (tokens.md §2/§3) as a component prop. */
+export type Tone = "ok" | "info" | "warn" | "error" | "review" | "accent" | "muted" | "agent" | "text" | "subtext";
+
+export const TONE_TEXT: Record<Tone, string> = {
+  ok: "text-status-ok",
+  info: "text-status-info",
+  warn: "text-status-warn",
+  error: "text-status-error",
+  review: "text-status-review",
+  accent: "text-primary",
+  muted: "text-muted-foreground",
+  agent: "text-agent-name",
+  text: "text-foreground",
+  subtext: "text-subtext",
+};
+
+export const TONE_BG: Record<Tone, string> = {
+  ok: "bg-status-ok",
+  info: "bg-status-info",
+  warn: "bg-status-warn",
+  error: "bg-status-error",
+  review: "bg-status-review",
+  accent: "bg-primary",
+  muted: "bg-muted-foreground",
+  agent: "bg-agent-name",
+  text: "bg-foreground",
+  subtext: "bg-subtext",
+};
+
+/** 20% tint backgrounds (harness pills, soft badges). */
+export const TONE_TINT: Record<Tone, string> = {
+  ok: "bg-status-ok/20",
+  info: "bg-status-info/20",
+  warn: "bg-status-warn/20",
+  error: "bg-status-error/20",
+  review: "bg-status-review/20",
+  accent: "bg-primary/20",
+  muted: "bg-muted-foreground/20",
+  agent: "bg-agent-name/20",
+  text: "bg-foreground/20",
+  subtext: "bg-subtext/20",
+};
+
+export const TONE_BORDER: Record<Tone, string> = {
+  ok: "border-status-ok",
+  info: "border-status-info",
+  warn: "border-status-warn",
+  error: "border-status-error",
+  review: "border-status-review",
+  accent: "border-primary",
+  muted: "border-muted-foreground",
+  agent: "border-agent-name",
+  text: "border-foreground",
+  subtext: "border-subtext",
+};
+
+// ---------------------------------------------------------------- type scale (§4)
+
+export type TextSize = "2xs" | "xs" | "sm" | "base" | "lg" | "xl";
+
+/** tokens.md §4 type scale: size (line height) in pt. */
+export const TEXT_SIZE: Record<TextSize, string> = {
+  "2xs": "text-[10px] leading-[14px]",
+  xs: "text-[11px] leading-[16px]",
+  sm: "text-[13px] leading-[18px]",
+  base: "text-[15px] leading-[22px]",
+  lg: "text-[17px] leading-[24px]",
+  xl: "text-[20px] leading-[28px]",
+};
+
+// ---------------------------------------------------------------- agent status (§6)
+
+/** Agent state as the shell chrome knows it. `needs-you` is candi's blocked. */
+export type AgentStatus = "working" | "blocked" | "needs-you" | "done" | "error" | "idle" | "unknown";
+
+/** Where a status is drawn: candi chrome (sidebar, pane titles), a tab badge, or the board / Inbox. */
+export type StatusVariant = "chrome" | "tab" | "board";
+
+export interface StatusSpec {
+  glyph: string;
+  tone: Tone;
+  label: string;
+  bold?: boolean;
+}
+
+/** Shell chrome table (candi colours: working is yellow). */
+export const CHROME_STATUS: Record<AgentStatus, StatusSpec> = {
+  blocked: { glyph: "●", tone: "error", label: "blocked" },
+  "needs-you": { glyph: "●", tone: "error", label: "needs you" },
+  error: { glyph: "●", tone: "error", label: "error" },
+  working: { glyph: "◐", tone: "warn", label: "working" },
+  done: { glyph: "✔", tone: "ok", label: "done" },
+  idle: { glyph: "○", tone: "muted", label: "idle" },
+  unknown: { glyph: "·", tone: "muted", label: "unknown" },
+};
+
+/** Tab badge table. `unknown` has no badge (empty glyph). */
+export const TAB_STATUS: Record<AgentStatus, StatusSpec> = {
+  blocked: { glyph: "!", tone: "error", label: "blocked", bold: true },
+  "needs-you": { glyph: "!", tone: "error", label: "needs you", bold: true },
+  error: { glyph: "!", tone: "error", label: "error", bold: true },
+  working: { glyph: "●", tone: "warn", label: "working" },
+  done: { glyph: "✓", tone: "ok", label: "done" },
+  idle: { glyph: "○", tone: "muted", label: "idle" },
+  unknown: { glyph: "", tone: "muted", label: "unknown" },
+};
+
+/** Board / Inbox table (board semantics: working is info). */
+export const BOARD_STATUS: Record<AgentStatus, StatusSpec> = {
+  blocked: { glyph: "●", tone: "error", label: "blocked" },
+  "needs-you": { glyph: "●", tone: "error", label: "needs you" },
+  error: { glyph: "✗", tone: "error", label: "failed" },
+  working: { glyph: "◐", tone: "info", label: "working" },
+  done: { glyph: "✔", tone: "ok", label: "done" },
+  idle: { glyph: "○", tone: "muted", label: "idle" },
+  unknown: { glyph: "·", tone: "muted", label: "unknown" },
+};
+
+export const STATUS_TABLES: Record<StatusVariant, Record<AgentStatus, StatusSpec>> = {
+  chrome: CHROME_STATUS,
+  tab: TAB_STATUS,
+  board: BOARD_STATUS,
+};
+
+/** candi status priority: blocked 4 > done 3 > working 2 > idle 1 > unknown 0. */
+export const STATUS_PRIORITY: Record<AgentStatus, number> = {
+  blocked: 4,
+  "needs-you": 4,
+  error: 4,
+  done: 3,
+  working: 2,
+  idle: 1,
+  unknown: 0,
+};
+
+/** The most urgent of several statuses (a tab's badge, a collapsed group). */
+export function worstStatus(list: readonly AgentStatus[]): AgentStatus {
+  let worst: AgentStatus = "unknown";
+  for (const s of list) if (STATUS_PRIORITY[s] > STATUS_PRIORITY[worst]) worst = s;
+  return worst;
+}
+
+// ---------------------------------------------------------------- task status (§6)
+
+export type TaskStatus =
+  | "done"
+  | "running"
+  | "claimed"
+  | "waiting"
+  | "approval"
+  | "review"
+  | "blocked"
+  | "ready"
+  | "queued"
+  | "cancelled";
+
+export const TASK_STATUS: Record<TaskStatus, StatusSpec> = {
+  done: { glyph: "✔", tone: "ok", label: "done" },
+  running: { glyph: "◐", tone: "info", label: "running" },
+  claimed: { glyph: "●", tone: "info", label: "claimed" },
+  waiting: { glyph: "◔", tone: "warn", label: "waiting" },
+  approval: { glyph: "◇", tone: "review", label: "awaiting approval" },
+  review: { glyph: "✖", tone: "error", label: "gate failed" },
+  blocked: { glyph: "✖", tone: "error", label: "blocked" },
+  ready: { glyph: "○", tone: "accent", label: "ready" },
+  queued: { glyph: "○", tone: "muted", label: "queued" },
+  cancelled: { glyph: "⊘", tone: "muted", label: "cancelled" },
+};
+
+// ---------------------------------------------------------------- connection status (§6)
+
+export type ConnectionStatus = "online" | "relay" | "connecting" | "offline" | "revoked";
+
+export const CONNECTION_STATUS: Record<ConnectionStatus, StatusSpec> = {
+  online: { glyph: "●", tone: "ok", label: "online" },
+  relay: { glyph: "◐", tone: "ok", label: "relay" },
+  connecting: { glyph: "◌", tone: "info", label: "connecting" },
+  offline: { glyph: "○", tone: "muted", label: "offline" },
+  revoked: { glyph: "✖", tone: "error", label: "revoked" },
+};
+
+// ---------------------------------------------------------------- hint bar modes (§6)
+
+export type Mode = "NORMAL" | "PREFIX" | "NAVIGATE" | "RESIZE" | "COPY" | "POPUP" | "ERROR";
+
+export const MODE_BG: Record<Mode, string> = {
+  NORMAL: "bg-status-ok",
+  PREFIX: "bg-primary",
+  NAVIGATE: "bg-unread",
+  RESIZE: "bg-status-review",
+  COPY: "bg-status-warn",
+  POPUP: "bg-overlay1",
+  ERROR: "bg-status-error",
+};
+
+export interface Hint {
+  key: string;
+  label: string;
+}
+
+const h = (s: string): Hint => {
+  const i = s.lastIndexOf(" ");
+  return { key: s.slice(0, i), label: s.slice(i + 1) };
+};
+
+/** Hint bar hints per mode, verbatim from README §4.6. */
+export const MODE_HINTS: Record<Mode, Hint[]> = {
+  NORMAL: ["ctrl+b prefix", "ctrl+b ? keys", "ctrl+b v split", "ctrl+b w workspaces", "ctrl+b q detach", "right-click menu"].map(h),
+  PREFIX: [
+    "v split→", "- split↓", "x close", "z zoom", "c tab", "n/p tabs", "w ws", "hjkl focus", "g find", "r resize",
+    "[ copy", "b sidebar", "P rename", "? keys", "q detach", "B blocked", "a board", "m menu", "i hide", "I unhide",
+    "S sessions", "esc cancel",
+  ].map(h),
+  NAVIGATE: ["esc back", "↑/↓ workspace", "enter open", "? keys", "hjkl pane", "tab cycle pane"].map((s) => {
+    const i = s.indexOf(" ");
+    return { key: s.slice(0, i), label: s.slice(i + 1) };
+  }),
+  RESIZE: ["h/l width", "j/k height", "esc done"].map(h),
+  COPY: ["hjkl move", "v select", "y copy", "/ search", "q exit"].map(h),
+  POPUP: ["esc close"].map(h),
+  ERROR: [],
+};
+
+// ---------------------------------------------------------------- context meter (§6)
+
+/** Board CONTEXT_WARN: context above this is `error`. */
+export const CONTEXT_WARN = 0.85;
+
+export function contextTone(used: number): Tone {
+  if (used > CONTEXT_WARN) return "error";
+  if (used >= 0.6) return "warn";
+  return "ok";
+}
+
+/** Harness pill hues in `status_hues()` order. */
+const HARNESS_HUES: Tone[] = ["info", "review", "agent", "ok", "warn"];
+const KNOWN_HARNESSES = ["claude", "pi", "codex"];
+
+export function harnessTone(harness: string): Tone {
+  let i = KNOWN_HARNESSES.indexOf(harness);
+  if (i < 0) {
+    i = 0;
+    for (const c of harness) i = (i * 31 + c.charCodeAt(0)) >>> 0;
+  }
+  return HARNESS_HUES[i % HARNESS_HUES.length];
+}
