@@ -15,8 +15,7 @@ import {
   TEXT_SIZE,
   type MenuEntry,
   ConfirmDialog,
-  type ConfirmSpec,
-} from "../../ui";
+  type ConfirmSpec, errorText } from "../../ui";
 import type { NavItem, ShellApi } from "../types";
 import type { PaneController } from "./controller";
 import { paneItem, paneLabel, stopSpec } from "./model";
@@ -69,7 +68,7 @@ export function AgentView(props: AgentViewProps) {
     try {
       if (await c.prompt(draft())) draft.set("");
     } catch (e) {
-      sendError.set(e instanceof Error ? e.message : String(e));
+      sendError.set(errorText(e));
     } finally {
       sending.set(false);
     }

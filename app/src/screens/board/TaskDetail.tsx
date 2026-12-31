@@ -3,7 +3,7 @@
 // actions by status. Gate output is not in the API (G7): not shown.
 import { effect, Scroll, signal, Text, untracked, View } from "nsh";
 import type { Store, TaskDetail as Detail } from "../../store";
-import { Button, Mono, TaskCard, TASK_STATUS, TEXT_SIZE } from "../../ui";
+import { Button, Mono, TaskCard, TASK_STATUS, TEXT_SIZE, errorText } from "../../ui";
 import type { ConfirmSpec } from "../../ui";
 import * as A from "./actions";
 import { taskStatus } from "./model";
@@ -67,7 +67,7 @@ export function TaskDetail(props: TaskDetailProps) {
     try {
       loaded.set({ id, text: await props.store.diff(id, 64 * 1024) });
     } catch (e) {
-      loaded.set({ id, error: e instanceof Error ? e.message : String(e) });
+      loaded.set({ id, error: errorText(e) });
     }
   }
 

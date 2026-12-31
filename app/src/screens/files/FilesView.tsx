@@ -4,7 +4,7 @@
 // By Task (`report` commits + `diff {task}`), History (git_log + branches; fallback: task commits).
 import { computed, signal, Text, View, Scroll } from "nsh";
 import { DiffView, Editor, Input, TextView, Tree, type TreeItem } from "nsh/base";
-import { Badge, Button, EmptyState, IconButton, Mono, SegmentedControl, TEXT_SIZE, type Segment } from "../../ui";
+import { Badge, Button, EmptyState, IconButton, Mono, SegmentedControl, TEXT_SIZE, type Segment, errorText } from "../../ui";
 import { itemLabel, type ScreenProps } from "../types";
 import { FileBrowser, GitChanges, GitHistory, GrepPanel, gitStatusOf, StatusLetter, testKey } from "./GitViews";
 import {
@@ -29,7 +29,7 @@ const MAX_DIFF = 1048576;
 type Segm = "files" | "changes" | "tasks" | "history";
 type Diffing = "unified" | "split";
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const message = errorText;
 
 /** Gap hint: a disabled feature, why, and the screens.md gap id. */
 function GapHint(props: { text: string; gap: string; testID?: string }) {

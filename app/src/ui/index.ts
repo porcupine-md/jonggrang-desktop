@@ -9,3 +9,4 @@ export * from "./Overlays";
 export * from "./KeyBar";
 export * from "./ConfirmDialog";
 export { Gallery } from "./Gallery";
+export * from "./errors";

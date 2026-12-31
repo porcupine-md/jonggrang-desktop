@@ -22,7 +22,7 @@
 
 import { signal } from "nsh";
 import type { JgEvent, Store } from "../../store";
-import { agentStatus, BOARD_STATUS, TASK_STATUS, type AgentStatus, type TaskStatus, type Tone } from "../../ui";
+import { agentStatus, BOARD_STATUS, errorText, TASK_STATUS, type AgentStatus, type TaskStatus, type Tone } from "../../ui";
 
 /** The feed's filter kinds (the header chips). */
 export type FeedKind = "agent" | "task" | "review" | "lease" | "pane" | "ci" | "notify";
@@ -528,7 +528,7 @@ export function createFeed(store: Store, max = FEED_MAX) {
       history.set("loaded");
       historyError.set(null);
     } catch (e) {
-      historyError.set(e instanceof Error ? e.message : String(e));
+      historyError.set(errorText(e));
       history.set("error");
     }
   }

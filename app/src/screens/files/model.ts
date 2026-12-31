@@ -1,7 +1,7 @@
 // Pure data helpers of the Files and Memory screens: unified-diff parsing, the
 // fallback file tree (the host has no `files_list`, screens.md G5), and the
 // shapes of `memory_search` / `memory_get` / `report` answers.
-import type { Tone } from "../../ui";
+import { ERROR_LABEL, parseError, type ErrorCode, type Tone } from "../../ui";
 
 // ---------------------------------------------------------------- file status (tokens.md §6)
 
@@ -367,44 +367,7 @@ export function hunkRows(h: { old_start: number; new_start: number; lines: strin
   });
 }
 
-/** The host's machine-readable error codes (operator-mcp.md "Error codes"). */
-export const ERROR_CODES = [
-  "unknown_tool",
-  "mode",
-  "confirm_denied",
-  "confirm_timeout",
-  "confirm_nobody",
-  "project_not_found",
-  "project_ambiguous",
-  "no_board",
-  "out_of_scope",
-  "refused",
-  "bad_argument",
-  "not_found",
-  "rate_limited",
-  "failed",
-] as const;
-
-export type ErrorCode = (typeof ERROR_CODES)[number] | "unsupported";
-
-/** What the UI says per code (the host's own text shows under it). */
-export const ERROR_LABEL: Record<ErrorCode, string> = {
-  unknown_tool: "Not available on this host",
-  unsupported: "Not available on this host",
-  mode: "Not allowed in this device's mode",
-  confirm_denied: "Denied on the host",
-  confirm_timeout: "No answer on the host (timed out)",
-  confirm_nobody: "Nobody on the host to confirm",
-  project_not_found: "Project not found",
-  project_ambiguous: "Project is ambiguous",
-  no_board: "No board for this project",
-  out_of_scope: "Outside this device's scope",
-  refused: "Refused by the host",
-  bad_argument: "Bad argument",
-  not_found: "Not found",
-  rate_limited: "Too many requests",
-  failed: "Failed",
-};
+export { ERROR_CODES, ERROR_LABEL, type ErrorCode } from "../../ui";
 
 export const DIRTY_LABEL = "Uncommitted changes: commit or stash them first";
 
@@ -417,35 +380,14 @@ export interface ErrorInfo {
   message: string;
 }
 
-const isCode = (s: string): s is (typeof ERROR_CODES)[number] => (ERROR_CODES as readonly string[]).includes(s);
-
 /**
- * An action error → its code. Reads a `[code] …` or `code: …` prefix (after an
- * optional `tool: `), else infers it from the text: the native module passes
- * only the message today (bridge gap), so a dirty-tree refusal is recognised
- * by its wording.
+ * An action error → its code. The prefix is read by the shared parseError()
+ * (ui/errors.ts); without one the code is inferred from the text, and a
+ * dirty-tree refusal is recognised by its wording.
  */
 export function errorInfo(e: unknown): ErrorInfo {
-  const raw = e instanceof Error ? e.message : String(e);
-  let msg = raw;
-  let code: ErrorCode | null = null;
-  if (msg.startsWith("unsupported:")) code = "unsupported";
-  else {
-    for (let i = 0; i < 2 && !code; i++) {
-      const bracket = /^\[([a-z_]+)\]\s*/.exec(msg);
-      const colon = /^([a-z_]+):\s*/.exec(msg);
-      if (bracket && isCode(bracket[1])) {
-        code = bracket[1];
-        msg = msg.slice(bracket[0].length);
-      } else if (colon && isCode(colon[1])) {
-        code = colon[1];
-        msg = msg.slice(colon[0].length);
-      } else break;
-    }
-  }
-  // A `git_branch_switch: ` tool prefix (the SDK's "{tool}: {message}").
-  const tool = /^[a-z]+_[a-z_]+:\s*/.exec(msg);
-  if (tool && !isCode(tool[0].replace(/:\s*$/, ""))) msg = msg.slice(tool[0].length);
+  const { code: parsed, message: msg, raw } = parseError(e);
+  let code: ErrorCode | null = parsed;
   const dirty = /uncommitted|working tree (has|is) (changes|dirty)|dirty|local changes|commit or stash/i.test(raw);
   if (dirty && (code === null || code === "failed")) code = "refused";
   if (!code) {

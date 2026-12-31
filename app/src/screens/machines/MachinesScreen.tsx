@@ -3,7 +3,7 @@
 // connected one, pairing and forget.
 import { Scroll, signal, View } from "nsh";
 import type { Machine, Store } from "../../store";
-import { Badge, Button, CONNECTION_STATUS, Mono, TONE_TEXT } from "../../ui";
+import { Badge, Button, CONNECTION_STATUS, Mono, TONE_TEXT, errorText } from "../../ui";
 import type { ScreenProps, ShellApi } from "../types";
 import { connLine, day, machineConn, modePill } from "./model";
 import { Pairing } from "./Pairing";
@@ -61,14 +61,14 @@ function MachineRow(props: { store: Store; shell: ShellApi; machine: Machine; to
 
   const connect = () => {
     error.set(null);
-    store.connect(name()).catch((e) => error.set(e instanceof Error ? e.message : String(e)));
+    store.connect(name()).catch((e) => error.set(errorText(e)));
   };
   const forget = async () => {
     busy.set(true);
     try {
       await store.forget(name());
     } catch (e) {
-      error.set(e instanceof Error ? e.message : String(e));
+      error.set(errorText(e));
     } finally {
       busy.set(false);
       confirm.set(false);

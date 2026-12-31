@@ -10,6 +10,7 @@ import { Dialog, Input } from "nsh/base";
 import { Button } from "./Controls";
 import { Mono } from "./Mono";
 import { TEXT_SIZE } from "./tokens";
+import { errorText } from "./errors";
 
 export interface DialogField {
   id: string;
@@ -74,7 +75,7 @@ export function ConfirmDialog(props: ConfirmDialogProps) {
       await spec.run(values());
       if (props.spec === spec) props.onClose();
     } catch (e) {
-      error.set(e instanceof Error ? e.message : String(e));
+      error.set(errorText(e));
     } finally {
       busy.set(false);
     }

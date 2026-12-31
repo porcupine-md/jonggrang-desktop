@@ -4,7 +4,7 @@
 import { signal, View } from "nsh";
 import { Input, OtpInput } from "nsh/base";
 import type { Machine, PairHandle, PairOffer, PairRequest, PairStep, Store } from "../../store";
-import { Badge, Button, Mono, SegmentedControl, TEXT_SIZE, TONE_TEXT } from "../../ui";
+import { Badge, Button, Mono, SegmentedControl, TEXT_SIZE, TONE_TEXT, errorText } from "../../ui";
 import { cleanCode, day, isPairUri, pairedLine, pairStepLine } from "./model";
 
 type Method = "link" | "ticket" | "lite";
@@ -57,7 +57,7 @@ export function Pairing(props: PairingProps) {
     try {
       offer.set(await props.store.inspectUri(text.trim()));
     } catch (e) {
-      error.set(e instanceof Error ? e.message : String(e));
+      error.set(errorText(e));
     }
   };
 
@@ -104,7 +104,7 @@ export function Pairing(props: PairingProps) {
       step.set(null);
       props.onPaired?.(m);
     } catch (e) {
-      const msg = e instanceof Error ? e.message : String(e);
+      const msg = errorText(e);
       if (cancelled()) step.set(null);
       // A declined or expired step already says why; anything else is an error line.
       else if (step()?.step !== "denied" && step()?.step !== "expired") error.set(msg);

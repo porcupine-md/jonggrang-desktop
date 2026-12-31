@@ -1,5 +1,6 @@
 // UI kit: render + basic interactions, through the Gallery entry.
 import { expect, open, test } from "nsh/test";
+import { ERROR_LABEL, errorText, parseError } from "./errors";
 import { STATUS_PRIORITY, contextTone, worstStatus, MODE_HINTS, harnessTone, paneStatus, paneUnseen, resolveAgentStatus } from "./tokens";
 
 const desktop = { width: 1200, height: 2400, platform: "linux" as const };
@@ -217,4 +218,28 @@ test("theme: the stored choice is applied at start", async () => {
   expect(app.texts("id:theme-setting").join(" ")).toContain("Appearance");
   const bogus = await open("../settings/settings.entry.tsx", { ...desktop, colorScheme: "light", storage: { "jonggrang.theme": "purple" } });
   expect(bogus.viewStyle("id:settings")?.backgroundColor).toBe(DARK_BG);
+});
+
+test("errors: parseError splits [code] tool: message; errorText hides the prefix", () => {
+  expect(parseError(new Error("[refused] git_commit: path outside the project"))).toEqual({
+    code: "refused",
+    message: "path outside the project",
+    raw: "[refused] git_commit: path outside the project",
+  });
+  expect(parseError("confirm_timeout: git_commit: nobody answered").code).toBe("confirm_timeout");
+  expect(parseError("unsupported: unknown tool: grep").code).toBe("unsupported");
+  expect(parseError("[weird] something").code).toBe(null);
+  expect(parseError("plain failure").message).toBe("plain failure");
+  // The host's own copy of the label is not repeated.
+  expect(errorText(new Error("[refused] pane_send: refused by the host: read-only pane"))).toBe("Refused by the host: read-only pane");
+  expect(errorText("[confirm_denied] the user said no")).toBe(`${ERROR_LABEL.confirm_denied}: the user said no`);
+  expect(errorText("[confirm_timeout] git_commit: confirm timed out")).toBe("No answer on the host (timed out): confirm timed out");
+  expect(errorText("[mode] pane_send: read-only device")).toBe("Not allowed in this device's mode: read-only device");
+  expect(errorText("unsupported: unknown tool: grep")).toBe("Not available on this host: grep");
+  expect(errorText("[not_found] task t9")).toBe("Not found: task t9");
+  expect(errorText("[failed] pane_keys: pane gone")).toBe("pane gone");
+  expect(errorText("[refused]")).toBe("Refused by the host");
+  expect(errorText("[failed]")).toBe("Failed");
+  expect(errorText("no code here")).toBe("no code here");
+  expect(errorText(null)).toBe("");
 });

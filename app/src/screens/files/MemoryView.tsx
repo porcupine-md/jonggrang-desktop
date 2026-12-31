@@ -3,11 +3,11 @@
 import { computed, signal, Scroll, Text, View } from "nsh";
 import type { JSX } from "nsh";
 import { Input } from "nsh/base";
-import { Badge, Button, EmptyState, IconButton, Mono, SegmentedControl, TEXT_SIZE, TONE_TEXT } from "../../ui";
+import { Badge, Button, EmptyState, IconButton, Mono, SegmentedControl, TEXT_SIZE, TONE_TEXT, errorText } from "../../ui";
 import { itemLabel, type ScreenProps } from "../types";
 import { MEMORY_KINDS, memoryKindSpec, toMemoryNode, toMemoryNodes, type MemoryNode } from "./model";
 
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const message = errorText;
 const LIMIT = 100;
 
 function KindGlyph(props: { kind: string }) {

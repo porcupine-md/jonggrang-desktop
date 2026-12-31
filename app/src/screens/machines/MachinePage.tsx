@@ -2,7 +2,7 @@
 // in the store yet, so those actions are hidden (design principle 7).
 import { effect, Scroll, signal, View } from "nsh";
 import type { Store } from "../../store";
-import { Badge, Button, ConfirmDialog, type ConfirmSpec, CONNECTION_STATUS, ContextMeter, Mono, StatusGlyph, TaskGlyph, TONE_TEXT } from "../../ui";
+import { Badge, Button, ConfirmDialog, type ConfirmSpec, CONNECTION_STATUS, ContextMeter, Mono, StatusGlyph, TaskGlyph, TONE_TEXT, errorText } from "../../ui";
 import type { ScreenProps } from "../types";
 import { agentStatusOf, connLine, grantLine, hostRows, machineConn, modePill, oldHostHint, pairingLine } from "./model";
 import { canManageSessions, createSessionSpec, killSessionSpec, renameSessionSpec } from "./sessions";
@@ -31,7 +31,7 @@ function Section(props: { title: string; trailing?: import("nsh").JSX.Element; c
   );
 }
 
-const err = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const err = errorText;
 
 function MachineDetail(props: ScreenProps & { machine: string }) {
   const store = props.store;

@@ -5,7 +5,7 @@
 // when the host lacks a tool (store.supports / `unsupported:` errors).
 import { computed, signal, Text, View, Scroll } from "nsh";
 import { Input, Tree, type TreeItem } from "nsh/base";
-import { Badge, Button, EmptyState, IconButton, Mono, TEXT_SIZE, TONE_TEXT } from "../../ui";
+import { Badge, Button, EmptyState, IconButton, Mono, TEXT_SIZE, TONE_TEXT, errorText } from "../../ui";
 import { isUnsupported, type FileEntry, type GitBranch, type GitCommit, type GitDiffFile, type GrepMatch, type Store } from "../../store";
 import {
   changeStatus,
@@ -23,7 +23,7 @@ import {
 } from "./model";
 
 export const testKey = (path: string) => path.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
-const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const message = errorText;
 
 export function StatusLetter(props: { status: FileStatus | null | undefined }) {
   const spec = () => (props.status ? FILE_STATUS[props.status] : null);
