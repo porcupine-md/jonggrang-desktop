@@ -21,7 +21,7 @@ mobile = ["jonggrang-sdk/tls-auto", "jonggrang-sdk/mdns"]
 sdk-defaults = ["jonggrang-sdk/default"]
 
 [dependencies]
-jonggrang-sdk = { path = "../../../jonggrang2/crates/jonggrang-sdk", default-features = false }
+jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "625211c56950bf5e39168df143ed86881796b58f", default-features = false }
 tokio = { version = "1", features = ["rt-multi-thread"] }
 
 [profile.release]
