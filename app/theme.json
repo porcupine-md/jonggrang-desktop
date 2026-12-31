@@ -1,5 +1,5 @@
 {
-  "$comment": "Jonggrang theme, mapped exactly per docs/design/tokens.md section 3: candi `catppuccin` (dark = Mocha) and `catppuccin-latte` (light) raw tokens, through jg_proto Palette::from_tokens roles, to shadcn tokens plus app tokens (status-*, agent-name, diff-*, unread, selection, subtext, overlay1). Legacy aliases kept for App.tsx: ok/info/warn/err/review and working/blocked/done/idle/waiting (board semantics: working = info). Shell chrome colours working in yellow: use status-warn there (tokens.md section 6).",
+  "$comment": "Jonggrang theme, mapped exactly per docs/design/tokens.md section 3: candi `catppuccin` (dark = Mocha) and `catppuccin-latte` (light) raw tokens, through jg_proto Palette::from_tokens roles, to shadcn tokens plus app tokens (status-*, agent-name, diff-*, unread, selection, subtext, overlay1). Legacy aliases kept for App.tsx: ok/info/warn/err/review and working/blocked/done/idle/waiting (board semantics: working = info). Shell chrome colours working in yellow: use status-warn there (tokens.md section 6). Deviation: light muted-foreground/idle use latte overlay2 #7c7f93 instead of overlay0 #9ca0b0, which is about 2:1 on the sidebar and too faint (theme-dark task).",
   "cssVars": {
     "theme": {
       "font-sans": "JetBrains Mono, monospace",
@@ -18,7 +18,7 @@
       "secondary": "#ccd0da",
       "secondary-foreground": "#4c4f69",
       "muted": "#ccd0da",
-      "muted-foreground": "#9ca0b0",
+      "muted-foreground": "#7c7f93",
       "accent": "#ccd0da",
       "accent-foreground": "#4c4f69",
       "destructive": "#d20f39",
@@ -59,7 +59,7 @@
       "working": "#1e66f5",
       "blocked": "#d20f39",
       "done": "#40a02b",
-      "idle": "#9ca0b0",
+      "idle": "#7c7f93",
       "waiting": "#df8e1d"
     },
     "dark": {

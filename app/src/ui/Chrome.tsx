@@ -171,7 +171,11 @@ export interface TabProps extends TabItem {
 export function Tab(props: TabProps) {
   const badge = () => (props.status ? TAB_STATUS[props.status] : undefined);
   const textClass = () =>
-    props.selected ? "text-primary-foreground" : props.generated ? "text-muted-foreground" : "text-overlay1";
+    props.selected
+      ? "text-primary-foreground"
+      : props.generated
+        ? "text-subtext dark:text-muted-foreground"
+        : "text-foreground dark:text-overlay1";
   return (
     <BaseTab
       testID={props.testID}

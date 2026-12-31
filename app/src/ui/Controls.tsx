@@ -152,7 +152,7 @@ export function SegmentedControl(props: SegmentedControlProps) {
             onPress={() => props.onChange(seg().id)}
             class={`group flex-1 flex-row items-center justify-center gap-1 rounded-sm px-3 selected:bg-background ${props.size === "lg" ? "h-11" : "h-7"}`}
           >
-            <Text class={`font-mono ${TEXT_SIZE.sm} text-muted-foreground group-selected:text-foreground`}>{seg().label}</Text>
+            <Text class={`font-mono ${TEXT_SIZE.sm} text-subtext group-selected:text-foreground`}>{seg().label}</Text>
             <If when={seg().badge !== undefined}>
               <Badge label={String(seg().badge)} tone={seg().badgeTone ?? "muted"} />
             </If>

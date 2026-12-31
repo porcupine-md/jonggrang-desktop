@@ -140,3 +140,35 @@ test("context menu: right-click on desktop draws the items", async () => {
   await app.press("id:ctx-zoom");
   expect(app.texts("id:last-action")[0]).toBe("ctx:zoom");
 });
+
+// Appearance setting (src/settings): dark by default, persisted, System follows the OS.
+const DARK_BG = "#1e1e2eff";
+const LIGHT_BG = "#e6e9efff";
+
+test("theme: dark by default even when the system is light", async () => {
+  const app = await open("../settings/settings.entry.tsx", { ...desktop, colorScheme: "light" });
+  expect(app.viewStyle("id:settings")?.backgroundColor).toBe(DARK_BG);
+  const gallery = await open("./gallery.entry.tsx", { ...desktop, colorScheme: "light" });
+  expect(gallery.viewStyle("id:gallery")?.backgroundColor).toBe(DARK_BG);
+});
+
+test("theme: Light / System choices apply and persist", async () => {
+  const app = await open("../settings/settings.entry.tsx", { ...desktop, colorScheme: "dark" });
+  await app.press("id:theme-setting-choice-light");
+  expect(app.viewStyle("id:settings")?.backgroundColor).toBe(LIGHT_BG);
+  await app.waitUntil(() => app.storage()["jonggrang.theme"] === "light");
+
+  await app.press("id:theme-setting-choice-system");
+  expect(app.viewStyle("id:settings")?.backgroundColor).toBe(DARK_BG);
+  await app.setColorScheme("light");
+  expect(app.viewStyle("id:settings")?.backgroundColor).toBe(LIGHT_BG);
+  await app.waitUntil(() => app.storage()["jonggrang.theme"] === "system");
+});
+
+test("theme: the stored choice is applied at start", async () => {
+  const app = await open("../settings/settings.entry.tsx", { ...desktop, colorScheme: "dark", storage: { "jonggrang.theme": "light" } });
+  await app.waitUntil(() => app.viewStyle("id:settings")?.backgroundColor === LIGHT_BG);
+  expect(app.texts("id:theme-setting").join(" ")).toContain("Appearance");
+  const bogus = await open("../settings/settings.entry.tsx", { ...desktop, colorScheme: "light", storage: { "jonggrang.theme": "purple" } });
+  expect(bogus.viewStyle("id:settings")?.backgroundColor).toBe(DARK_BG);
+});
