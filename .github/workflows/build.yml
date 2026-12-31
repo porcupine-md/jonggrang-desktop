@@ -25,17 +25,23 @@
 # reproducible. For stricter supply-chain hardening swap tags for commit SHAs.
 name: build
 
+# One run per commit: pushes build only main and v* tags; feature branches are
+# built by their pull request (a push trigger on them too would run the same
+# commit twice).
 on:
   push:
     branches:
       - main
-      - feat/nsh-native-app
     tags:
       - 'v*'
   pull_request:
-    branches:
-      - main
   workflow_dispatch:
+
+# A newer push to the same branch or PR cancels the run in progress. Tag builds
+# are never cancelled: they publish the release.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 # Only the release job writes; the build jobs read.
 permissions:
@@ -51,8 +57,21 @@ jobs:
     name: linux
     # GTK 4.14 or newer is needed: ubuntu-24.04 ships 4.14.
     runs-on: ubuntu-24.04
-    strategy:
-      fail-fast: false
+    timeout-minutes: 90
+    env:
+      # Link (and compile C/C++) with clang, not the runner's gcc 13.
+      # With the `linux-linker` component installed, nsh adds
+      # `-C link-arg=-fuse-ld=<abs path to its bundled ld.lld>` to every Rust
+      # build it runs (nsh check and nsh test included, build scripts too).
+      # gcc only learned `-fuse-ld=<path>` in gcc 15; ubuntu-24.04's gcc 13
+      # accepts only bfd|gold|lld|mold and fails every link ("unrecognized
+      # command-line option '-fuse-ld=/…/ld.lld'"). clang accepts a path, so
+      # clang as Cargo's linker driver keeps nsh's own ld.lld. Installing apt
+      # `lld` would not help: the flag is a path, not `lld`, and nsh exposes
+      # no knob to change it.
+      CC: clang
+      CXX: clang++
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
@@ -71,12 +90,20 @@ jobs:
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      # nsh builds the app's crates in its own generated workspace
+      # (app/.nsh/rust, written during the build) with the target dir
+      # app/target (describe/, debug/ and the release runner/). That dir is
+      # cached as-is through cache-directories; the workspaces only give the
+      # cache key (their Cargo.lock/Cargo.toml) and cache bridge/target.
+      # Only main saves the cache (it is several GB); PRs restore main's.
       - name: Cache cargo build artifacts
         uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: |
             app/ext/jonggrang-native
             bridge
+          cache-directories: app/target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install nsh
         uses: native-shell/setup-nsh@v1.0.0
@@ -129,8 +156,8 @@ jobs:
     name: macos
     # Apple silicon runner; the app is built universal (arm64 + x86_64).
     runs-on: macos-latest
-    strategy:
-      fail-fast: false
+    # The universal package builds two LTO release runners (arm64, x86_64).
+    timeout-minutes: 120
     env:
       # Secrets cannot be tested in `if:` directly, so expose whether they exist.
       HAS_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' }}
@@ -145,12 +172,20 @@ jobs:
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
 
+      # nsh builds the app's crates in its own generated workspace
+      # (app/.nsh/rust, written during the build) with the target dir
+      # app/target (describe/, debug/ and the release runner/). That dir is
+      # cached as-is through cache-directories; the workspaces only give the
+      # cache key (their Cargo.lock/Cargo.toml) and cache bridge/target.
+      # Only main saves the cache (it is several GB); PRs restore main's.
       - name: Cache cargo build artifacts
         uses: Swatinem/rust-cache@v2.9.3
         with:
           workspaces: |
             app/ext/jonggrang-native
             bridge
+          cache-directories: app/target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install nsh
         uses: native-shell/setup-nsh@v1.0.0
