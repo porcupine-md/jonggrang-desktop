@@ -3,9 +3,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use jonggrang_sdk::api::EventsWaitArgs;
+use jonggrang_sdk::api::{AgentSummary, BoardStatus, EventsWaitArgs, LeaseInfo, TaskSummary};
 use jonggrang_sdk::{Error, Result, Value};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
 use crate::remote::Remote;
@@ -67,6 +67,161 @@ pub struct LedgerEvent {
     pub agent: Option<String>,
     /// Extra data of the event, as the host sends it.
     pub data: Option<Value>,
+    /// `data.delta` (0.48 hosts, task/review/agent/lease events): the state
+    /// the event left behind. With it, [`apply_delta`] patches the board
+    /// instead of re-fetching `team_status`.
+    pub delta: Option<LedgerDelta>,
+}
+
+/// `data.delta` of a ledger event.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct LedgerDelta {
+    /// The task after the event; `Some(None)` when it was deleted; `None`
+    /// when the event names no task.
+    #[serde(default, deserialize_with = "some_or_null")]
+    pub task: Option<Option<DeltaTask>>,
+    /// That task's leases now (replace the task's old ones).
+    #[serde(default)]
+    pub leases: Option<Vec<DeltaLease>>,
+    /// The agent after the event, when it names one.
+    #[serde(default)]
+    pub agent: Option<DeltaAgent>,
+}
+
+fn some_or_null<'de, D: serde::Deserializer<'de>>(
+    d: D,
+) -> std::result::Result<Option<Option<DeltaTask>>, D::Error> {
+    Option::<DeltaTask>::deserialize(d).map(Some)
+}
+
+/// A task in a [`LedgerDelta`].
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct DeltaTask {
+    pub id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub deps: Vec<String>,
+    #[serde(default)]
+    pub updated_at: Option<String>,
+}
+
+/// A lease in a [`LedgerDelta`].
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct DeltaLease {
+    pub glob: String,
+    #[serde(default)]
+    pub holder: Option<String>,
+    #[serde(default)]
+    pub acquired_at: Option<String>,
+}
+
+/// An agent in a [`LedgerDelta`].
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct DeltaAgent {
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub role: Option<String>,
+    #[serde(default)]
+    pub kind: Option<String>,
+    #[serde(default)]
+    pub status: Option<String>,
+    #[serde(default)]
+    pub pane_id: Option<String>,
+    #[serde(default)]
+    pub context_used: Option<f64>,
+    #[serde(default)]
+    pub last_seen: Option<i64>,
+}
+
+/// Patches `board` with a ledger event's [`LedgerDelta`]. False when the
+/// event has no delta (a host before 0.48, or an `operator.*` event that
+/// does not change the board): re-fetch `team_status` then if
+/// [`Event::touches_board`].
+pub fn apply_delta(board: &mut BoardStatus, ev: &LedgerEvent) -> bool {
+    let Some(d) = &ev.delta else { return false };
+    let task_id = match &d.task {
+        Some(Some(t)) => Some(t.id.clone()),
+        _ => ev.task.clone(),
+    };
+    match &d.task {
+        Some(Some(t)) => {
+            let deps = (!t.deps.is_empty()).then(|| t.deps.clone());
+            match board.tasks.iter_mut().find(|x| x.id == t.id) {
+                Some(x) => {
+                    x.title = t.title.clone();
+                    x.status = t.status.clone();
+                    x.assignee = t.assignee.clone();
+                    x.deps = deps;
+                }
+                None => {
+                    let mut x = TaskSummary::default();
+                    x.id = t.id.clone();
+                    x.title = t.title.clone();
+                    x.status = t.status.clone();
+                    x.assignee = t.assignee.clone();
+                    x.deps = deps;
+                    board.tasks.push(x);
+                }
+            }
+        }
+        Some(None) => {
+            if let Some(id) = &task_id {
+                board.tasks.retain(|x| &x.id != id);
+                board.leases.retain(|l| l.task.as_deref() != Some(id));
+            }
+        }
+        None => {}
+    }
+    if let (Some(leases), Some(id)) = (&d.leases, &task_id) {
+        board.leases.retain(|l| l.task.as_deref() != Some(id));
+        for l in leases {
+            let mut x = LeaseInfo::default();
+            x.glob = l.glob.clone();
+            x.holder = l.holder.clone();
+            x.task = Some(id.clone());
+            board.leases.push(x);
+        }
+    }
+    if let Some(a) = &d.agent {
+        let x = match board.agents.iter_mut().position(|x| x.id == a.id) {
+            Some(i) => &mut board.agents[i],
+            None => {
+                let mut x = AgentSummary::default();
+                x.id = a.id.clone();
+                board.agents.push(x);
+                board.agents.last_mut().unwrap()
+            }
+        };
+        x.name = a.name.clone();
+        if a.role.is_some() {
+            x.role = a.role.clone();
+        }
+        if a.kind.is_some() {
+            x.kind = a.kind.clone();
+        }
+        x.status = a.status.clone();
+        if a.pane_id.is_some() {
+            x.pane = a.pane_id.clone();
+        }
+        if a.context_used.is_some() {
+            x.context_used = a.context_used;
+        }
+        if a.last_seen.is_some() {
+            x.last_seen = a.last_seen;
+        }
+    }
+    true
 }
 
 /// One event, decoded.
@@ -107,6 +262,30 @@ pub enum Event {
         status: Option<String>,
         from: Option<String>,
     },
+    /// `pane.program_status_changed`, `pane.title`, `pane.cwd`,
+    /// `pane.process`, `pane.output` (0.48): something about a pane's
+    /// program changed. `what` is the kind's suffix (`program_status_changed`,
+    /// `title`, `cwd`, `process`, `output`); the fields are in `raw`
+    /// (docs/api.md, Events). `pane.output` carries no content: read it with
+    /// `pane_read` or watch it with [`Remote::pane_stream`].
+    PaneChange {
+        what: String,
+        pane: Option<String>,
+        tab: Option<String>,
+        workspace: Option<String>,
+        project: Option<String>,
+        raw: Value,
+    },
+    /// `layout.changed` (read it with `layout_get`) and `tab.moved` (0.48).
+    Layout {
+        tab: Option<String>,
+        workspace: Option<String>,
+        project: Option<String>,
+        raw: Value,
+    },
+    /// `host.*` (0.48): `host.notify`, `host.seen`, `host.confirm_pending`,
+    /// `host.confirm_resolved`. `what` is the suffix.
+    Host { what: String, raw: Value },
     /// `pane.output_matched`: a pane's output matched the `output` filter.
     OutputMatched {
         pane: Option<String>,
@@ -140,6 +319,10 @@ impl Event {
         };
         if let Some(family) = family {
             if !rest.is_empty() {
+                let delta = v
+                    .pointer("/data/delta")
+                    .filter(|d| d.is_object())
+                    .and_then(|d| serde_json::from_value(d.clone()).ok());
                 return Event::Ledger(LedgerEvent {
                     family,
                     action: rest.to_owned(),
@@ -150,6 +333,7 @@ impl Event {
                     task: s(&v, "task"),
                     agent: s(&v, "agent"),
                     data: v.get("data").cloned(),
+                    delta,
                 });
             }
         }
@@ -160,6 +344,26 @@ impl Event {
                 project: s(&v, "project"),
                 raw: v,
             },
+            ("layout", "changed") | ("tab", "moved") => Event::Layout {
+                tab: s(&v, "tab"),
+                workspace: s(&v, "workspace"),
+                project: s(&v, "project"),
+                raw: v,
+            },
+            ("host", a) if !a.is_empty() => Event::Host {
+                what: a.to_owned(),
+                raw: v,
+            },
+            ("pane", a @ ("program_status_changed" | "title" | "cwd" | "process" | "output")) => {
+                Event::PaneChange {
+                    what: a.to_owned(),
+                    pane: s(&v, "pane"),
+                    tab: s(&v, "tab"),
+                    workspace: s(&v, "workspace"),
+                    project: s(&v, "project"),
+                    raw: v,
+                }
+            }
             ("tab", a) if !a.is_empty() => Event::Tab {
                 action: CandiAction::parse(a),
                 tab: s(&v, "tab"),
@@ -200,9 +404,13 @@ impl Event {
             | Event::Tab { project, .. }
             | Event::Pane { project, .. }
             | Event::AgentStatus { project, .. }
-            | Event::OutputMatched { project, .. } => project.as_deref(),
+            | Event::OutputMatched { project, .. }
+            | Event::PaneChange { project, .. }
+            | Event::Layout { project, .. } => project.as_deref(),
             Event::Ledger(l) => l.project.as_deref(),
-            Event::Unknown { raw, .. } => raw.get("project").and_then(Value::as_str),
+            Event::Host { raw, .. } | Event::Unknown { raw, .. } => {
+                raw.get("project").and_then(Value::as_str)
+            }
         }
     }
 
@@ -211,11 +419,21 @@ impl Event {
         matches!(self, Event::Ledger(_))
     }
 
+    /// True when the board must be re-fetched: a ledger event without a
+    /// `data.delta` (hosts before 0.48). With a delta, [`apply_delta`]
+    /// patches the board in place.
+    pub fn needs_board_refetch(&self) -> bool {
+        match self {
+            Event::Ledger(l) => l.delta.is_none() && l.family != LedgerFamily::Operator,
+            _ => false,
+        }
+    }
+
     /// True when a candi view (workspaces, tabs, panes) is stale after it.
     pub fn touches_layout(&self) -> bool {
         matches!(
             self,
-            Event::Workspace { .. } | Event::Tab { .. } | Event::Pane { .. }
+            Event::Workspace { .. } | Event::Tab { .. } | Event::Pane { .. } | Event::Layout { .. }
         )
     }
 }
@@ -225,6 +443,9 @@ impl Event {
 pub struct EventFilter {
     /// Only these kinds or kind prefixes, e.g. `["task", "pane.agent_status_changed"]`.
     pub kinds: Vec<String>,
+    /// Only events of these projects (names or roots; 0.48 hosts). Empty:
+    /// the `Remote`'s project, or every project in scope.
+    pub projects: Vec<String>,
     /// Only events of this pane.
     pub pane: Option<String>,
     /// With `pane`: wait until its output matches this regular expression.
@@ -275,13 +496,35 @@ impl Remote {
         if let Some(t) = filter.timeout {
             a = a.timeout(t);
         }
+        if !filter.projects.is_empty() {
+            a.projects = Some(filter.projects.clone());
+        }
         Ok(EventBatch::decode(self.run(a).await?))
+    }
+
+    fn sdk_filter(&self, f: &EventFilter) -> jonggrang_sdk::EventFilter {
+        jonggrang_sdk::EventFilter {
+            project: if f.projects.is_empty() {
+                self.project().map(str::to_owned)
+            } else {
+                None
+            },
+            projects: f.projects.clone(),
+            kinds: f.kinds.clone(),
+            pane: f.pane.clone(),
+            output: f.output.clone(),
+            timeout: f.timeout,
+        }
     }
 
     /// Every event from `cursor` on (`None`: from now), as batches, in a
     /// background task until the [`Subscription`] is dropped. A `reset`
     /// batch means events were missed: re-fetch the snapshot. Subscribe
     /// before taking the snapshot so nothing falls between them.
+    ///
+    /// A 0.48 host pushes events (`events/subscribe`): each batch then holds
+    /// one event. Older hosts, and filters with `output`, are long-polled
+    /// with `events_wait`.
     ///
     /// An error ends the subscription (it is the last item). After a
     /// reconnect, subscribe again on the new `Remote` from
@@ -291,6 +534,44 @@ impl Remote {
         let last = Arc::new(Mutex::new(cursor));
         let remote = self.clone();
         let keep = last.clone();
+        let feed = self
+            .transport()
+            .event_feed(self.sdk_filter(&filter), last.lock().unwrap().clone());
+        if let Some(mut feed) = feed {
+            let task = tokio::spawn(async move {
+                while let Some(item) = feed.next().await {
+                    let item = item.map(|v| {
+                        let cursor = feed.cursor().unwrap_or_default();
+                        if v.get("kind").and_then(Value::as_str) == Some("reset") {
+                            let cursor = v
+                                .get("cursor")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                                .unwrap_or(cursor);
+                            EventBatch { cursor, reset: true, events: Vec::new() }
+                        } else {
+                            EventBatch { cursor, reset: false, events: vec![Event::decode(v)] }
+                        }
+                    });
+                    match item {
+                        Ok(b) => {
+                            *keep.lock().unwrap() = Some(b.cursor.clone());
+                            if tx.send(Ok(b)).await.is_err() {
+                                return;
+                            }
+                        }
+                        Err(e) => {
+                            let e = remote.report_err(e);
+                            let _ = tx.send(Err(e)).await;
+                            return;
+                        }
+                    }
+                }
+                let e = remote.report_err(Error::Closed("event feed ended".into()));
+                let _ = tx.send(Err(e)).await;
+            });
+            return Subscription { rx, task, last };
+        }
         let task = tokio::spawn(async move {
             loop {
                 let from = keep.lock().unwrap().clone();

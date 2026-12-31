@@ -15,6 +15,9 @@
 //!   workspaces/tabs/panes, pane text, diffs, files, memory) and actions
 //!   (tasks, agents, reviews, pane input), plus [`Remote::subscribe`] for
 //!   events as typed [`Event`]s with cursor and reset handling.
+//! - 0.48 tools ([`Remote::pane_stream`], [`Remote::layout_get`],
+//!   files/git, [`Remote::host_info`] …): hosts before 0.48 refuse them
+//!   ([`is_unsupported`]); hide the feature then.
 //! - [`Transport`]: the seam to the wire; [`MockTransport`] answers from
 //!   canned replies for tests.
 //!
@@ -40,22 +43,32 @@ mod bridge;
 mod conn;
 mod events;
 mod remote;
+mod tools;
 mod transport;
 
-pub use bridge::{Bridge, MachineEntry, PairOffer};
+pub use bridge::{Bridge, MachineEntry, PairOffer, PairStep};
 pub use conn::{
     effective_mode, is_connection_error, Backoff, ConnState, ConnectOptions, Connected,
     Connection, Connector, Effect, Fsm, Input, SdkConnector,
 };
 pub use events::{
-    CandiAction, Event, EventBatch, EventFilter, LedgerEvent, LedgerFamily, Subscription,
+    apply_delta, CandiAction, DeltaAgent, DeltaLease, DeltaTask, Event, EventBatch, EventFilter,
+    LedgerDelta, LedgerEvent, LedgerFamily, Subscription,
+};
+pub use tools::{
+    is_unsupported, is_valid_key, program_status, FileEntry, FileList, GitBranch, GitBranches,
+    GitChange, GitCommit, GitDiff, GitDiffFile, GitHunk, GitLog, GitStatus, GrepMatch, GrepResult,
+    HostInfo, PaneRead, KEY_MODIFIERS, KEY_NAMES,
 };
 pub use remote::{Remote, Snapshot};
 pub use transport::{
-    is_long_poll, BoxFut, MockReply, MockTransport, SdkTransport, Transport, TransportKind, LONG_POLL_TOOLS,
+    is_long_poll, BoxFut, EventFeed, MockReply, MockTransport, PaneWatch, SdkTransport, Transport,
+    TransportKind, LONG_POLL_TOOLS,
 };
 
 /// The SDK, for its argument structs (`api::TaskAddArgs`, ...) and types.
 pub use jonggrang_sdk;
 pub use jonggrang_sdk::api;
-pub use jonggrang_sdk::{Error, Machine, Mode, Result, Value};
+pub use jonggrang_sdk::{
+    Error, Grant, Machine, Mode, PairCancel, PaneEvent, PaneSnapshot, Result, Value,
+};

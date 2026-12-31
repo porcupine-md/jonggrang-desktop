@@ -162,7 +162,7 @@ async fn typed_calls_fill_the_project_and_decode() {
 async fn snapshot_lists_tool_failures_but_fails_on_connection_errors() {
     let mock = MockTransport::new();
     mock.reply_json("projects_list", json!({"projects": [{"name": "app", "path": "/p", "running": true}]}))
-        .fail("team_status", || Error::Tool { tool: "team_status".into(), message: "several projects".into() })
+        .fail("team_status", || Error::Tool { tool: "team_status".into(), message: "several projects".into(), code: None })
         .reply_json("workspace_list", json!({"workspaces": [{"id": "w1", "focused": true}]}))
         .reply_json("tab_list", json!({"tabs": []}))
         .reply_json("pane_list", json!({"panes": [{"id": "w1:p1", "kind": "agent"}]}));
@@ -319,18 +319,6 @@ impl Connector for Script {
     }
 }
 
-trait CloneErr {
-    fn clone(&self) -> Self;
-}
-impl CloneErr for std::result::Result<MockTransport, Error> {
-    fn clone(&self) -> Self {
-        match self {
-            Ok(t) => Ok(t.clone()),
-            Err(e) => Err(Error::Invalid(e.to_string())),
-        }
-    }
-}
-
 async fn wait_for(conn: &Connection, pred: impl Fn(&ConnState) -> bool) -> ConnState {
     let mut rx = conn.watch_state();
     loop {
@@ -437,6 +425,7 @@ fn bridge_store_keeps_lite_machines_apart_and_fallbacks() {
         added: 1,
         expires: None,
         transport: transport.into(),
+        lite: Vec::new(),
     };
     // As the SDK's pairing would save them: iroh in the tunnel dir, lite in the app dir.
     jg_bridge::jonggrang_sdk::FileStore::new(&tunnel)
@@ -453,7 +442,8 @@ fn bridge_store_keeps_lite_machines_apart_and_fallbacks() {
     assert_eq!((all[0].machine.name.as_str(), all[0].store), ("work", "jonggrang"));
     assert_eq!(all[0].lite_fallback.len(), 2);
     assert_eq!((all[1].machine.name.as_str(), all[1].store), ("pi", "app"));
-    assert_eq!(b.connector("work").unwrap().lite_fallback.len(), 2);
+    assert_eq!(b.connector("work").unwrap().machine.lite.len(), 2);
+    assert!(b.set_lite_fallback("pi", &["192.168.1.9"]).is_err());
 
     let renamed = b.rename("pi", "pi-lab").unwrap();
     assert_eq!(renamed.name, "pi-lab");

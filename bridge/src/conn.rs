@@ -5,7 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use jonggrang_sdk::{Client, Error, LiteAddr, Machine, Mode, Result};
+use jonggrang_sdk::{Client, Error, Machine, Mode, Result};
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 
@@ -35,9 +35,10 @@ fn rank(m: Mode) -> u8 {
     }
 }
 
-/// The mode a connection effectively has: what the machine was granted,
-/// lowered to read-only when the host lists no write tool (the host may
-/// have changed the mode since pairing; `initialize` does not say).
+/// The mode of a connection to a host before 0.48, whose `initialize` does
+/// not report the grant: what the machine was granted at pairing, lowered
+/// to read-only when the host lists no write tool. Full and control cannot
+/// be told apart this way. A 0.48 host's grant ([`Transport::grant`]) wins.
 pub fn effective_mode(granted: Mode, tools: &[String]) -> Mode {
     let writes = tools.iter().any(|t| {
         jonggrang_sdk::api::ToolInfo::get(t)
@@ -305,7 +306,7 @@ impl Fsm {
 pub struct Connected {
     /// The operator connection.
     pub transport: Arc<dyn Transport>,
-    /// The mode it effectively has ([`effective_mode`]).
+    /// The mode the host granted (or, before 0.48, [`effective_mode`]).
     pub mode: Mode,
 }
 
@@ -315,56 +316,26 @@ pub trait Connector: Send + Sync + 'static {
     fn connect(&self) -> BoxFut<'_, Result<Connected>>;
 }
 
-/// Dials a saved [`Machine`] with the SDK: over its own transport, then, for
-/// an iroh machine that is unreachable, over each lite fallback address.
+/// Dials a saved [`Machine`] with the SDK. An iroh machine that cannot be
+/// reached is tried over its lite addresses (`Machine::lite`, kept in
+/// `machines.json`): the SDK does that itself since 0.48.
 #[derive(Debug, Clone)]
 pub struct SdkConnector {
     /// The device.
     pub client: Client,
     /// The host.
     pub machine: Machine,
-    /// Lite addresses to try when iroh fails to reach the host.
-    pub lite_fallback: Vec<LiteAddr>,
-}
-
-impl SdkConnector {
-    async fn dial(&self) -> Result<SdkTransport> {
-        let first = async {
-            let session = self.client.connect(&self.machine).await?;
-            SdkTransport::open(session).await
-        }
-        .await;
-        let err = match first {
-            Ok(t) => return Ok(t),
-            Err(e) => e,
-        };
-        // Only fall back when the host could not be reached at all: a
-        // refusal (revoked, not paired) would be the same over lite.
-        if self.machine.is_lite() || !matches!(err, Error::Unreachable(_) | Error::Closed(_)) {
-            return Err(err);
-        }
-        for addr in &self.lite_fallback {
-            let r = async {
-                let session = self.client.connect_lite(addr, &self.machine.id)?;
-                SdkTransport::open(session).await
-            }
-            .await;
-            match r {
-                Ok(t) => return Ok(t),
-                Err(Error::Unreachable(_)) => continue,
-                Err(e) => return Err(e),
-            }
-        }
-        Err(err)
-    }
 }
 
 impl Connector for SdkConnector {
     fn connect(&self) -> BoxFut<'_, Result<Connected>> {
         Box::pin(async move {
-            let t = self.dial().await?;
-            let tools = t.tool_names().await?;
-            let mode = effective_mode(self.machine.mode, &tools);
+            let session = self.client.connect(&self.machine).await?;
+            let t = SdkTransport::open(session).await?;
+            let mode = match t.grant() {
+                Some(g) => g.mode,
+                None => effective_mode(self.machine.mode, &t.tool_names().await?),
+            };
             Ok(Connected {
                 transport: Arc::new(t),
                 mode,

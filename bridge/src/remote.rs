@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use jonggrang_sdk::api::{
-    AgentAddArgs, AgentRestartArgs, AgentStopArgs, AgentSummary, AgentPromptArgs, BoardStatus,
+    AgentAddArgs, AgentLaunch, AgentRestartArgs, AgentStopped, MemoryHit, MemoryView, PromptResult, AgentStopArgs, AgentSummary, AgentPromptArgs, BoardStatus,
     DiffArgs, FilesReadArgs, MemoryGetArgs, MemorySearchArgs, PaneKeysArgs, PaneList,
     PaneListArgs, PaneReadArgs, PaneSendArgs, ProjectList, ProjectsListArgs, ReviewApproveArgs,
     ReviewRejectArgs, SessionList, SessionListArgs, TabList, TabListArgs, TaskAddArgs,
@@ -102,10 +102,18 @@ impl Remote {
         &self.t
     }
 
+    /// Reports a connection error to the owning connection; returns it.
+    pub(crate) fn report_err(&self, e: Error) -> Error {
+        if let (true, Some(tx)) = (is_connection_error(&e), &self.health) {
+            let _ = tx.send(e.clone());
+        }
+        e
+    }
+
     fn report<T>(&self, r: Result<T>) -> Result<T> {
         if let (Err(e), Some(tx)) = (&r, &self.health) {
             if is_connection_error(e) {
-                let _ = tx.send(clone_error(e));
+                let _ = tx.send(e.clone());
             }
         }
         r
@@ -263,7 +271,7 @@ impl Remote {
         query: Option<&str>,
         path: Option<&str>,
         limit: Option<u64>,
-    ) -> Result<Value> {
+    ) -> Result<Vec<MemoryHit>> {
         let mut a = MemorySearchArgs::new();
         if let Some(q) = query {
             a = a.query(q);
@@ -278,7 +286,7 @@ impl Remote {
     }
 
     /// `memory_get`.
-    pub async fn memory_get(&self, id: &str) -> Result<Value> {
+    pub async fn memory_get(&self, id: &str) -> Result<MemoryView> {
         self.run(MemoryGetArgs::new(id)).await
     }
 
@@ -342,27 +350,27 @@ impl Remote {
     }
 
     /// `task_retry`.
-    pub async fn task_retry(&self, task: &str) -> Result<Value> {
+    pub async fn task_retry(&self, task: &str) -> Result<TaskDetail> {
         self.run(TaskRetryArgs::new(task)).await
     }
 
     /// `agent_add` from its SDK argument struct (`AgentAddArgs::new().role("worker")…`).
-    pub async fn agent_add(&self, agent: AgentAddArgs) -> Result<Value> {
+    pub async fn agent_add(&self, agent: AgentAddArgs) -> Result<AgentLaunch> {
         self.run(agent).await
     }
 
     /// `agent_stop`.
-    pub async fn agent_stop(&self, agent: &str) -> Result<Value> {
+    pub async fn agent_stop(&self, agent: &str) -> Result<AgentStopped> {
         self.run(AgentStopArgs::new(agent)).await
     }
 
     /// `agent_restart`.
-    pub async fn agent_restart(&self, agent: &str) -> Result<Value> {
+    pub async fn agent_restart(&self, agent: &str) -> Result<AgentLaunch> {
         self.run(AgentRestartArgs::new(agent)).await
     }
 
     /// `agent_prompt`; `wait` seconds for the agent's reply (`None`: don't wait).
-    pub async fn agent_prompt(&self, agent: &str, text: &str, wait: Option<u64>) -> Result<Value> {
+    pub async fn agent_prompt(&self, agent: &str, text: &str, wait: Option<u64>) -> Result<PromptResult> {
         let mut a = AgentPromptArgs::new(agent, text);
         if let Some(w) = wait {
             a = a.wait(w);
@@ -396,32 +404,5 @@ impl Remote {
     /// `pane_keys`: named keys (`ctrl+c`, `enter`, `up`, ...).
     pub async fn pane_keys(&self, pane: &str, keys: &[&str]) -> Result<String> {
         self.run(PaneKeysArgs::new(keys.iter().copied(), pane)).await
-    }
-}
-
-/// `Error` is not `Clone`: a copy with the same variant and text.
-pub(crate) fn clone_error(e: &Error) -> Error {
-    match e {
-        Error::NotPaired(s) => Error::NotPaired(s.clone()),
-        Error::Revoked(s) => Error::Revoked(s.clone()),
-        Error::ModeTooLow(s) => Error::ModeTooLow(s.clone()),
-        Error::ModeChanged(s) => Error::ModeChanged(s.clone()),
-        Error::HostStopped(s) => Error::HostStopped(s.clone()),
-        Error::Refused(s) => Error::Refused(s.clone()),
-        Error::PairRefused(s) => Error::PairRefused(s.clone()),
-        Error::VersionMismatch(s) => Error::VersionMismatch(s.clone()),
-        Error::Unreachable(s) => Error::Unreachable(s.clone()),
-        Error::Tool { tool, message } => Error::Tool {
-            tool: tool.clone(),
-            message: message.clone(),
-        },
-        Error::Rpc { code, message } => Error::Rpc {
-            code: *code,
-            message: message.clone(),
-        },
-        Error::Closed(s) => Error::Closed(s.clone()),
-        Error::Protocol(s) => Error::Protocol(s.clone()),
-        Error::Invalid(s) => Error::Invalid(s.clone()),
-        other => Error::Closed(other.to_string()),
     }
 }

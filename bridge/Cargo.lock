@@ -1675,8 +1675,8 @@ dependencies = [
 
 [[package]]
 name = "jonggrang-sdk"
-version = "0.47.0"
-source = "git+https://github.com/porcupine-md/jonggrang?rev=625211c56950bf5e39168df143ed86881796b58f#625211c56950bf5e39168df143ed86881796b58f"
+version = "0.48.0"
+source = "git+https://github.com/porcupine-md/jonggrang?rev=4a5dd2890424a52dfe67cf3207e3c7f67f0388b3#4a5dd2890424a52dfe67cf3207e3c7f67f0388b3"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -1693,12 +1693,13 @@ dependencies = [
  "serde_json",
  "thiserror 2.0.28",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
 name = "jonggrang-sdk-core"
-version = "0.47.0"
-source = "git+https://github.com/porcupine-md/jonggrang?rev=625211c56950bf5e39168df143ed86881796b58f#625211c56950bf5e39168df143ed86881796b58f"
+version = "0.48.0"
+source = "git+https://github.com/porcupine-md/jonggrang?rev=4a5dd2890424a52dfe67cf3207e3c7f67f0388b3#4a5dd2890424a52dfe67cf3207e3c7f67f0388b3"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",

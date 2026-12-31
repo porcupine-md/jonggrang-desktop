@@ -6,7 +6,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use jonggrang_sdk::{
-    Client, Error, FileStore, LiteAddr, Machine, Mode, PairTarget, PairUri, Result, Ticket,
+    Client, Error, FileStore, LiteAddr, Machine, Mode, PairCancel, PairProgress, PairTarget,
+    PairUri, Result, Ticket,
 };
 use serde::{Deserialize, Serialize};
 
@@ -18,9 +19,13 @@ use crate::remote::Remote;
 /// - The device key and iroh machines live in a [`FileStore`]: by default
 ///   jonggrang's own tunnel dir, so the app is the same device as
 ///   `jonggrang tunnel join` on this computer and sees its machines.
-/// - Lite machines and lite fallback addresses live in a second directory
-///   of the app's own (the jonggrang CLI cannot dial lite machines, so they
-///   stay out of its `machines.json`).
+/// - Lite machines live in a second directory of the app's own (they were
+///   kept out of the CLI's `machines.json` before 0.48; existing ones stay
+///   there).
+/// - An iroh machine's lite fallback addresses are its `Machine::lite`
+///   list in `machines.json` (SDK 0.48). The bridge's old
+///   `lite-fallbacks.json` is migrated into it once, on open, and renamed
+///   to `lite-fallbacks.json.migrated`.
 #[derive(Debug, Clone)]
 pub struct Bridge {
     client: Client,
@@ -37,7 +42,8 @@ pub struct PairOffer {
     pub host_id: String,
     /// `iroh` or `lite`.
     pub transport: &'static str,
-    /// The lite addresses (TCP, then WebSocket).
+    /// The lite addresses (TCP, then WebSocket); for an iroh URI, its lite
+    /// fallbacks.
     pub addrs: Vec<String>,
     /// The mode the host offers.
     pub mode: Option<Mode>,
@@ -55,11 +61,42 @@ pub struct MachineEntry {
     pub machine: Machine,
     /// Where it is stored: `jonggrang` (the tunnel dir) or `app` (lite).
     pub store: &'static str,
-    /// Lite addresses tried when iroh cannot reach it.
+    /// Lite addresses tried when iroh cannot reach it (`machine.lite`).
     pub lite_fallback: Vec<String>,
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+/// What a pairing is doing ([`Bridge::pair_uri_with`]); the SDK's
+/// [`PairProgress`] in a form the UI can serialize.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "step", rename_all = "snake_case")]
+pub enum PairStep {
+    /// Dialling the host.
+    Connecting,
+    /// The host user must approve the request.
+    WaitingForApproval,
+    /// Approved: the machine is being saved.
+    Approved,
+    /// Refused (wrong or used code, denied).
+    Denied { reason: String },
+    /// The code or the approval wait timed out.
+    Expired { reason: String },
+}
+
+impl From<PairProgress> for PairStep {
+    fn from(p: PairProgress) -> Self {
+        match p {
+            PairProgress::Connecting => PairStep::Connecting,
+            PairProgress::WaitingForApproval => PairStep::WaitingForApproval,
+            PairProgress::Approved => PairStep::Approved,
+            PairProgress::Denied(reason) => PairStep::Denied { reason },
+            PairProgress::Expired(reason) => PairStep::Expired { reason },
+            #[allow(unreachable_patterns)]
+            _ => PairStep::Connecting,
+        }
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
 struct Fallbacks {
     #[serde(default)]
     fallbacks: BTreeMap<String, Vec<String>>,
@@ -91,11 +128,13 @@ impl Bridge {
     pub fn open(dir: impl Into<PathBuf>, app_dir: impl Into<PathBuf>, client_name: &str) -> Result<Bridge> {
         let store = FileStore::new(dir);
         let key = store.load_or_create_key()?;
-        Ok(Bridge {
+        let b = Bridge {
             client: Client::new(key).with_client_name(client_name),
             store,
             lite: FileStore::new(app_dir),
-        })
+        };
+        b.migrate_fallbacks()?;
+        Ok(b)
     }
 
     /// The SDK client (e.g. to change relays or mdns).
@@ -119,21 +158,34 @@ impl Bridge {
         self.store.dir()
     }
 
-    fn fallbacks_path(&self) -> PathBuf {
-        self.lite.dir().join("lite-fallbacks.json")
-    }
-
-    fn fallbacks(&self) -> Result<Fallbacks> {
-        match std::fs::read_to_string(self.fallbacks_path()) {
-            Ok(t) => serde_json::from_str(&t).map_err(|e| Error::Invalid(e.to_string())),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Fallbacks::default()),
-            Err(e) => Err(e.into()),
+    /// Moves the pre-0.48 `lite-fallbacks.json` (machine id -> lite addrs)
+    /// into each machine's `lite` list, then renames the file so it runs once.
+    fn migrate_fallbacks(&self) -> Result<()> {
+        let path = self.lite.dir().join("lite-fallbacks.json");
+        let text = match std::fs::read_to_string(&path) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let fb: Fallbacks = serde_json::from_str(&text).map_err(|e| Error::Invalid(e.to_string()))?;
+        for (id, addrs) in fb.fallbacks {
+            let Ok(mut m) = self.store.machine(&id) else { continue };
+            if m.is_lite() {
+                continue;
+            }
+            for a in addrs {
+                if !m.lite.contains(&a) {
+                    m.lite.push(a);
+                }
+            }
+            self.store.save_machine(&m)?;
         }
+        std::fs::rename(&path, path.with_extension("json.migrated"))?;
+        Ok(())
     }
 
     /// Every paired machine, iroh ones first.
     pub fn machines(&self) -> Result<Vec<MachineEntry>> {
-        let fb = self.fallbacks()?;
         let mut out = Vec::new();
         for (m, store) in self
             .store
@@ -142,7 +194,7 @@ impl Bridge {
             .map(|m| (m, "jonggrang"))
             .chain(self.lite.machines()?.into_iter().map(|m| (m, "app")))
         {
-            let lite_fallback = fb.fallbacks.get(&m.id).cloned().unwrap_or_default();
+            let lite_fallback = if m.is_lite() { Vec::new() } else { m.lite.clone() };
             out.push(MachineEntry {
                 machine: m,
                 store,
@@ -160,15 +212,10 @@ impl Bridge {
     /// Forgets a machine here (the host still lists this device until it
     /// revokes it).
     pub fn forget(&self, query: &str) -> Result<Machine> {
-        let m = match self.store.remove_machine(query) {
-            Ok(m) => m,
-            Err(_) => self.lite.remove_machine(query)?,
-        };
-        let mut fb = self.fallbacks()?;
-        if fb.fallbacks.remove(&m.id).is_some() {
-            self.write_fallbacks(&fb)?;
+        match self.store.remove_machine(query) {
+            Ok(m) => Ok(m),
+            Err(_) => self.lite.remove_machine(query),
         }
-        Ok(m)
     }
 
     /// Renames a saved machine.
@@ -182,29 +229,18 @@ impl Bridge {
         Ok(m)
     }
 
-    /// Sets the lite addresses tried when iroh cannot reach `query` (empty: none).
+    /// Sets the lite addresses tried when iroh cannot reach `query` (empty:
+    /// none). Stored as the machine's `lite` list in `machines.json`.
     pub fn set_lite_fallback(&self, query: &str, addrs: &[&str]) -> Result<()> {
-        let m = self.machine(query)?;
+        let mut m = self.machine(query)?;
+        if m.is_lite() {
+            return Err(Error::Invalid(format!("{} is a lite machine already", m.name)));
+        }
         for a in addrs {
             a.parse::<LiteAddr>()?;
         }
-        let mut fb = self.fallbacks()?;
-        if addrs.is_empty() {
-            fb.fallbacks.remove(&m.id);
-        } else {
-            fb.fallbacks
-                .insert(m.id, addrs.iter().map(|s| s.to_string()).collect());
-        }
-        self.write_fallbacks(&fb)
-    }
-
-    fn write_fallbacks(&self, fb: &Fallbacks) -> Result<()> {
-        std::fs::create_dir_all(self.lite.dir())?;
-        let text = serde_json::to_vec_pretty(fb).map_err(|e| Error::Invalid(e.to_string()))?;
-        let tmp = self.lite.dir().join(".lite-fallbacks.json.tmp");
-        std::fs::write(&tmp, text)?;
-        std::fs::rename(tmp, self.fallbacks_path())?;
-        Ok(())
+        m.lite = addrs.iter().map(|s| s.to_string()).collect();
+        self.store.save_machine(&m)
     }
 
     fn save(&self, mut m: Machine, label: Option<&str>) -> Result<Machine> {
@@ -230,7 +266,11 @@ impl Bridge {
             .unwrap_or(0);
         let expired = u.expires.is_some_and(|e| e <= now);
         let (host_id, transport, addrs) = match u.target {
-            PairTarget::Iroh { ticket } => (ticket.parse::<Ticket>()?.host_id(), "iroh", Vec::new()),
+            PairTarget::Iroh { ticket, addrs, ws } => (
+                ticket.parse::<Ticket>()?.host_id(),
+                "iroh",
+                addrs.into_iter().chain(ws).collect(),
+            ),
             PairTarget::Lite { host, addrs, ws } => {
                 (host, "lite", addrs.into_iter().chain(ws).collect())
             }
@@ -265,14 +305,69 @@ impl Bridge {
 
     /// Pairs from a scanned `jonggrang://pair?…` URI (iroh or lite). Saves it.
     pub async fn pair_uri(&self, uri: &str, device_name: &str, label: Option<&str>) -> Result<Machine> {
+        self.pair_uri_with(uri, device_name, label, &|_| {}, &PairCancel::new())
+            .await
+    }
+
+    /// As [`Bridge::pair_uri`], reporting each [`PairStep`] to `progress`
+    /// and giving up with [`Error::Cancelled`] when `cancel` fires.
+    pub async fn pair_uri_with(
+        &self,
+        uri: &str,
+        device_name: &str,
+        label: Option<&str>,
+        progress: &(dyn Fn(PairStep) + Send + Sync),
+        cancel: &PairCancel,
+    ) -> Result<Machine> {
         let offer = Bridge::inspect_uri(uri)?;
         if offer.expired {
             return Err(Error::Invalid(
                 "this pairing code expired: run `jonggrang tunnel pair` again".into(),
             ));
         }
-        let m = self.client.pair_from_uri(uri, device_name).await?;
+        let on = |p: PairProgress| progress(p.into());
+        let m = self
+            .client
+            .pair_from_uri_with(uri, device_name, &on, cancel)
+            .await?;
         let label = label.or(offer.name.as_deref());
+        self.save(m, label)
+    }
+
+    /// As [`Bridge::pair_ticket`], with progress and cancel.
+    pub async fn pair_ticket_with(
+        &self,
+        ticket: &str,
+        code: &str,
+        device_name: &str,
+        label: Option<&str>,
+        progress: &(dyn Fn(PairStep) + Send + Sync),
+        cancel: &PairCancel,
+    ) -> Result<Machine> {
+        let t: Ticket = ticket.trim().parse()?;
+        let on = |p: PairProgress| progress(p.into());
+        let m = self.client.pair_with(&t, code, device_name, &on, cancel).await?;
+        self.save(m, label)
+    }
+
+    /// As [`Bridge::pair_lite`], with progress and cancel.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn pair_lite_with(
+        &self,
+        addr: &str,
+        host_id: &str,
+        code: &str,
+        device_name: &str,
+        label: Option<&str>,
+        progress: &(dyn Fn(PairStep) + Send + Sync),
+        cancel: &PairCancel,
+    ) -> Result<Machine> {
+        let a: LiteAddr = addr.trim().parse()?;
+        let on = |p: PairProgress| progress(p.into());
+        let m = self
+            .client
+            .pair_lite_with(&a, host_id, code, device_name, &on, cancel)
+            .await?;
         self.save(m, label)
     }
 
@@ -292,21 +387,12 @@ impl Bridge {
 
     // --- connecting ---
 
-    /// The connector for a saved machine (with its lite fallbacks).
+    /// The connector for a saved machine (its lite fallbacks ride along in
+    /// `Machine::lite`).
     pub fn connector(&self, query: &str) -> Result<SdkConnector> {
-        let machine = self.machine(query)?;
-        let lite_fallback = self
-            .fallbacks()?
-            .fallbacks
-            .get(&machine.id)
-            .into_iter()
-            .flatten()
-            .filter_map(|a| a.parse().ok())
-            .collect();
         Ok(SdkConnector {
             client: self.client.clone(),
-            machine,
-            lite_fallback,
+            machine: self.machine(query)?,
         })
     }
 

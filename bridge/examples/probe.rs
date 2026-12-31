@@ -99,7 +99,9 @@ async fn watch(bridge: &Bridge, machine: &str, project: Option<String>, once: bo
         };
         eprintln!("state: {}", serde_json::to_string(&conn.state()).unwrap_or_default());
         let mut sub = remote.subscribe(filter.clone(), cursor.clone());
-        print(&remote.snapshot().await?);
+        let snap = remote.snapshot().await?;
+        print(&snap);
+        probe_048(&remote, &snap).await;
         if once {
             break;
         }
@@ -135,4 +137,45 @@ async fn watch(bridge: &Bridge, machine: &str, project: Option<String>, once: bo
     }
     conn.stop();
     Ok(())
+}
+
+/// 0.48 checks: host_info, layout_get of the first tab, and the first
+/// pane's live stream (snapshot plus a few output events). A 0.47 host
+/// prints "unsupported" for each.
+async fn probe_048(remote: &jg_bridge::Remote, snap: &jg_bridge::Snapshot) {
+    let show = |what: &str, e: &jg_bridge::Error| {
+        let why = if jg_bridge::is_unsupported(e) { "unsupported" } else { e.code() };
+        eprintln!("{what}: {why}: {e}");
+    };
+    match remote.host_info().await {
+        Ok(h) => eprintln!("host_info: {}", serde_json::to_string(&h).unwrap_or_default()),
+        Err(e) => show("host_info", &e),
+    }
+    if let Some(tab) = snap.tabs.tabs.first() {
+        match remote.layout_get(&tab.id).await {
+            Ok(l) => eprintln!("layout_get {}: {}", tab.id, serde_json::to_string(&l).unwrap_or_default()),
+            Err(e) => show("layout_get", &e),
+        }
+    }
+    let Some(pane) = snap.panes.panes.first() else { return };
+    match remote.pane_stream(&pane.id, Some(20)).await {
+        Err(e) => show("pane_stream", &e),
+        Ok(mut w) => {
+            for _ in 0..5 {
+                let next = tokio::time::timeout(std::time::Duration::from_secs(3), w.next()).await;
+                match next {
+                    Ok(Some(Ok(jg_bridge::PaneEvent::Snapshot(s)))) => eprintln!(
+                        "pane_stream {}: snapshot {}x{} alt={} screen_lines={}",
+                        pane.id, s.cols, s.rows, s.alternate_screen, s.screen.lines().count()
+                    ),
+                    Ok(Some(Ok(jg_bridge::PaneEvent::Data(d)))) => {
+                        eprintln!("pane_stream {}: {} bytes", pane.id, d.len())
+                    }
+                    Ok(Some(Ok(ev))) => eprintln!("pane_stream {}: {ev:?}", pane.id),
+                    Ok(Some(Err(e))) => return show("pane_stream", &e),
+                    Ok(None) | Err(_) => return,
+                }
+            }
+        }
+    }
 }

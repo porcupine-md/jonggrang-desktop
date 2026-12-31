@@ -8,7 +8,11 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use jonggrang_sdk::{Error, Operator, Result, Session, Value};
+use jonggrang_sdk::{
+    Error, EventFilter as SdkEventFilter, EventStream, Grant, Operator, PaneEvent, PaneOptions,
+    Result, Session, Value,
+};
+use tokio::sync::mpsc;
 
 /// A boxed, sendable future (the trait stays object safe).
 pub type BoxFut<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -49,6 +53,96 @@ pub trait Transport: Send + Sync + 'static {
     fn close(&self) -> BoxFut<'_, ()>;
     /// How the host is reached.
     fn kind(&self) -> TransportKind;
+    /// What the host granted at `initialize` (mode, scope); `None` from a
+    /// host before 0.48, which does not say.
+    fn grant(&self) -> Option<Grant> {
+        None
+    }
+    /// A server-push event feed (`events/subscribe`), when the host offers
+    /// one; `None`: the caller long-polls `events_wait` instead.
+    fn event_feed(&self, _filter: SdkEventFilter, _cursor: Option<String>) -> Option<EventFeed> {
+        None
+    }
+    /// Watches one pane live (`jonggrang/pane/1`): a snapshot, then output,
+    /// resizes and exit. Hosts before 0.48 refuse the stream kind
+    /// ([`Error::VersionMismatch`]): poll `pane_read` then.
+    fn pane_stream(&self, opts: PaneOptions) -> BoxFut<'_, Result<PaneWatch>> {
+        let _ = opts;
+        Box::pin(async {
+            Err(Error::VersionMismatch(
+                "this transport has no pane stream".into(),
+            ))
+        })
+    }
+}
+
+/// Events from a push subscription, one at a time; a missed-events reset
+/// comes as `{"kind": "reset", "cursor": …}` (as the SDK's `events` yields it).
+#[derive(Debug)]
+pub enum EventFeed {
+    /// The SDK's stream.
+    Sdk(EventStream),
+    /// A channel (tests).
+    Chan {
+        rx: mpsc::UnboundedReceiver<Result<Value>>,
+        cursor: Arc<Mutex<Option<String>>>,
+    },
+}
+
+impl EventFeed {
+    /// The next event; `None` when the feed ended.
+    pub async fn next(&mut self) -> Option<Result<Value>> {
+        match self {
+            EventFeed::Sdk(s) => s.next().await,
+            EventFeed::Chan { rx, cursor } => {
+                let v = rx.recv().await?;
+                if let Ok(c) = v.as_ref().map(|v| v.get("cursor").and_then(Value::as_str)) {
+                    if let Some(c) = c {
+                        *cursor.lock().unwrap() = Some(c.to_owned());
+                    }
+                }
+                Some(v)
+            }
+        }
+    }
+
+    /// The cursor to resume after the last event.
+    pub fn cursor(&self) -> Option<String> {
+        match self {
+            EventFeed::Sdk(s) => s.cursor(),
+            EventFeed::Chan { cursor, .. } => cursor.lock().unwrap().clone(),
+        }
+    }
+}
+
+/// One pane watched live ([`crate::Remote::pane_stream`]). Dropping it
+/// stops watching. Watching never resizes the pane.
+#[derive(Debug)]
+pub struct PaneWatch {
+    rx: mpsc::Receiver<Result<PaneEvent>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl PaneWatch {
+    /// A watch fed from a channel (tests, or another source).
+    pub fn from_channel(rx: mpsc::Receiver<Result<PaneEvent>>) -> Self {
+        PaneWatch { rx, task: None }
+    }
+
+    /// The next event: [`PaneEvent::Snapshot`] first, then `Data` (raw
+    /// VT bytes), `Resize`, and `Exit` or `Lagged` last (`Lagged`: open a
+    /// new watch for a fresh snapshot). `None` when it ended.
+    pub async fn next(&mut self) -> Option<Result<PaneEvent>> {
+        self.rx.recv().await
+    }
+}
+
+impl Drop for PaneWatch {
+    fn drop(&mut self) {
+        if let Some(t) = &self.task {
+            t.abort();
+        }
+    }
 }
 
 /// The tools that block on the host until something happens (long-polls).
@@ -60,14 +154,15 @@ pub fn is_long_poll(tool: &str) -> bool {
     LONG_POLL_TOOLS.contains(&tool)
 }
 
-/// The real transport: one SDK [`Session`] and two operator streams.
+/// The real transport: one SDK [`Session`] and its operator stream.
 ///
-/// The host's operator server answers one stream's requests one at a time,
-/// so an `events_wait` long-poll (up to 30 s) would hold up every snapshot,
-/// `pane_read` and action behind it. Long-polls ([`LONG_POLL_TOOLS`]) go to
-/// a second stream, opened on first use; everything else uses the first.
-/// Event cursors live in the operator server's memory, so every long-poll
-/// stays on that one second stream.
+/// Events come by server push (`events/subscribe`, 0.48 hosts) on the main
+/// stream. A host before 0.48 has no push and answers one stream's requests
+/// one at a time, so an `events_wait` long-poll (up to 30 s) would hold up
+/// every other call: long-polls ([`LONG_POLL_TOOLS`]) go to a second
+/// stream, opened only on first use (never with a pushing host unless
+/// `events_wait` is called directly). Event cursors live in the operator
+/// server's memory, so every long-poll stays on that one second stream.
 pub struct SdkTransport {
     session: Session,
     op: Operator,
@@ -137,6 +232,39 @@ impl Transport for SdkTransport {
             _ => TransportKind::Iroh,
         }
     }
+
+    fn grant(&self) -> Option<Grant> {
+        self.op.grant().cloned()
+    }
+
+    fn event_feed(&self, filter: SdkEventFilter, cursor: Option<String>) -> Option<EventFeed> {
+        // Push subscriptions ride the main stream; `output` filters are long-poll only.
+        if !self.op.pushes_events() || filter.output.is_some() {
+            return None;
+        }
+        Some(EventFeed::Sdk(match cursor {
+            Some(c) => self.op.events_from(filter, c),
+            None => self.op.events(filter),
+        }))
+    }
+
+    fn pane_stream(&self, opts: PaneOptions) -> BoxFut<'_, Result<PaneWatch>> {
+        Box::pin(async move {
+            let mut s = self.session.pane_stream_with(opts).await?;
+            let (tx, rx) = mpsc::channel(256);
+            let task = tokio::spawn(async move {
+                while let Some(ev) = s.next().await {
+                    if tx.send(ev).await.is_err() {
+                        return;
+                    }
+                }
+            });
+            Ok(PaneWatch {
+                rx,
+                task: Some(task),
+            })
+        })
+    }
 }
 
 /// One canned answer of a [`MockTransport`].
@@ -156,6 +284,10 @@ struct MockInner {
     tools: Vec<String>,
     ping: Option<String>,
     closed: bool,
+    grant: Option<Grant>,
+    push: Option<Vec<mpsc::UnboundedSender<Result<Value>>>>,
+    feeds: Vec<(SdkEventFilter, Option<String>)>,
+    panes: HashMap<String, Vec<Result<PaneEvent>>>,
 }
 
 type MockReplyFn = Arc<dyn Fn(&Value) -> MockReply + Send + Sync>;
@@ -224,6 +356,42 @@ impl MockTransport {
             .collect()
     }
 
+    /// The grant [`Transport::grant`] returns (a 0.48 host).
+    pub fn set_grant(&self, grant: Option<Grant>) -> &Self {
+        self.inner.lock().unwrap().grant = grant;
+        self
+    }
+
+    /// Offers server-push events: [`Transport::event_feed`] then returns a
+    /// feed that [`MockTransport::push_event`] writes to.
+    pub fn set_push(&self, on: bool) -> &Self {
+        self.inner.lock().unwrap().push = on.then(Vec::new);
+        self
+    }
+
+    /// Sends one event (or a `{"kind":"reset"}`) to every open push feed.
+    pub fn push_event(&self, ev: Result<Value>) -> &Self {
+        if let Some(sinks) = &mut self.inner.lock().unwrap().push {
+            sinks.retain(|s| s.send(ev.clone()).is_ok());
+        }
+        self
+    }
+
+    /// The filters and cursors push feeds were opened with.
+    pub fn feeds(&self) -> Vec<(SdkEventFilter, Option<String>)> {
+        self.inner.lock().unwrap().feeds.clone()
+    }
+
+    /// What [`Transport::pane_stream`] plays for `pane` (then it ends).
+    pub fn pane_events(&self, pane: &str, events: Vec<Result<PaneEvent>>) -> &Self {
+        self.inner
+            .lock()
+            .unwrap()
+            .panes
+            .insert(pane.to_owned(), events);
+        self
+    }
+
     /// Whether [`Transport::close`] ran.
     pub fn closed(&self) -> bool {
         self.inner.lock().unwrap().closed
@@ -249,6 +417,7 @@ impl Transport for MockTransport {
                 None => Err(Error::Tool {
                     tool: tool.to_owned(),
                     message: "no mock reply".into(),
+                    code: None,
                 }),
             }
         })
@@ -276,6 +445,34 @@ impl Transport for MockTransport {
 
     fn kind(&self) -> TransportKind {
         TransportKind::Mock
+    }
+
+    fn grant(&self) -> Option<Grant> {
+        self.inner.lock().unwrap().grant.clone()
+    }
+
+    fn event_feed(&self, filter: SdkEventFilter, cursor: Option<String>) -> Option<EventFeed> {
+        let mut g = self.inner.lock().unwrap();
+        let sinks = g.push.as_mut()?;
+        let (tx, rx) = mpsc::unbounded_channel();
+        sinks.push(tx);
+        g.feeds.push((filter, cursor.clone()));
+        Some(EventFeed::Chan {
+            rx,
+            cursor: Arc::new(Mutex::new(cursor)),
+        })
+    }
+
+    fn pane_stream(&self, opts: PaneOptions) -> BoxFut<'_, Result<PaneWatch>> {
+        let evs = self.inner.lock().unwrap().panes.get(&opts.pane).cloned();
+        Box::pin(async move {
+            let evs = evs.ok_or_else(|| Error::Refused(format!("no pane {}", opts.pane)))?;
+            let (tx, rx) = mpsc::channel(evs.len().max(1));
+            for e in evs {
+                let _ = tx.try_send(e);
+            }
+            Ok(PaneWatch::from_channel(rx))
+        })
     }
 }
 

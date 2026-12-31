@@ -1,118 +1,104 @@
 jg-bridge: gaps in jonggrang-sdk / the operator API for a fully native UI
 ==========================================================================
 
-What a native desktop UI needs that the SDK (jonggrang-sdk 0.47, client
-protocol 1) or the operator API (docs/api.md) does not offer today. Each
-entry: the gap, what the bridge does meanwhile, what would close it.
+Status against jonggrang-sdk 0.48.0 (git rev 4a5dd289). Each entry: the
+gap, then CLOSED (by which 0.48 API, and the bridge call) or OPEN (what the
+bridge does meanwhile, what would close it). Hosts still on 0.47 get the
+old behaviour: the bridge degrades per feature (`is_unsupported`, the
+grant, `pushes_events`).
 
 TERMINAL / PANES
-----------------
-1. No per-pane live output stream. pane_read returns a snapshot of plain
-   text (no ANSI colours or attributes, no cursor position, no alternate
-   screen state); a native pane view can only poll it. The only live stream
-   is Session::terminal, which is the whole composited candi UI (one
-   terminal for all panes), not one pane, and only over iroh.
-   Bridge: Remote::pane_read (polling). Needed: a pane output stream
-   (raw PTY bytes with ANSI, or cell grid deltas) per pane id, with resize.
-2. Terminal is not served over the lite transport (Session::terminal fails).
-   A LAN/VPN-only machine gets no terminal at all.
-3. pane_read has no paging (only `lines` from the end, or `screen`):
-   scrolling back through a long history needs an offset/cursor.
-4. pane_keys key names are not enumerated in the spec (which names are
-   valid: ctrl+c, enter, up, f1 ...?). A native key mapper needs the list.
+1. Per-pane live output stream. CLOSED: pane stream jonggrang/pane/1
+   (Session::pane_stream): snapshot (ANSI screen, cursor, scrollback),
+   raw output, resize, exit, lagged. Bridge: Remote::pane_stream ->
+   PaneWatch. 0.47 hosts: VersionMismatch -> poll pane_read_with.
+2. No terminal over lite. CLOSED: lite serves term and pane streams.
+   OPEN detail: over lite, detaching a terminal ends the whole connection.
+3. pane_read paging. CLOSED: pane_read `offset` and `ansi`
+   (Remote::pane_read_with, PaneRead).
+4. pane_keys key names. CLOSED: spec `key_names`. Bridge: KEY_NAMES,
+   KEY_MODIFIERS, is_valid_key (aliases from the spec not mirrored).
 
 LAYOUT
-------
-5. No layout geometry in control mode: pane_list/tab_list give ids, titles
-   and focus but no split tree, sizes/positions, zoom state or the tab's
-   layout preset. A native UI cannot reproduce candi's arrangement; it can
-   only apply presets (layout, layout_apply). Needed: a layout tree per tab
-   (splits with direction and ratio, leaf pane ids, zoomed pane).
-6. PaneInfo.agent is an untyped Value; the pane <-> agent mapping (which
-   pane shows which agent id) should be typed, and AgentSummary should name
-   its pane.
+5. Layout geometry. CLOSED: layout_get (split tree, ratios, zoom,
+   preset), split_resize, tab_rename, tab_move, events layout.changed /
+   tab.moved. Bridge: Remote::layout_get/split_resize/tab_rename/tab_move,
+   Event::Layout.
+6. Typed pane <-> agent mapping. CLOSED: PaneInfo.agent is PaneAgent;
+   AgentSummary.pane.
 
 EVENTS
-------
-7. No program status in events: nothing says a pane's foreground process
-   started/exited (exit code), its title or cwd changed, or a shell is busy
-   vs idle. Only pane.agent_status_changed (agents) and pane.output_matched
-   (a one-shot regex) exist.
-8. No pane.output events (there is no "new output in pane X" signal, so
-   polling pane_read cannot be driven by events either).
-9. Events are long-poll only (events_wait, at most 60 s per call), not
-   server push: protocol 1 has no server->client notifications (the SDK's
-   read loop drops them). Each long-poll ties up a request.
-10. The SDK's own Operator::events stream drops `reset`, so a client cannot
-    tell it missed events. Bridge: reimplemented on events_wait
-    (Remote::subscribe) and surfaces EventBatch::reset.
-11. Ledger events carry ids only: after any task.*/agent.*/lease.* event the
-    UI must re-fetch team_status (no delta / patch / new state in `data`).
-12. Event filter takes one project (or all in scope); no list of projects.
-    The cursor is opaque with no documented retention, so after a long
-    disconnect `reset` is the only signal.
-13. No events for project open/close or team up/down beyond operator.*
-    (whose `data` shape is undocumented), and none for host notifications
-    (the `notify` tool, confirm prompts).
+7. Program status. CLOSED: pane_list program_status + unseen (typed
+   `unseen`; program_status via jg_bridge::program_status, still an
+   untyped Value in the SDK), events pane.program_status_changed /
+   process / title / cwd (Event::PaneChange). OPEN: pane.process
+   exit_code is always null.
+8. pane.output events. CLOSED: pane.output (no content; at most one per
+   pane per 250 ms) -> Event::PaneChange{what:"output"}.
+9. Long-poll only. CLOSED: events/subscribe server push. Bridge:
+   Remote::subscribe uses Transport::event_feed when the host pushes
+   (one event per batch); 0.47 hosts and `output` filters still
+   long-poll events_wait.
+10. SDK events dropped `reset`. CLOSED: the SDK yields a synthetic
+    {"kind":"reset"}; the bridge maps it to EventBatch::reset.
+11. Ledger events carry ids only. CLOSED: data.delta (task, its leases,
+    agent). Bridge: LedgerEvent::delta, apply_delta(board, ev);
+    Event::needs_board_refetch is true only without a delta (0.47).
+12. One project per filter. CLOSED: `projects` (EventFilter::projects).
+    OPEN: cursor retention is still undocumented; reset is the signal.
+13. Host notifications. CLOSED: host.notify / host.seen /
+    host.confirm_pending / host.confirm_resolved (Event::Host). OPEN:
+    host.notify covers only the operator notify tool, not candi toasts;
+    no project open/close events.
 
 MODES / CONNECTION
-------------------
-14. initialize does not report the granted mode. After the host changes it
-    (ModeChanged close) the client only learns the new mode by guessing from
-    tools/list. Bridge: effective_mode() infers read-only vs write from the
-    listed tools; full vs control cannot be told apart (candi_call is only
-    listed when the host enables it). Needed: `mode` in the initialize
-    result (and in the ModeChanged close reason, machine-readable).
-15. machines.json stores one transport per host: a host reachable both by
-    iroh and lite has no place for its lite addresses, and an iroh pairing
-    URI carries no lite addrs. Bridge: keeps lite fallbacks in its own
-    lite-fallbacks.json and lite machines in its own dir (the CLI cannot
-    dial lite machines).
-16. No host info call: host name, jonggrang version, OS, uptime, other
-    paired devices. The UI can only show the label chosen at pairing.
-17. Error is not Clone and tool refusals are free text: no machine-readable
-    codes (confirm denied vs project not found vs bad argument). Bridge:
-    clone_error() copies by variant.
+14. Granted mode. CLOSED: initialize returns the grant (Operator::grant);
+    ModeChanged reason names the new mode (Error::new_mode). Bridge:
+    Transport::grant; Connected.mode is the grant, effective_mode() only
+    for 0.47 hosts.
+15. Lite addrs for iroh machines. CLOSED: Machine.lite in machines.json,
+    the SDK falls back to them itself. Bridge: set_lite_fallback writes
+    Machine.lite; the old lite-fallbacks.json is migrated once on open
+    (renamed .migrated). Lite-only machines stay in the app dir.
+16. Host info. CLOSED: host_info (Remote::host_info -> HostInfo).
+    OPEN: uptime is Linux only.
+17. Error not Clone, no codes. CLOSED: Error is Clone with code();
+    clone_error() removed. OPEN: host codes come from refusal texts, a
+    new text may report `failed`.
 
 PAIRING / CONFIRMS
-------------------
-18. Client::pair blocks until the host approves or times out: no progress
-    ("waiting for approval", "denied") and no cancel except dropping the
-    future.
-19. Control-mode confirm tools (team_down, task_cancel, ...) block up to
-    ~150 s while the host user decides; nothing tells the client a confirm
-    is pending (no id, no event), so the UI can only show a spinner.
+18. Pair progress/cancel. CLOSED: PairProgress, PairCancel. Bridge:
+    Bridge::pair_uri_with / pair_ticket_with / pair_lite_with, PairStep.
+19. Confirm pending. CLOSED in the SDK: Operator::confirms() and
+    host.confirm_pending events. OPEN in the bridge: Transport does not
+    expose Operator::confirms yet (use Event::Host from subscribe).
 
 TYPED RESULTS
--------------
-20. Untyped (serde_json::Value) results in the spec: memory_search,
-    memory_get, agent_add/stop/restart/prompt, task_retry, team_get,
-    BoardStatus.approvals, PaneInfo.agent. Reviews have no tool of their
-    own: Remote::reviews is task_list(status=approval), with no review lanes
-    or reviewer per lane.
-21. AgentSummary lacks the current task, model/harness details and
-    cost/token use beyond context_used.
+20. Untyped results. CLOSED: memory_search/get, agent_*, task_retry,
+    team_get, review_list are typed; Remote returns them. review_list ->
+    Remote::review_list (ReviewQueue with lanes and reviewers);
+    Remote::reviews keeps task_list(approval) for the app's JSON shape.
+    OPEN: files_list, grep, git_*, host_info, session_* are Value in the
+    SDK; the bridge types them itself (FileList, GrepResult, GitStatus,
+    GitLog, GitBranches, GitDiff, HostInfo).
+21. AgentSummary details. CLOSED: task, harness, model, usage.
 
 FILES
------
-22. No directory listing / file tree and no git status: only files_read of
-    a known path. diff is plain unified text (no structured hunks or file
-    list), size-limited by max_bytes with no way to page.
+22. Directory listing, git status, structured diff. CLOSED: files_list,
+    grep, git_status, git_log, git_branches, git_diff (paged), and
+    git_stage / git_unstage / git_commit / git_branch_switch (control).
+    Bridge: Remote::files_list ... git_branch_switch.
 
 NSH (not jonggrang)
--------------------
-23. NSH 0.12 has no camera / QR scanner widget, so mobile pairing pastes
-    the jonggrang://pair link instead of scanning it (spec §6.6). The gap
-    is on the NSH side, not in jonggrang; closes when NSH ships a scanner.
+23. No QR scanner widget in NSH 0.12. OPEN (NSH side).
 
-REAL HOST (found against a live host, real-host-e2e-2)
-------------------------------------------------------
-24. task_list answers an empty list with the plain text "no tasks", not
-    `[]`, so the SDK's typed decoder fails ("protocol error: task_list
-    result: expected ident"). The bridge maps that text to an empty list.
-    Closes when task_list returns JSON `[]` (or the SDK decodes it).
-25. The host's operator server answers one operator stream's requests one
-    at a time: a pending events_wait (up to 30 s) delays every other call
-    on that stream. The bridge opens a second operator stream just for
-    events_wait (one more operator process per device on the host).
-    Closes when the operator server handles requests concurrently.
+REAL HOST
+24. task_list answers an empty list with "no tasks". OPEN until checked
+    on a 0.48 host: Remote::task_list still maps the text to [].
+25. Serial operator stream. CLOSED for 0.48 hosts by push (no long-poll
+    on the main stream). 0.47 hosts: events_wait still goes to a second,
+    lazily opened stream.
+
+SESSIONS
+26. Session create/rename/kill. CLOSED: Remote::session_create /
+    session_rename / session_kill (kill always confirmed in control).
