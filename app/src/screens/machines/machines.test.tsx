@@ -1,6 +1,6 @@
 // Machines screens over the mock store (machines.entry.tsx).
 import { expect, open, test } from "nsh/test";
-import { activityLine, ago } from "./rows";
+import { type AgentLine, activityLine, ago, shortActivity, sortLines } from "./rows";
 
 const ENTRY = "./machines.entry.tsx";
 const joined = (app: { texts(s?: string | null): string[] }, sel: string) => app.texts(sel).join(" ");
@@ -21,6 +21,10 @@ test("lists saved machines, connects and shows projects as inset cards of agents
   await app.waitFor("id:home-agent-app-worker-1");
   expect(joined(app, "id:home-agent-app-worker-1")).toContain("Login form");
   expect(app.shows("id:home-agent-app-worker-1-status-spinner")).toBe(true);
+  // Sorted needs you → working → failed → done → idle: working worker-1 above idle lead and worker-2.
+  const order = joined(app, "id:screen-machines");
+  expect(order.indexOf("worker-1")).toBeLessThan(order.indexOf("lead"));
+  expect(order.indexOf("lead")).toBeLessThan(order.indexOf("worker-2"));
   // No pane text yet (nothing watched): an idle agent says so.
   expect(joined(app, "id:home-agent-app-lead-activity")).toBe("Idle");
   // Collapse and expand the project.
@@ -238,4 +242,21 @@ test("agent rows end the activity line with the age (\" · 4m\")", () => {
   const line = { name: "worker-1", harness: "claude", task: "Login form", activity: "Editing src/login/Form.tsx", status: "working" as const, age: "4m", pane: null };
   expect(activityLine(line)).toBe("Editing src/login/Form.tsx · 4m");
   expect(activityLine({ ...line, activity: "" })).toBe("4m");
+});
+
+test("agent rows show a short activity, not the raw terminal line (REPORT v3b 11)", () => {
+  expect(shortActivity("Update(src/login/Form.tsx)")).toBe("Editing src/login/Form.tsx");
+  expect(shortActivity("Bash(npx tsc --noEmit)")).toBe("Running npx tsc --noEmit");
+  expect(shortActivity("Read(crates/gateway/src/lib.rs)")).toBe("Reading crates/gateway/src/lib.rs");
+  expect(shortActivity("Allow Bash(rm -rf target/ node_modules/.cache)? (y/n)")).toBe("Allow rm -rf target/…?");
+  expect(shortActivity("Done: api-auth passed its gate and is waiting for review.")).toBe("Done: api-auth passed its gate and is waiting…");
+  expect(shortActivity("rate-limit is done. docs-auth still waits on login-form.")).toBe("rate-limit is done");
+  expect(shortActivity("Context window exhausted")).toBe("Context window exhausted");
+  expect(shortActivity("")).toBe("");
+});
+
+test("agent rows sort needs you, working, failed, done, idle; ties keep their order", () => {
+  const l = (name: string, status: AgentLine["status"]): AgentLine => ({ name, harness: "", task: "", activity: "", status, age: "", pane: null });
+  const rows = [l("lead", "idle"), l("w1", "working"), l("w3", "done"), l("w2", "needs-you"), l("w4", "failed"), l("w5", "working")];
+  expect(sortLines(rows).map((r) => r.name)).toEqual(["w2", "w1", "w5", "w4", "w3", "lead"]);
 });

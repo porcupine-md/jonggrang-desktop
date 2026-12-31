@@ -61,8 +61,18 @@ export function AgentLineRow(props: { line: AgentLine; last?: boolean; touch?: b
             <Label class="flex-1" tone="text" truncate>{l().task}</Label>
           </If>
         </View>
+        {/* Activity · age: the age is its own label so a long activity truncates before it, never the age. */}
         <If when={activityLine(l())}>
-          <Label testID={props.testID ? `${props.testID}-activity` : undefined} size="sm" tone="muted" truncate>{activityLine(l())}</Label>
+          <View testID={props.testID ? `${props.testID}-activity` : undefined} class="flex-row items-center">
+            <If when={l().activity}>
+              <Label class="shrink" size="sm" tone="muted" truncate>{l().activity}</Label>
+            </If>
+            <If when={l().age}>
+              <Label testID={props.testID ? `${props.testID}-age` : undefined} class={`shrink-0 ${l().activity ? "ml-1" : ""}`} size="sm" tone="muted">
+                {l().activity ? `· ${l().age}` : l().age}
+              </Label>
+            </If>
+          </View>
         </If>
       </View>
       <StatusIndicator testID={props.testID ? `${props.testID}-status` : undefined} status={l().status} showIdle={false} />

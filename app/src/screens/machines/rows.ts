@@ -4,7 +4,7 @@
 // projects on the connected machine only have their agent panes (pane_list).
 import type { Agent, Pane, Project, Store } from "../../store";
 import { resolveAgentStatus, type V3Status, v3Status } from "../../ui";
-import { paneOf, previewLine, projectName } from "../inbox/model";
+import { inboxState, paneOf, previewLine, projectName } from "../inbox/model";
 import { agentStatusOf } from "./model";
 
 export interface AgentLine {
@@ -13,7 +13,8 @@ export interface AgentLine {
   harness: string;
   /** The task title (else its id), or "". */
   task: string;
-  /** The last thing the agent did or asked: a host confirm, the pane's status message or last output line. */
+  /** The last thing the agent did or asked, shortened (shortActivity): a host confirm, the pane's
+   * status message or last output line, as `Editing src/x.tsx` rather than `Update(src/x.tsx)`. */
   activity: string;
   status: V3Status;
   /** `4m`, `2h`, or "". */
@@ -44,16 +45,79 @@ export function boardProject(store: Store): string | null {
   return projectName(store);
 }
 
+/** Harness tool calls (`Update(src/x.tsx)`) → the verb the mockup uses (`Editing src/x.tsx`). */
+const TOOL_VERB: Record<string, string> = {
+  Edit: "Editing",
+  MultiEdit: "Editing",
+  Update: "Editing",
+  Write: "Writing",
+  Read: "Reading",
+  Bash: "Running",
+  Grep: "Searching",
+  Glob: "Searching",
+  Search: "Searching",
+  WebFetch: "Fetching",
+  WebSearch: "Searching",
+  Task: "Delegating",
+  Agent: "Delegating",
+};
+/** Longest activity kept (the row truncates further; the age is drawn apart, so it is never cut). */
+export const ACTIVITY_MAX = 48;
+
+/** Cuts `s` to `n` characters with "…", at a word break when one is near the end. */
+function cap(s: string, n: number): string {
+  if (s.length <= n) return s;
+  const cut = s.slice(0, n - 1);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > n / 2 ? cut.slice(0, space) : cut).trimEnd()}…`;
+}
+
+/** A short activity for an agent row (REPORT v3b 11): `Update(src/x.tsx)` → `Editing src/x.tsx`,
+ * `Allow Bash(rm -rf x)? (y/n)` → `Allow rm -rf x?`, prose → its first sentence without the full stop. */
+export function shortActivity(raw: string): string {
+  let t = raw.trim().replace(/\s+/g, " ");
+  if (!t) return "";
+  t = t.replace(/\s*\((?:y\/n|Y\/n|y\/N)\)\s*\??$/, "").trim();
+  const allow = /^Allow ([A-Za-z_]+)\((.*)\)\s*\??$/.exec(t);
+  if (allow) return `Allow ${cap(allow[2].trim(), 24)}?`;
+  if (/^Allow\b/.test(t)) return t.endsWith("?") ? `${cap(t.slice(0, -1), ACTIVITY_MAX - 1)}?` : cap(t, ACTIVITY_MAX);
+  const call = /^([A-Z][A-Za-z]+)\((.*)\)$/.exec(t);
+  if (call) {
+    const verb = TOOL_VERB[call[1]];
+    return cap(verb ? `${verb} ${call[2].trim()}` : `${call[1]} ${call[2].trim()}`, ACTIVITY_MAX);
+  }
+  const first = /^(.+?[.!?])\s+\S/.exec(t);
+  if (first) t = first[1];
+  return cap(t.replace(/\.$/, ""), ACTIVITY_MAX);
+}
+
 function activityOf(store: Store, pane: Pane | null, fallback: string): string {
   if (pane) {
     const confirm = store.confirms().find((c) => c.pane === pane.id);
-    if (confirm) return `Allow ${confirm.tool}${confirm.why ? `: ${confirm.why}` : ""}?`;
+    if (confirm) return shortActivity(`Allow ${confirm.tool}${confirm.why ? `: ${confirm.why}` : ""}?`);
     const msg = optStr(pane.program_status?.msg);
-    if (msg) return msg;
+    if (msg) return shortActivity(msg);
     const out = previewLine(store.paneText()[pane.id]);
-    if (out) return out;
+    if (out) return shortActivity(out);
   }
   return fallback;
+}
+
+/** When the agent's current status began: the status change this client saw (the Inbox's record),
+ * else the host's last_seen. */
+function sinceOf(store: Store, name: string, status: string, lastSeen: unknown): number | null {
+  const seen = inboxState(store).seen()[name];
+  return (seen && seen[0] === status ? seen[1] || null : null) ?? epochMs(lastSeen);
+}
+
+/** Row order (REPORT v3b 11): needs you first, then working, failed, done, idle; ties keep the host's order. */
+const STATUS_RANK: Record<V3Status, number> = { "needs-you": 0, working: 1, failed: 2, done: 3, idle: 4 };
+
+export function sortLines(lines: AgentLine[]): AgentLine[] {
+  return lines
+    .map((l, i) => ({ l, i }))
+    .sort((a, b) => (STATUS_RANK[a.l.status] ?? 5) - (STATUS_RANK[b.l.status] ?? 5) || a.i - b.i)
+    .map((x) => x.l);
 }
 
 function boardLine(store: Store, a: Agent, now: number): AgentLine {
@@ -63,38 +127,44 @@ function boardLine(store: Store, a: Agent, now: number): AgentLine {
   const task = taskId
     ? (tasks.find((t) => t.id === taskId) ?? { id: taskId, title: "" })
     : tasks.find((t) => t.assignee === a.name && t.status !== "done" && t.status !== "cancelled");
-  const status = v3Status(agentStatusOf(a.status, pane));
+  const raw = agentStatusOf(a.status, pane);
+  const status = v3Status(raw);
   return {
     name: a.name,
     harness: optStr(a.harness) ?? optStr(a.kind) ?? "",
     task: task ? task.title || task.id : "",
     activity: activityOf(store, pane, status === "idle" ? "Idle" : ""),
     status,
-    age: ago(epochMs(a.last_seen), now),
+    age: ago(sinceOf(store, a.name, raw, a.last_seen), now),
     pane,
   };
 }
 
-function paneLine(store: Store, p: Pane): AgentLine {
-  const status = v3Status(resolveAgentStatus(p, p.agent?.status));
+function paneLine(store: Store, p: Pane, now: number): AgentLine {
+  const raw = resolveAgentStatus(p, p.agent?.status);
+  const status = v3Status(raw);
+  const name = p.agent?.name ?? p.title ?? p.id;
   return {
-    name: p.agent?.name ?? p.title ?? p.id,
+    name,
     harness: optStr(p.process?.name) ?? "",
     task: "",
     activity: activityOf(store, p, status === "idle" ? "Idle" : ""),
     status,
-    age: "",
+    age: ago(sinceOf(store, name, raw, null), now),
     pane: p,
   };
 }
 
-/** The agent rows of `project` on the connected machine (board for the current project, else its agent panes). */
+/** The agent rows of `project` on the connected machine (board for the current project, else its agent
+ * panes), sorted needs you → working → failed → done → idle. */
 export function agentLines(store: Store, project: string, now = Date.now()): AgentLine[] {
-  if (boardProject(store) === project && store.board()) return store.agents().map((a) => boardLine(store, a, now));
-  return store
-    .panes()
-    .filter((p) => p.kind === "agent" && (p.project ?? p.agent?.project) === project)
-    .map((p) => paneLine(store, p));
+  if (boardProject(store) === project && store.board()) return sortLines(store.agents().map((a) => boardLine(store, a, now)));
+  return sortLines(
+    store
+      .panes()
+      .filter((p) => p.kind === "agent" && (p.project ?? p.agent?.project) === project)
+      .map((p) => paneLine(store, p, now)),
+  );
 }
 
 /** The project section's meta: `main · 6 agents` (branch only for the current project, when git status is loaded). */

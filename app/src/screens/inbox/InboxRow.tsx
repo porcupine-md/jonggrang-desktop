@@ -1,6 +1,6 @@
 // One Inbox row inside a grouped inset card (design/previews/v3/desktop-inbox.png):
 // LetterAvatar, bold project + task title, a muted line (agent · machine · what
-// happened), status pill / dot, age, ›. Desktop: actions only on the hovered or
+// happened), status pill / dot, age, › (no model name: the mockup has none). Desktop: actions only on the hovered or
 // selected row, right-click menu; a click selects (the pane shows at the right).
 // Mobile: tap opens the pane, swipe actions and a long-press menu.
 import { signal, View } from "nsh";
@@ -191,7 +191,10 @@ export function Row(props: RowProps) {
             <If when={r().project}>
               <Label tone="strong" class="font-bold">{r().project!}</Label>
             </If>
-            <Label testID={`${rowId(r())}-title`} class="flex-1" tone={dim() ? "muted" : "strong"} medium truncate>{r().title}</Label>
+            {/* The phone lets a long title take two lines instead of cutting it at a few words. */}
+            <Label testID={`${rowId(r())}-title`} class={`flex-1 ${props.mobile ? "line-clamp-2" : ""}`} tone={dim() ? "muted" : "strong"} medium truncate={!props.mobile}>
+              {r().title}
+            </Label>
           </View>
           <View class="flex-row items-center gap-1">
             <If when={r().harness}>
@@ -206,9 +209,6 @@ export function Row(props: RowProps) {
             </Label>
           </View>
         </View>
-        <If when={!props.mobile && !props.expanded && r().meta}>
-          <Label testID={`${rowId(r())}-meta`} size="sm" tone="faint" truncate>{r().meta}</Label>
-        </If>
         {/* The expanded card shows only Yes / No / Open pane (the menu keeps the rest). */}
         <If when={!props.mobile && !props.expanded && (hover() || props.selected)}>
           <Actions {...props} />

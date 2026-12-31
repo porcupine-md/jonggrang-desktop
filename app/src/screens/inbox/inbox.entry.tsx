@@ -18,6 +18,8 @@ const shell: ShellApi = {
   layout: (): LayoutClass => (width() < 640 ? "mobile" : width() < 1024 ? "tablet" : "desktop"),
   inspect: () => {},
   openPalette: () => opened.set([...opened(), "palette"]),
+  // A phone tab root gets this from the mobile shell: the gear sits beside the large title.
+  openSettings: () => opened.set([...opened(), "settings"]),
 };
 
 // Test hooks: the test drives the mock host through these buttons.

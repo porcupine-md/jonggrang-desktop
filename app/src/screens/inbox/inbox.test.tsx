@@ -138,11 +138,12 @@ test("desktop: host confirms, notify toasts and the typed agent summary", async 
   await app.press("id:inbox-notices-dismiss");
   await app.waitUntil(() => !app.shows("id:inbox-notices"));
 
-  // AgentSummary: harness icon, model + usage, and the host-named task as the title.
+  // AgentSummary: harness icon; no model name or usage on the row (REPORT v3b item 10: the mockup has none).
   await app.press("id:hook-summary-w1");
-  await app.waitFor("id:inbox-row-worker-1-meta");
-  expect(app.texts("id:inbox-row-worker-1-meta").join("")).toBe("sonnet-5-5 · 182k tok · $1.20");
+  await app.waitFor("id:inbox-row-worker-1-harness");
   expect(app.texts("id:inbox-row-worker-1-harness").join("")).toBe("C");
+  expect(app.shows("id:inbox-row-worker-1-meta")).toBe(false);
+  expect(app.texts("id:inbox-list").join(" ")).not.toContain("sonnet-5-5");
 });
 
 test("desktop: a confirm pending before the Inbox mounts shows at once, once", async () => {
@@ -196,12 +197,23 @@ test("phone: large title, Jump to…, grouped cards and swipe actions", async ()
   await app.waitFor("id:inbox-row-worker-1");
   expect(app.shows("id:inbox-pane")).toBe(false);
   expect(app.shows("id:inbox-card-working")).toBe(true);
+  // REPORT v3b D: the gear sits beside the large title (as on Machines), not on a row of its own;
+  // "Mark all read" is a small text button on the subtitle line, below the title.
+  const title = app.layout("id:inbox-title")!;
+  const gear = app.layout("id:mobile-settings")!;
+  expect(Math.abs(title.y + title.height / 2 - (gear.y + gear.height / 2))).toBeLessThan(4);
+  await app.press("id:mobile-settings");
+  expect(app.texts("id:opened").join(" ")).toContain("settings");
   await app.press("id:inbox-search");
   expect(app.texts("id:opened").join(" ")).toContain("palette");
   await app.press("id:inbox-section-idle");
   await app.waitFor("id:inbox-row-worker-2");
   await app.press("id:hook-block-w1");
   await app.waitFor("id:inbox-row-worker-1-unread");
+  await app.waitFor("id:inbox-mark-all");
+  const mark = app.layout("id:inbox-mark-all")!;
+  expect(mark.height).toBeLessThanOrEqual(22);
+  expect(mark.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
   // Swipe right (short): mark read.
   await app.drag("id:inbox-row-worker-1", { x: 100 });
   await app.waitUntil(() => !app.shows("id:inbox-row-worker-1-unread"));

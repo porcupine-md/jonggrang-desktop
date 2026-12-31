@@ -6,7 +6,7 @@
 // a large title and "Jump to…". Toasts are the shell's (shell/Toasts.tsx).
 import { cleanup, effect, Notifications, Scroll, signal, untracked, View } from "nsh";
 import type { HostConfirm, Store } from "../../store";
-import { ActionButton, Banner, EmptyState, Icon, InsetCard, Label, LetterAvatar, StatusIndicator } from "../../ui";
+import { ActionButton, Banner, EmptyState, Icon, InsetCard, Label, LetterAvatar, RoundButton, StatusIndicator } from "../../ui";
 import { AgentScreen } from "../panes";
 import type { NavItem, ScreenProps } from "../types";
 import { Row } from "./InboxRow";
@@ -58,7 +58,7 @@ export function leftLabel(until: number | null, now: number): string {
 
 /** A control-mode action waiting for a confirm in candi on the host (store.confirms:
  * seeded on connect from pending_confirms, then host.confirm_*). Shown in Needs you. */
-function ConfirmRow(props: { store: Store; c: HostConfirm; last: boolean; now: number }) {
+function ConfirmRow(props: { store: Store; c: HostConfirm; last: boolean; now: number; mobile: boolean }) {
   const host = () => props.store.conn().machine ?? "the host";
   const project = () => projectName(props.store);
   const c = () => props.c;
@@ -80,7 +80,7 @@ function ConfirmRow(props: { store: Store; c: HostConfirm; last: boolean; now: n
           <If when={project()}>
             <Label tone="strong" class="font-bold">{project()!}</Label>
           </If>
-          <Label class="flex-1" tone="strong" medium truncate>{`Host confirm: ${c().tool}`}</Label>
+          <Label class={`flex-1 ${props.mobile ? "line-clamp-2" : ""}`} tone="strong" medium truncate={!props.mobile}>{`Host confirm: ${c().tool}`}</Label>
         </View>
         <Label size="sm" tone="muted" truncate>{line()}</Label>
       </View>
@@ -187,13 +187,25 @@ export function InboxScreen(props: ScreenProps) {
   const list = (
     <View testID="inbox-list-pane" class={`flex-1 flex-col ${split() ? "border-r border-hairline" : ""}`}>
       <View testID="inbox-header" class={`flex-col gap-1 px-6 ${mobile() ? "pt-2 pb-3 px-4" : "pt-5 pb-3"}`}>
-        <View class="flex-row items-end gap-2">
+        {/* One line: the large title and (phone) the settings gear beside it, as on Machines.
+            On the phone "Mark all read" is a small text button on the subtitle line. */}
+        <View class={`flex-row gap-2 ${mobile() ? "min-h-10 items-center" : "items-end"}`}>
           <Label testID="inbox-title" size={mobile() ? "title" : "xl"} tone="strong" class="flex-1">Inbox</Label>
-          <If when={anyUnread()}>
-            <ActionButton testID="inbox-mark-all" label="Mark all read" kind="ghost" size={mobile() ? "lg" : "md"} onPress={() => markAllRead(store)} />
+          <If when={!mobile() && anyUnread()}>
+            <ActionButton testID="inbox-mark-all" label="Mark all read" kind="ghost" size="md" onPress={() => markAllRead(store)} />
+          </If>
+          <If when={mobile() && props.shell.openSettings}>
+            <RoundButton testID="mobile-settings" label="Settings" onPress={() => props.shell.openSettings?.()}>
+              <Icon name="gear" tone="text" />
+            </RoundButton>
           </If>
         </View>
-        <Label testID="inbox-subtitle" size="sm" tone="muted">{subtitle()}</Label>
+        <View class="min-h-[22px] flex-row items-center gap-2">
+          <Label testID="inbox-subtitle" class="flex-1" size="sm" tone="muted" truncate>{subtitle()}</Label>
+          <If when={mobile() && anyUnread()}>
+            <ActionButton testID="inbox-mark-all" label="Mark all read" kind="ghost" size="sm" onPress={() => markAllRead(store)} />
+          </If>
+        </View>
         <If when={mobile()}>
           <View
             testID="inbox-search"
@@ -262,7 +274,7 @@ export function InboxScreen(props: ScreenProps) {
                       <If when={g().bucket === "needs" && confirms().length > 0}>
                         <View testID="inbox-confirms" class="flex-col">
                           <Each of={confirms()} key={(c) => c.id}>
-                            {(c, i) => <ConfirmRow store={store} c={c()} last={i() === confirms().length - 1} now={now()} />}
+                            {(c, i) => <ConfirmRow store={store} c={c()} last={i() === confirms().length - 1} now={now()} mobile={mobile()} />}
                           </Each>
                         </View>
                       </If>

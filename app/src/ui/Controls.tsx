@@ -3,7 +3,7 @@ import { Button as BaseButton, Tab, Tabs } from "nsh/base";
 import type { JSX } from "nsh";
 import { Mono } from "./Mono";
 import { Icon, iconFor } from "./Icons";
-import { type TextSize, type Tone, TEXT_SIZE, TONE_BORDER, TONE_TEXT, TONE_TINT, TONE_BG } from "./tokens";
+import { type TextSize, type Tone, TEXT_SIZE, TONE_BORDER, TONE_TEXT, TONE_TINT, TONE_BG, V3_RADIUS } from "./tokens";
 
 // ---------------------------------------------------------------- Badge
 
@@ -36,15 +36,17 @@ export function Badge(props: BadgeProps) {
 export type ButtonVariant = "primary" | "secondary" | "outline" | "ghost" | "destructive";
 export type ButtonSize = "sm" | "md" | "lg";
 
+// v3 (design/pencil-v3.txt Button, system-components.png): primary = $v3-blue with $v3-on-accent text,
+// radius 6, Inter medium label; the same as Kit's ActionButton kind="primary", so every screen agrees.
 const BTN_BOX: Record<ButtonVariant, string> = {
-  primary: "bg-primary hover:opacity-90",
+  primary: "bg-tone-blue hover:opacity-90",
   secondary: "bg-secondary hover:bg-surface1",
   outline: "border border-border hover:bg-accent",
   ghost: "hover:bg-accent",
   destructive: "bg-destructive hover:opacity-90",
 };
 const BTN_TEXT: Record<ButtonVariant, string> = {
-  primary: "text-primary-foreground",
+  primary: "text-on-tone",
   secondary: "text-secondary-foreground",
   outline: "text-foreground",
   ghost: "text-foreground",
@@ -76,12 +78,12 @@ export function Button(props: ButtonProps) {
       busy={props.busy}
       accessibilityLabel={props.label}
       onPress={props.onPress}
-      class={`flex-row items-center justify-center gap-1.5 rounded-sm ${BTN_SIZE[s()]} ${BTN_BOX[v()]} ${props.disabled ? "opacity-50" : ""}`}
+      class={`flex-row items-center justify-center gap-1.5 ${V3_RADIUS.row} ${BTN_SIZE[s()]} ${BTN_BOX[v()]} ${props.disabled ? "opacity-50" : ""}`}
     >
       <If when={props.keyHint}>
         <Text class={`font-mono font-bold ${TEXT_SIZE[BTN_TEXT_SIZE[s()]]} ${BTN_TEXT[v()]}`}>{props.keyHint!}</Text>
       </If>
-      <Text class={`font-mono ${TEXT_SIZE[BTN_TEXT_SIZE[s()]]} ${BTN_TEXT[v()]}`}>{props.label}</Text>
+      <Text class={`font-sans font-medium ${TEXT_SIZE[BTN_TEXT_SIZE[s()]]} ${BTN_TEXT[v()]}`}>{props.label}</Text>
     </BaseButton>
   );
 }
