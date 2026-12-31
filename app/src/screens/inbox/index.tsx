@@ -6,7 +6,7 @@
 // a large title and "Jump to…". Toasts are the shell's (shell/Toasts.tsx).
 import { cleanup, effect, Notifications, Scroll, signal, untracked, View } from "nsh";
 import type { HostConfirm, Store } from "../../store";
-import { ActionButton, Banner, EmptyState, InsetCard, Label, LetterAvatar, StatusIndicator } from "../../ui";
+import { ActionButton, Banner, EmptyState, Icon, InsetCard, Label, LetterAvatar, StatusIndicator } from "../../ui";
 import { AgentScreen } from "../panes";
 import type { NavItem, ScreenProps } from "../types";
 import { Row } from "./InboxRow";
@@ -202,7 +202,7 @@ export function InboxScreen(props: ScreenProps) {
             onPress={() => props.shell.openPalette()}
             class="mt-2 h-9 flex-row items-center gap-2 rounded-[6px] bg-surface px-3"
           >
-            <Label tone="faint">⌕</Label>
+            <Icon name="search" tone="faint" />
             <Label tone="faint">Jump to…</Label>
           </View>
         </If>

@@ -7,11 +7,11 @@
 // and no system header here; its ‹ calls shell.back, which pops this tab.
 // Files (FilesScreen's own phone header) is drawn the same way. Both hide the
 // floating pill nav: it would stack under the key capsule / the Files pager.
-import { signal, Text, View } from "nsh";
+import { signal, View } from "nsh";
 import { createNavStack, NavPage, NavStack, Tab as BaseTab, Tabs, type NavStackState } from "nsh/base";
 import type { Store } from "../store";
 import { itemLabel, type NavItem, type ShellApi, type ViewId } from "../screens";
-import { CardSheet, IconButton, Label, Pill, RoundButton, TEXT_SIZE, V3_RADIUS } from "../ui";
+import { CardSheet, Icon, IconButton, Label, Pill, RoundButton, V3_RADIUS } from "../ui";
 import { ThemeSetting } from "../settings";
 import { counts } from "./status";
 import { ScreenHost } from "./ScreenHost";
@@ -108,7 +108,7 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
                           (Machines puts it beside its title itself, so there is no empty band above). */}
                       <View class="flex-row items-center justify-end px-4 pt-2">
                         <RoundButton testID="mobile-settings" label="Settings" onPress={() => settings.set(true)}>
-                          <Text class={`${TEXT_SIZE.base} text-foreground`}>⚙</Text>
+                          <Icon name="gear" tone="text" />
                         </RoundButton>
                       </View>
                     </If>

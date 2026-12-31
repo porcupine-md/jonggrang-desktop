@@ -7,7 +7,7 @@
 import { effect, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { Machine, Project, Store } from "../../store";
-import { ActionButton, Banner, ConfirmDialog, type ConfirmSpec, InsetCard, Label, LetterAvatar, RoundButton, TEXT_SIZE, errorText } from "../../ui";
+import { ActionButton, Banner, ConfirmDialog, type ConfirmSpec, Icon, InsetCard, Label, LetterAvatar, RoundButton, errorText } from "../../ui";
 import type { ScreenProps, ShellApi } from "../types";
 import { connLine, day } from "./model";
 import { Pairing } from "./Pairing";
@@ -34,7 +34,7 @@ export function MachinesScreen(props: ScreenProps) {
             <Label testID="machines-title" size="title" tone="strong">Machines</Label>
             <If when={props.shell.openSettings}>
               <RoundButton testID="mobile-settings" label="Settings" onPress={() => props.shell.openSettings?.()}>
-                <Text class={`${TEXT_SIZE.base} text-foreground`}>⚙</Text>
+                <Icon name="gear" tone="text" />
               </RoundButton>
             </If>
           </View>
@@ -44,7 +44,7 @@ export function MachinesScreen(props: ScreenProps) {
             onPress={() => props.shell.openPalette()}
             class="h-10 flex-row items-center gap-2 rounded-[10px] bg-surface px-3 hover:bg-raised"
           >
-            <SearchGlass />
+            <Icon name="search" tone="faint" />
             <Label tone="faint" truncate>Jump to an agent, task or file…</Label>
           </BaseButton>
 
@@ -71,14 +71,6 @@ export function MachinesScreen(props: ScreenProps) {
 }
 
 /** A drawn magnifier (circle + handle). */
-function SearchGlass() {
-  return (
-    <View class="h-4 w-4">
-      <View class="h-[11px] w-[11px] rounded-full border-[1.5px] border-faint" />
-      <View class="absolute left-[10px] top-[10px] h-[5px] w-[1.5px] bg-faint" style={{ transform: [{ rotate: "-45deg" }] }} />
-    </View>
-  );
-}
 
 /** One saved machine: header (icon, name, mode · transport, ⋯), then its projects or a muted card. */
 function MachineSection(props: { store: Store; shell: ShellApi; machine: Machine; touch: boolean }) {
@@ -229,7 +221,7 @@ function ProjectSection(props: { store: Store; shell: ShellApi; machine: string;
           </IconButton>
         </If>
         <IconButton testID={`project-${name()}-toggle`} label={open() ? `Collapse ${name()}` : `Expand ${name()}`} onPress={() => open.set(!open())}>
-          <Text class="font-sans text-[13px] leading-[16px] text-muted-foreground">{open() ? "⌄" : "›"}</Text>
+          <Icon name={open() ? "chevron-down" : "chevron"} size={14} />
         </IconButton>
       </View>
       <If when={open()}>

@@ -165,7 +165,7 @@ export function MemoryScreen(props: ScreenProps) {
         <Input
           testID="memory-query"
           class={`flex-1 min-w-40 h-7 px-2 rounded-sm bg-muted font-mono ${TEXT_SIZE.sm} text-foreground`}
-          placeholder="⌕ Search memory…"
+          placeholder="Search memory…"
           value={query()}
           onChange={(e) => query.set(e.value)}
           onSubmit={() => void search()}

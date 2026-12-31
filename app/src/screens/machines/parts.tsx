@@ -4,7 +4,7 @@
 import type { JSX } from "nsh";
 import { Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { Label, StatusIndicator, harnessLetter, V3_RADIUS } from "../../ui";
+import { HarnessIcon, Icon, Label, StatusIndicator, V3_RADIUS } from "../../ui";
 import { activityLine, type AgentLine } from "./rows";
 
 /** A drawn server (two stacked bars), muted; no font glyph. */
@@ -42,15 +42,6 @@ export function IconButton(props: { label: string; testID?: string; onPress?: ()
   );
 }
 
-/** The harness as a 28pt rounded square with its letter (agent rows of inset cards). */
-export function HarnessTile(props: { harness: string }) {
-  return (
-    <View accessibilityLabel={props.harness || "agent"} class={`h-7 w-7 items-center justify-center bg-raised ${V3_RADIUS.row}`}>
-      <Text class="font-sans text-[13px] leading-[18px] font-bold text-strong">{props.harness ? harnessLetter(props.harness).replace(/^[a-z]$/, (c) => c.toUpperCase()) : "·"}</Text>
-    </View>
-  );
-}
-
 /** An agent row (56pt): harness tile, bold name + task, activity · age, status, ›. Idle = dimmed. */
 export function AgentLineRow(props: { line: AgentLine; last?: boolean; touch?: boolean; testID?: string; onPress?: () => void }) {
   const l = () => props.line;
@@ -62,7 +53,7 @@ export function AgentLineRow(props: { line: AgentLine; last?: boolean; touch?: b
       onPress={props.onPress}
       class={`${props.touch ? "min-h-14" : "min-h-12"} flex-row items-center gap-3 px-3 py-2 hover:bg-raised ${props.last ? "" : "border-b border-hairline"} ${idle() ? "opacity-60" : ""}`}
     >
-      <HarnessTile harness={l().harness} />
+      <HarnessIcon harness={l().harness} name={l().name} size={28} />
       <View class="flex-1 flex-col">
         <View class="flex-row items-center gap-1.5">
           <Label tone="strong" class="font-semibold" truncate>{l().name}</Label>
@@ -75,7 +66,7 @@ export function AgentLineRow(props: { line: AgentLine; last?: boolean; touch?: b
         </If>
       </View>
       <StatusIndicator testID={props.testID ? `${props.testID}-status` : undefined} status={l().status} showIdle={false} />
-      <Label tone="faint">›</Label>
+      <Icon name="chevron" tone="faint" size={14} />
     </BaseButton>
   );
 }
