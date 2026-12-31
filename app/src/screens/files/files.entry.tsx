@@ -50,6 +50,13 @@ class FilesMock extends MockBackend {
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 50, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 50 };
 const mock = new FilesMock();
+// Two leases: the login files belong to login-form (worker-1); src/ui/** to a
+// ui-field task held by worker-2; NOTES.txt stays unleased.
+mock.data.board.leases = [
+  { glob: "src/login/**", holder: "worker-1", task: "login-form" },
+  { glob: "src/ui/**", holder: "worker-2", task: "ui-field" },
+];
+mock.data.board.tasks.push({ id: "ui-field", title: "Field component", status: "running", assignee: "worker-2" });
 const store = setStore(mock, FAST);
 void store.connect("devbox", "app");
 const OLD_TOOLS = ["files_list", "grep", "git_status", "git_log", "git_branches", "git_diff", "git_stage", "git_unstage", "git_commit", "git_branch_switch"];

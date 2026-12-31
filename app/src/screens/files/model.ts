@@ -400,3 +400,205 @@ export function errorInfo(e: unknown): ErrorInfo {
   const isDirtyRefusal = dirty && code === "refused";
   return { code, dirty: isDirtyRefusal, label: isDirtyRefusal ? DIRTY_LABEL : ERROR_LABEL[code], message: msg || raw };
 }
+
+// ---------------------------------------------------------------- v3 Changes (grouped per task)
+
+/** A glob (`src/login/**`, `*.md`, `a/?.ts`) → does `path` match it. `**` spans folders. */
+export function globMatch(glob: string, path: string): boolean {
+  const g = glob.replace(/^\.\//, "");
+  let re = "";
+  for (let i = 0; i < g.length; i++) {
+    const c = g[i];
+    if (c === "*") {
+      if (g[i + 1] === "*") {
+        // `**/` matches zero or more folders; a trailing `**` anything.
+        if (g[i + 2] === "/") {
+          re += "(?:.*/)?";
+          i += 2;
+        } else {
+          re += ".*";
+          i += 1;
+        }
+      } else re += "[^/]*";
+    } else if (c === "?") re += "[^/]";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  // A plain folder glob (`src/login`) covers what is under it.
+  const plain = !/[*?]/.test(g);
+  return new RegExp(`^${re}${plain ? "(?:/.*)?" : ""}$`).test(path);
+}
+
+/** One changed file of the working tree, merged across git areas. */
+export interface ChangeFile {
+  path: string;
+  from: string | null;
+  status: FileStatus;
+  /** null when unknown (untracked, or the diff has not loaded yet). */
+  added: number | null;
+  removed: number | null;
+  binary: boolean;
+  /** Structured hunks vs HEAD (null: none known, e.g. untracked). */
+  hunks: GitHunk[] | null;
+  /** Some of it is staged. */
+  staged: boolean;
+  /** Some of it is not staged yet (unstaged or untracked). */
+  unstaged: boolean;
+}
+
+export interface GitHunk {
+  header: string;
+  old_start: number;
+  new_start: number;
+  lines: string[];
+}
+
+/** A unified patch (one file's `diff --git` part or more) → its hunks. */
+export function patchHunks(patch: string): GitHunk[] {
+  const out: GitHunk[] = [];
+  let cur: GitHunk | null = null;
+  for (const line of patch.split("\n")) {
+    if (line.startsWith("diff --git ")) {
+      cur = null;
+      continue;
+    }
+    const m = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(line);
+    if (m) {
+      cur = { header: line, old_start: Number(m[1]), new_start: Number(m[2]), lines: [] };
+      out.push(cur);
+    } else if (cur && (line.startsWith("+") || line.startsWith("-") || line.startsWith(" ") || line.startsWith("\\"))) {
+      cur.lines.push(line);
+    }
+  }
+  return out;
+}
+
+export interface SplitRow {
+  left: DiffRow | null;
+  right: DiffRow | null;
+}
+
+/** Unified rows → side-by-side rows: a run of removals pairs up with the additions after it. */
+export function splitRows(rows: DiffRow[]): SplitRow[] {
+  const out: SplitRow[] = [];
+  let i = 0;
+  while (i < rows.length) {
+    const r = rows[i];
+    if (r.kind === "remove" || r.kind === "add") {
+      const rem: DiffRow[] = [];
+      const add: DiffRow[] = [];
+      while (i < rows.length && rows[i].kind === "remove") rem.push(rows[i++]);
+      while (i < rows.length && rows[i].kind === "add") add.push(rows[i++]);
+      for (let k = 0; k < Math.max(rem.length, add.length); k++) out.push({ left: rem[k] ?? null, right: add[k] ?? null });
+    } else {
+      out.push({ left: r, right: r });
+      i++;
+    }
+  }
+  return out;
+}
+
+export interface ChangeGroup {
+  /** The task whose lease covers these files (null: no lease covers them). */
+  task: string | null;
+  title: string;
+  agent: string | null;
+  /** The lease glob that matched (first file's), for the footer note. */
+  glob: string | null;
+  files: ChangeFile[];
+}
+
+export interface LeaseIn {
+  glob: string;
+  holder?: string | null;
+  task?: string | null;
+}
+
+export interface TaskIn {
+  id: string;
+  title?: string | null;
+  assignee?: string | null;
+  status?: string | null;
+}
+
+/** Changed files grouped by the task whose lease covers them (lease order), unleased last. */
+export function groupChanges(files: ChangeFile[], leases: LeaseIn[], tasks: TaskIn[]): ChangeGroup[] {
+  const groups = new Map<string, ChangeGroup>();
+  const loose: ChangeFile[] = [];
+  for (const f of files) {
+    const l = leases.find((x) => globMatch(x.glob, f.path));
+    if (!l) {
+      loose.push(f);
+      continue;
+    }
+    const key = l.task ?? `holder:${l.holder ?? ""}`;
+    let g = groups.get(key);
+    if (!g) {
+      const t = l.task ? tasks.find((x) => x.id === l.task) : undefined;
+      g = { task: l.task ?? null, title: t?.title ?? l.task ?? l.holder ?? "leased", agent: l.holder ?? t?.assignee ?? null, glob: l.glob, files: [] };
+      groups.set(key, g);
+    }
+    g.files.push(f);
+  }
+  const out = [...groups.values()];
+  if (loose.length) out.push({ task: null, title: "Not leased", agent: null, glob: null, files: loose });
+  return out;
+}
+
+/** `src/login/Form.tsx` → dir `src/login`, name `Form.tsx`. */
+export function splitPath(path: string): { dir: string; name: string } {
+  const i = path.lastIndexOf("/");
+  return i < 0 ? { dir: "", name: path } : { dir: path.slice(0, i), name: path.slice(i + 1) };
+}
+
+/** The status merge of `git_status` + `git_diff` (head) into one row per path. */
+export function mergeChanges(s: GitStatusIn | null, head: { path: string; from?: string | null; status: string; binary: boolean; additions: number; deletions: number; hunks: GitHunk[] }[]): ChangeFile[] {
+  const out = new Map<string, ChangeFile>();
+  const byStatus = s ? statusByPath(statusEntries(s)) : new Map<string, FileStatus>();
+  const touch = (path: string): ChangeFile => {
+    let f = out.get(path);
+    if (!f) {
+      f = { path, from: null, status: byStatus.get(path) ?? "modified", added: null, removed: null, binary: false, hunks: null, staged: false, unstaged: false };
+      out.set(path, f);
+    }
+    return f;
+  };
+  if (s) {
+    for (const p of s.conflicted) touch(p).unstaged = true;
+    for (const c of s.staged) {
+      const f = touch(c.path);
+      f.staged = true;
+      f.from = c.from ?? f.from;
+    }
+    for (const c of s.unstaged) {
+      const f = touch(c.path);
+      f.unstaged = true;
+      f.from = c.from ?? f.from;
+    }
+    for (const p of s.untracked) touch(p).unstaged = true;
+  }
+  for (const d of head) {
+    if (s && !out.has(d.path)) continue;
+    const f = touch(d.path);
+    f.added = d.additions;
+    f.removed = d.deletions;
+    f.binary = d.binary;
+    f.hunks = d.hunks;
+    if (!s) f.status = changeStatus(d.status);
+  }
+  return [...out.values()];
+}
+
+/** Old-host fallback: parsed `diff` files → change rows (no staging info). */
+export function diffChanges(files: DiffFile[]): ChangeFile[] {
+  return files.map((f) => ({
+    path: f.path,
+    from: f.oldPath,
+    status: f.status,
+    added: f.added,
+    removed: f.removed,
+    binary: f.binary,
+    hunks: patchHunks(f.patch),
+    staged: false,
+    unstaged: true,
+  }));
+}
