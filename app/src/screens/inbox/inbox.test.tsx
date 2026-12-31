@@ -91,6 +91,28 @@ test("desktop: host confirms, notify toasts and the typed agent summary", async 
   expect(app.texts("id:inbox-row-worker-1-harness").join("")).toBe("claude");
 });
 
+test("desktop: a confirm pending before the Inbox mounts shows at once, once", async () => {
+  const app = await open("./inbox-late.entry.tsx", { width: 1200, height: 800, platform: "linux" });
+  await app.waitFor("id:hook-confirm");
+  // The store receives the confirm while no Inbox exists yet (first event batch after connect).
+  await app.waitFor("id:online");
+  await app.press("id:hook-confirm");
+  await app.waitUntil(() => Number(app.texts("id:received").join("")) > 0);
+  expect(app.shows("id:inbox-confirms")).toBe(false);
+
+  // Mount: the banner is there right away, from the replayed buffer, with one row.
+  await app.press("id:hook-mount");
+  await app.waitFor("id:screen-inbox");
+  expect(app.shows("id:inbox-confirms")).toBe(true);
+  expect(app.texts("id:inbox-confirms").join(" ")).toContain("pane_send");
+  expect(app.count("id:inbox-confirm-c9")).toBe(1);
+
+  // The host repeats it live: still one row.
+  await app.press("id:hook-confirm");
+  await app.waitUntil(() => Number(app.texts("id:received").join("")) > 1);
+  expect(app.count("id:inbox-confirm-c9")).toBe(1);
+});
+
 test("phone: two-line rows and swipe actions", async () => {
   const app = await open(ENTRY, { width: 390, height: 844 });
   await app.waitFor("id:inbox-row-worker-1");

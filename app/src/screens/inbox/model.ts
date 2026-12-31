@@ -198,8 +198,9 @@ export function inboxState(store: Store): InboxState {
     };
     states.set(store, s);
     const st = s;
-    // Follow host.* for the store's life (replays its recent batches first).
-    store.onEvents((events, at) => applyHostEvents(st, events, at));
+    // Follow host.* for the store's life. replay: a confirm or notify the store got
+    // before the Inbox first mounted shows at once (confirms dedupe by id).
+    store.onEvents((events, at) => applyHostEvents(st, events, at), { replay: true });
   }
   return s;
 }
