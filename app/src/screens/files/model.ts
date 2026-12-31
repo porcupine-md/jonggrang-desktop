@@ -264,3 +264,197 @@ export function toTaskCommits(v: unknown): TaskCommit[] {
 }
 
 export const shortSha = (sha: string | null) => (sha ? sha.slice(0, 7) : "");
+
+// ---------------------------------------------------------------- 0.48 git / files
+
+/** git's two-letter porcelain status (`" M"`, `"A "`, `"??"`) → a file status (null when clean). */
+export function porcelainStatus(xy: string | null | undefined): FileStatus | null {
+  if (!xy || xy.trim() === "") return null;
+  if (xy === "??") return "untracked";
+  if (xy.includes("U") || xy === "AA" || xy === "DD") return "conflict";
+  if (xy.includes("R") || xy.includes("C")) return "renamed";
+  if (xy.includes("D")) return "deleted";
+  if (xy.includes("A")) return "added";
+  return "modified";
+}
+
+/** A `git_status` / `git_diff` status word (modified, added, deleted, renamed, copied, typechange). */
+export function changeStatus(word: string): FileStatus {
+  switch (word) {
+    case "added":
+      return "added";
+    case "deleted":
+      return "deleted";
+    case "renamed":
+    case "copied":
+      return "renamed";
+    case "untracked":
+      return "untracked";
+    case "conflict":
+    case "conflicted":
+    case "unmerged":
+      return "conflict";
+    default:
+      return "modified";
+  }
+}
+
+export type ChangeArea = "staged" | "unstaged" | "untracked" | "conflicted";
+
+export interface ChangeEntry {
+  /** `area:path`, unique across the lists (a file can be staged and unstaged). */
+  key: string;
+  path: string;
+  from: string | null;
+  status: FileStatus;
+  area: ChangeArea;
+}
+
+export interface GitStatusIn {
+  staged: { path: string; status: string; from?: string | null }[];
+  unstaged: { path: string; status: string; from?: string | null }[];
+  untracked: string[];
+  conflicted: string[];
+}
+
+/** `git_status` → rows by area, in the order the Changes list shows them. */
+export function statusEntries(s: GitStatusIn): ChangeEntry[] {
+  const row = (area: ChangeArea, path: string, status: FileStatus, from?: string | null): ChangeEntry => ({ key: `${area}:${path}`, path, from: from ?? null, status, area });
+  return [
+    ...s.conflicted.map((p) => row("conflicted", p, "conflict")),
+    ...s.staged.map((c) => row("staged", c.path, changeStatus(c.status), c.from)),
+    ...s.unstaged.map((c) => row("unstaged", c.path, changeStatus(c.status), c.from)),
+    ...s.untracked.map((p) => row("untracked", p, "untracked")),
+  ];
+}
+
+/** Uncommitted changes git would carry over or refuse on a branch switch (untracked files aside). */
+export const isDirty = (s: GitStatusIn | null) => !!s && s.staged.length + s.unstaged.length + s.conflicted.length > 0;
+
+/** The status letter per path (staged wins over untracked; conflicts win over all). */
+export function statusByPath(entries: ChangeEntry[]): Map<string, FileStatus> {
+  const out = new Map<string, FileStatus>();
+  const rank: Record<ChangeArea, number> = { conflicted: 3, staged: 2, unstaged: 1, untracked: 0 };
+  const best = new Map<string, number>();
+  for (const e of entries) {
+    if ((best.get(e.path) ?? -1) < rank[e.area]) {
+      best.set(e.path, rank[e.area]);
+      out.set(e.path, e.status);
+    }
+  }
+  return out;
+}
+
+/** One line of a structured hunk, for the diff view (tokens.md: diff-add / diff-remove backgrounds). */
+export interface DiffRow {
+  kind: "add" | "remove" | "context" | "meta";
+  oldNo: number | null;
+  newNo: number | null;
+  text: string;
+}
+
+/** A `git_diff` hunk → numbered rows (each line keeps its prefix in `lines`). */
+export function hunkRows(h: { old_start: number; new_start: number; lines: string[] }): DiffRow[] {
+  let o = h.old_start;
+  let n = h.new_start;
+  return h.lines.map((l) => {
+    const c = l.charAt(0);
+    const text = l.slice(1);
+    if (c === "+") return { kind: "add", oldNo: null, newNo: n++, text };
+    if (c === "-") return { kind: "remove", oldNo: o++, newNo: null, text };
+    if (c === "\\") return { kind: "meta", oldNo: null, newNo: null, text: l };
+    return { kind: "context", oldNo: o++, newNo: n++, text };
+  });
+}
+
+/** The host's machine-readable error codes (operator-mcp.md "Error codes"). */
+export const ERROR_CODES = [
+  "unknown_tool",
+  "mode",
+  "confirm_denied",
+  "confirm_timeout",
+  "confirm_nobody",
+  "project_not_found",
+  "project_ambiguous",
+  "no_board",
+  "out_of_scope",
+  "refused",
+  "bad_argument",
+  "not_found",
+  "rate_limited",
+  "failed",
+] as const;
+
+export type ErrorCode = (typeof ERROR_CODES)[number] | "unsupported";
+
+/** What the UI says per code (the host's own text shows under it). */
+export const ERROR_LABEL: Record<ErrorCode, string> = {
+  unknown_tool: "Not available on this host",
+  unsupported: "Not available on this host",
+  mode: "Not allowed in this device's mode",
+  confirm_denied: "Denied on the host",
+  confirm_timeout: "No answer on the host (timed out)",
+  confirm_nobody: "Nobody on the host to confirm",
+  project_not_found: "Project not found",
+  project_ambiguous: "Project is ambiguous",
+  no_board: "No board for this project",
+  out_of_scope: "Outside this device's scope",
+  refused: "Refused by the host",
+  bad_argument: "Bad argument",
+  not_found: "Not found",
+  rate_limited: "Too many requests",
+  failed: "Failed",
+};
+
+export const DIRTY_LABEL = "Uncommitted changes: commit or stash them first";
+
+export interface ErrorInfo {
+  /** The host's code (inferred when the message carries none). */
+  code: ErrorCode;
+  /** A refusal because the working tree has uncommitted changes (branch switch). */
+  dirty: boolean;
+  label: string;
+  message: string;
+}
+
+const isCode = (s: string): s is (typeof ERROR_CODES)[number] => (ERROR_CODES as readonly string[]).includes(s);
+
+/**
+ * An action error → its code. Reads a `[code] …` or `code: …` prefix (after an
+ * optional `tool: `), else infers it from the text: the native module passes
+ * only the message today (bridge gap), so a dirty-tree refusal is recognised
+ * by its wording.
+ */
+export function errorInfo(e: unknown): ErrorInfo {
+  const raw = e instanceof Error ? e.message : String(e);
+  let msg = raw;
+  let code: ErrorCode | null = null;
+  if (msg.startsWith("unsupported:")) code = "unsupported";
+  else {
+    for (let i = 0; i < 2 && !code; i++) {
+      const bracket = /^\[([a-z_]+)\]\s*/.exec(msg);
+      const colon = /^([a-z_]+):\s*/.exec(msg);
+      if (bracket && isCode(bracket[1])) {
+        code = bracket[1];
+        msg = msg.slice(bracket[0].length);
+      } else if (colon && isCode(colon[1])) {
+        code = colon[1];
+        msg = msg.slice(colon[0].length);
+      } else break;
+    }
+  }
+  // A `git_branch_switch: ` tool prefix (the SDK's "{tool}: {message}").
+  const tool = /^[a-z]+_[a-z_]+:\s*/.exec(msg);
+  if (tool && !isCode(tool[0].replace(/:\s*$/, ""))) msg = msg.slice(tool[0].length);
+  const dirty = /uncommitted|working tree (has|is) (changes|dirty)|dirty|local changes|commit or stash/i.test(raw);
+  if (dirty && (code === null || code === "failed")) code = "refused";
+  if (!code) {
+    if (/denied/i.test(raw)) code = "confirm_denied";
+    else if (/timed? ?out/i.test(raw)) code = "confirm_timeout";
+    else if (/read-only|mode/i.test(raw)) code = "mode";
+    else if (/no such|not found|no branch/i.test(raw)) code = "not_found";
+    else code = "failed";
+  }
+  const isDirtyRefusal = dirty && code === "refused";
+  return { code, dirty: isDirtyRefusal, label: isDirtyRefusal ? DIRTY_LABEL : ERROR_LABEL[code], message: msg || raw };
+}

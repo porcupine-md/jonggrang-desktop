@@ -1,8 +1,10 @@
-// Test entry (files.test.tsx): the Files and Memory screens over a mock store
-// with a richer diff / files / memory / report, and a stub shell.
+// Test entry (files.test.tsx): the Files and Memory screens over a connected
+// mock store (full mode) with a richer diff / files / memory / report, and a
+// stub shell. Buttons switch the mode (control / read-only) and act like a
+// host before 0.48 (no files_list / grep / git tools).
 import { mount, signal, View, windowSize } from "nsh";
 import { Window } from "nsh/desktop";
-import { createStore, MockBackend } from "../../store";
+import { MockBackend, MOCK_TOOLS, setStore } from "../../store";
 import { Button } from "../../ui";
 import type { LayoutClass, NavItem, ShellApi } from "../types";
 import { FilesScreen } from "./FilesView";
@@ -37,12 +39,20 @@ class FilesMock extends MockBackend {
     const n = MEMORY.find((m) => m.id === id);
     return n ? Promise.resolve(n as unknown) : Promise.reject(new Error(`no node ${id}`));
   }
+  /** Slow, so the test sees the pending (host confirm) state. */
+  override gitCommit(message: string) {
+    return new Promise<void>((r) => setTimeout(r, 400)).then(() => super.gitCommit(message));
+  }
   override report() {
     return Promise.resolve({ tasks: [{ id: "api-auth", title: "Auth API", agent: "worker-2", commit: "abcdef1234", touched: ["src/api/auth.rs"] }] } as unknown);
   }
 }
 
-const store = createStore(new FilesMock());
+const FAST = { teamDebounceMs: 10, paneTickMs: 50, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 50 };
+const mock = new FilesMock();
+const store = setStore(mock, FAST);
+void store.connect("devbox", "app");
+const OLD_TOOLS = ["files_list", "grep", "git_status", "git_log", "git_branches", "git_diff", "git_stage", "git_unstage", "git_commit", "git_branch_switch"];
 const layout = (): LayoutClass => (windowSize().width < 640 ? "mobile" : windowSize().width < 1024 ? "tablet" : "desktop");
 const opened = signal<string[]>([]);
 const shell: ShellApi = {
@@ -52,7 +62,11 @@ const shell: ShellApi = {
   inspect: () => {},
   openPalette: () => {},
 };
-const which = signal<"files" | "memory">("files");
+const which = signal<"files" | "memory" | "none">("files");
+const remount = () => {
+  which.set("none");
+  setTimeout(() => which.set("files"), 20);
+};
 
 mount(() => (
   <Window id="main">
@@ -61,6 +75,17 @@ mount(() => (
         <View class="flex-row gap-2">
           <Button testID="entry-files" label="Files" size="sm" onPress={() => which.set("files")} />
           <Button testID="entry-memory" label="Memory" size="sm" onPress={() => which.set("memory")} />
+          <Button testID="entry-control" label="Control" size="sm" onPress={() => mock.setConn({ mode: "control" })} />
+          <Button testID="entry-readonly" label="Read-only" size="sm" onPress={() => mock.setConn({ mode: "read-only" })} />
+          <Button
+            testID="entry-oldhost"
+            label="Old host"
+            size="sm"
+            onPress={() => {
+              mock.tools = MOCK_TOOLS.filter((t) => !OLD_TOOLS.includes(t));
+              void store.refreshHost().then(remount);
+            }}
+          />
         </View>
         <If when={which() === "files"}>
           <FilesScreen store={store} shell={shell} item={{ kind: "view", view: "files", project: "app" }} />

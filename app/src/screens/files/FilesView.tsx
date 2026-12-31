@@ -1,13 +1,14 @@
 // Files, Diff and Git (docs/design/README.md §5.4, mobile §6.4; screens.md §4).
-// Segments: Files (fallback tree + viewer), Changes (working tree `diff`),
-// By Task (`report` commits + `diff {task}`), History (⛔ G6: per-task commits only).
+// Segments: Files (files_list tree + grep + viewer; fallback: partial tree),
+// Changes (git_status + git_diff with stage/commit; fallback: working tree `diff`),
+// By Task (`report` commits + `diff {task}`), History (git_log + branches; fallback: task commits).
 import { computed, signal, Text, View, Scroll } from "nsh";
 import { DiffView, Editor, Input, TextView, Tree, type TreeItem } from "nsh/base";
-import { Badge, Button, EmptyState, IconButton, Mono, SegmentedControl, TEXT_SIZE, TONE_TEXT, type Segment } from "../../ui";
+import { Badge, Button, EmptyState, IconButton, Mono, SegmentedControl, TEXT_SIZE, type Segment } from "../../ui";
 import { itemLabel, type ScreenProps } from "../types";
+import { FileBrowser, GitChanges, GitHistory, GrepPanel, gitStatusOf, StatusLetter, testKey } from "./GitViews";
 import {
   buildTree,
-  FILE_STATUS,
   folderIds,
   globBase,
   isMarkdown,
@@ -40,14 +41,6 @@ function GapHint(props: { text: string; gap: string; testID?: string }) {
   );
 }
 
-function StatusLetter(props: { status: DiffFile["status"] | undefined }) {
-  const spec = () => (props.status ? FILE_STATUS[props.status] : null);
-  return (
-    <Text class={`w-3 font-mono font-bold ${TEXT_SIZE.xs} ${spec() ? TONE_TEXT[spec()!.tone] : "text-muted-foreground"}`}>
-      {spec()?.letter ?? " "}
-    </Text>
-  );
-}
 
 /** One changed file in a list: status letter, path, +A −R. */
 function ChangeRow(props: { file: DiffFile; selected: boolean; onPress: () => void; testID: string }) {
@@ -70,7 +63,6 @@ function ChangeRow(props: { file: DiffFile; selected: boolean; onPress: () => vo
 const toItems = (nodes: TreeNode[]): TreeItem[] =>
   nodes.map((n) => (n.folder ? { id: n.id, label: n.label, children: toItems(n.children), expandable: true } : { id: n.id, label: n.label }));
 
-const testKey = (path: string) => path.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
 export function FilesScreen(props: ScreenProps) {
   const store = props.store;
@@ -81,7 +73,18 @@ export function FilesScreen(props: ScreenProps) {
   const changes = signal<DiffFile[]>([]);
   const changesError = signal<string | null>(null);
   const changesLoaded = signal(false);
-  const statusOf = computed(() => new Map(changes().map((f) => [f.path, f.status] as const)));
+  // 0.48 tools (an older host: the fallbacks below; `unsupported:` flips them off too).
+  const listGone = signal(false);
+  const useList = () => store.supports("files_list") && !listGone();
+  const useGit = () => store.supports("git_status") && store.supports("git_diff");
+  const useLog = () => store.supports("git_log");
+  const useGrep = () => store.supports("grep");
+  const grepOpen = signal(false);
+  const statusOf = computed(() => {
+    if (useGit() && store.gitStatus()) return gitStatusOf(store);
+    return new Map(changes().map((f) => [f.path, f.status] as const));
+  });
+  const changedCount = () => (useGit() && store.gitStatus() ? statusOf().size : changes().length);
 
   // --- extra tree sources ---
   const memoryPaths = signal<string[]>([]);
@@ -90,6 +93,7 @@ export function FilesScreen(props: ScreenProps) {
   const commitsError = signal<string | null>(null);
 
   const load = async () => {
+    if (useGit()) store.refreshGit().catch(() => undefined);
     try {
       changes.set(parseDiff(await store.diff(undefined, MAX_DIFF)));
       changesError.set(null);
@@ -200,13 +204,14 @@ export function FilesScreen(props: ScreenProps) {
   const segments = (): Segment[] =>
     mobile()
       ? [
-          { id: "changes", label: "Changes", badge: changes().length || undefined, badgeTone: "warn" },
+          { id: "changes", label: "Changes", badge: changedCount() || undefined, badgeTone: "warn" },
           { id: "tasks", label: "By task" },
           { id: "files", label: "Browse" },
+          ...(useLog() ? [{ id: "history", label: "History" }] : []),
         ]
       : [
           { id: "files", label: "Files" },
-          { id: "changes", label: "Changes", badge: changes().length || undefined, badgeTone: "warn" },
+          { id: "changes", label: "Changes", badge: changedCount() || undefined, badgeTone: "warn" },
           { id: "tasks", label: "By Task" },
           { id: "history", label: "History" },
         ];
@@ -220,10 +225,21 @@ export function FilesScreen(props: ScreenProps) {
       <Mono size="sm" bold>{project() ? `Files · ${project()}` : itemLabel(props.item)}</Mono>
       <SegmentedControl testID="files-seg" label="Files view" segments={segments()} value={segment()} onChange={(id) => setSegment(id as Segm)} size={mobile() ? "lg" : "md"} />
       <View class="flex-1" />
-      <Mono testID="files-changed" size="xs" tone={changes().length ? "warn" : "ok"}>
-        {changesError() ? "status unknown" : changes().length ? `${changes().length} changed` : changesLoaded() ? "clean" : "…"}
+      <Mono testID="files-changed" size="xs" tone={changedCount() ? "warn" : "ok"}>
+        {changesError() && !store.gitStatus() ? "status unknown" : changedCount() ? `${changedCount()} changed` : changesLoaded() ? "clean" : "…"}
       </Mono>
-      <IconButton testID="files-search" icon="⌕" label="Search in files (not available: the host has no grep tool)" size="sm" disabled />
+      <IconButton
+        testID="files-search"
+        icon="⌕"
+        label={useGrep() ? "Search in files" : "Search in files (not available: the host has no grep tool)"}
+        size="sm"
+        selected={grepOpen()}
+        disabled={!useGrep()}
+        onPress={() => {
+          grepOpen.set(!grepOpen());
+          if (grepOpen()) setSegment("files");
+        }}
+      />
       <IconButton testID="files-refresh" icon="⟳" label="Refresh" size="sm" onPress={() => void load()} />
     </View>
   );
@@ -257,6 +273,10 @@ export function FilesScreen(props: ScreenProps) {
   // Files: the tree.
   const treePane = (
     <View testID="files-tree-pane" class={`flex-col ${mobile() ? "flex-1" : "w-[280px] border-r border-border"}`}>
+      <If when={useList()}>
+        <FileBrowser store={store} mobile={mobile} selected={selectedPath} onOpen={(p) => void openFile(p)} onUnsupported={() => listGone.set(true)} />
+      </If>
+      <If when={!useList()}>
       <Tree
         testID="files-tree"
         accessibilityLabel="Project files"
@@ -287,6 +307,7 @@ export function FilesScreen(props: ScreenProps) {
         }
       />
       <GapHint testID="files-tree-gap" gap="G5" text="Partial tree: the host has no directory listing. Paths come from changes, tasks, leases and memory." />
+      </If>
       <View class="flex-row items-center gap-1 px-2 py-2 border-t border-border">
         <Input
           testID="files-open-path"
@@ -359,9 +380,14 @@ export function FilesScreen(props: ScreenProps) {
   );
 
   const filesBody = (
-    <View class="flex-1 flex-row">
-      <If when={!mobile() || !selectedPath()}>{treePane}</If>
-      <If when={!mobile() || selectedPath()}>{viewer}</If>
+    <View class="flex-1 flex-col">
+      <If when={grepOpen() && useGrep() && (!mobile() || !selectedPath())}>
+        <GrepPanel store={store} onOpen={(p) => void openFile(p)} onClose={() => grepOpen.set(false)} />
+      </If>
+      <View class="flex-1 flex-row">
+        <If when={!mobile() || !selectedPath()}>{treePane}</If>
+        <If when={!mobile() || selectedPath()}>{viewer}</If>
+      </View>
     </View>
   );
 
@@ -511,9 +537,18 @@ export function FilesScreen(props: ScreenProps) {
     <View testID="screen-files" class="flex-1 flex-col bg-background">
       {header}
       <If when={segment() === "files"}>{filesBody}</If>
-      <If when={segment() === "changes"}>{changesBody}</If>
+      <If when={segment() === "changes" && useGit()}>
+        <GitChanges store={store} mobile={mobile} onOpenFile={(p) => {
+          segment.set("files");
+          void openFile(p);
+        }} />
+      </If>
+      <If when={segment() === "changes" && !useGit()}>{changesBody}</If>
       <If when={segment() === "tasks"}>{tasksBody}</If>
-      <If when={segment() === "history" && !mobile()}>{historyBody}</If>
+      <If when={segment() === "history" && useLog()}>
+        <GitHistory store={store} mobile={mobile} onSwitched={() => void load()} />
+      </If>
+      <If when={segment() === "history" && !useLog() && !mobile()}>{historyBody}</If>
     </View>
   );
 }
