@@ -42,6 +42,8 @@ export interface StoreOptions {
   eventRetryMs?: number;
   /** Lines read per pane. */
   paneLines?: number;
+  /** Most recent event batches kept for `onEvents` replay (oldest dropped). */
+  eventBuffer?: number;
 }
 
 const DEFAULTS: Required<StoreOptions> = {
@@ -51,7 +53,24 @@ const DEFAULTS: Required<StoreOptions> = {
   eventTimeoutSec: 25,
   eventRetryMs: 2000,
   paneLines: 200,
+  eventBuffer: 200,
 };
+
+/** Called with each batch of events the loop receives (never empty, never a reset)
+ * and when it was received (epoch ms; for a replayed batch, the original time). */
+export type StoreEventListener = (events: JgEvent[], receivedAt: number) => void;
+
+/** One buffered batch. */
+export interface ReceivedBatch {
+  /** Epoch ms the loop received it. */
+  at: number;
+  events: JgEvent[];
+}
+
+export interface OnEventsOptions {
+  /** Also call `fn` now with every batch still in the ring buffer, oldest first. Default true. */
+  replay?: boolean;
+}
 
 /** Event kinds the store follows. */
 export const EVENT_KINDS = ["task", "review", "agent", "lease", "workspace", "tab", "pane"];
@@ -111,6 +130,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   let tick = 0;
   const watched = new Map<string, number>(); // pane → watchers
   const reading = new Set<string>();
+  const listeners = new Set<StoreEventListener>();
+  let recent: ReceivedBatch[] = []; // ring buffer of the last `eventBuffer` batches
 
   function fail(e: unknown): void {
     lastError.set(message(e));
@@ -230,6 +251,22 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     if (pj) refreshProjects().catch(fail);
   }
 
+  /** Buffers a batch and hands it to the listeners, before the store applies it:
+   * listeners see the panes as they were when the event arrived. A throwing
+   * listener is reported and never stops the loop. */
+  function deliver(events: JgEvent[]): void {
+    const at = Date.now();
+    recent.push({ at, events });
+    if (recent.length > opt.eventBuffer) recent = recent.slice(recent.length - opt.eventBuffer);
+    for (const fn of [...listeners]) {
+      try {
+        fn(events, at);
+      } catch (e) {
+        fail(e);
+      }
+    }
+  }
+
   async function eventLoop(myGen: number): Promise<void> {
     let cursor: string | null = null;
     while (running && myGen === gen) {
@@ -240,6 +277,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         if (b.reset) {
           await refreshAll();
         } else if (b.events.length > 0) {
+          deliver(b.events);
           apply(b.events);
         }
       } catch (e) {
@@ -382,6 +420,26 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     refreshMachines,
     /** Applies events as the loop would (tests, replays). */
     applyEvents: apply,
+    /**
+     * Subscribes `fn` to every event batch the loop receives (not resets).
+     * By default it first replays the batches still in the ring buffer, so a
+     * late subscriber sees what happened since connect. Returns unsubscribe.
+     */
+    onEvents(fn: StoreEventListener, options: OnEventsOptions = {}): () => void {
+      if (options.replay !== false) {
+        for (const b of recent) {
+          try {
+            fn(b.events, b.at);
+          } catch (e) {
+            fail(e);
+          }
+        }
+      }
+      listeners.add(fn);
+      return () => listeners.delete(fn);
+    },
+    /** The ring buffer of recent event batches, oldest first (a copy). */
+    recentEvents: (): ReceivedBatch[] => [...recent],
     clearError: () => lastError.set(null),
 
     // machines and connection
@@ -412,6 +470,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     },
     disconnect(): void {
       backend.disconnect();
+      recent = [];
       batch(() => {
         board.set(null);
         workspaces.set([]);

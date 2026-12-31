@@ -1,7 +1,7 @@
 // Renders the screen entry component for a NavItem (src/screens).
 import type { Store } from "../store";
-import { ActivityScreen } from "../screens/activity";
 import {
+  ActivityScreen,
   AgentScreen,
   BoardScreen,
   FilesScreen,

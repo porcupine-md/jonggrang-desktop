@@ -5,6 +5,7 @@ import { computed, effect, signal, untracked, View, windowSize } from "nsh";
 import { currentWindow, Menu, type WindowRef } from "nsh/desktop";
 import type { Store } from "../store";
 import { itemKey, Overlays, type NavItem, type OpenMode, type ShellApi } from "../screens";
+import { activityFeed } from "../screens/activity";
 import { overlays, type PaletteCommand } from "../screens/overlays";
 import { DesktopBody, MainArea, OverlayPanel, selectedKey, ShellToolbar } from "./Desktop";
 import { InspectorPanel } from "./InspectorPanel";
@@ -21,6 +22,9 @@ export interface ShellProps {
 
 export function Shell(props: ShellProps) {
   const store = props.store;
+  // The Activity feed follows the store from the start, so it covers every
+  // event since connect (and drives the sidebar's Activity unread dot).
+  activityFeed(store);
   // The live width, in both directions. On the desktops the window's own
   // content area wins when it is narrower than the laid-out surface: content
   // wider than the window (a desktop layout's sidebar + tabs) must not keep

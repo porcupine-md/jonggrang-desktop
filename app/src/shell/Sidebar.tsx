@@ -5,6 +5,7 @@ import { Scroll, signal, Text, View, type JSX } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { Store } from "../store";
 import { itemKey, type NavItem, type OpenMode, type ShellApi } from "../screens";
+import { activityFeed } from "../screens/activity";
 import { ItemContextMenu } from "../screens/overlays";
 import { Badge, IconButton, Mono, SourceListHeader, SourceListItem, TEXT_SIZE, type AgentStatus } from "../ui";
 import { toastCounts } from "./Toasts";
@@ -60,6 +61,7 @@ export function Sidebar(props: SidebarProps) {
 
   const inbox: NavItem = { kind: "view", view: "inbox" };
   const activity: NavItem = { kind: "view", view: "activity" };
+  const feed = activityFeed(store);
   const machinesView: NavItem = { kind: "view", view: "machines" };
 
   return (
@@ -67,7 +69,14 @@ export function Sidebar(props: SidebarProps) {
       <Scroll class="flex-1">
         <View class="flex-col gap-0.5 py-2">
           <InboxItem store={store} selected={sel(inbox)} onPress={() => props.open(inbox)} />
-          <SourceListItem testID="side-activity" icon="⟳" label="Activity" selected={sel(activity)} onPress={() => props.open(activity)} />
+          <SourceListItem
+            testID="side-activity"
+            icon="⟳"
+            label="Activity"
+            unread={feed.unseen() > 0 && !sel(activity)}
+            selected={sel(activity)}
+            onPress={() => props.open(activity)}
+          />
 
           <SourceListHeader
             label="Machines"

@@ -88,6 +88,63 @@ test("agent status changes patch panes and mark hidden ones unread", async () =>
   store.stop();
 });
 
+test("onEvents: listeners see batches before the store applies them, late ones get the ring buffer", async () => {
+  const mock = new MockBackend();
+  const store = createStore(mock, { ...FAST, eventBuffer: 2 });
+  const early: string[] = [];
+  const seenStatus: (string | undefined)[] = [];
+  store.onEvents((events) => {
+    for (const e of events) {
+      early.push(e.type);
+      // Called before apply: the pane still has its old status.
+      if (e.type === "agent_status") seenStatus.push(store.panes().find((p) => p.id === e.pane)?.agent?.status);
+    }
+  });
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", "app");
+  await until(() => store.online() && store.panes().length > 0);
+  const before = store.panes().find((p) => p.id === "w1:p2")?.agent?.status;
+
+  mock.emit({ type: "agent_status", pane: "w1:p2", workspace: "w1", status: "done", from: "working" });
+  await until(() => store.panes().find((p) => p.id === "w1:p2")?.agent?.status === "done");
+  expect(early).toEqual(["agent_status"]);
+  expect(seenStatus).toEqual([before]);
+
+  mock.emit({ type: "tab", action: "renamed", tab: "w1:t1" });
+  await until(() => early.length === 2);
+  mock.emit({ type: "pane", action: "focused", pane: "w1:p1" });
+  await until(() => early.length === 3);
+  // Bounded: only the last 2 batches are kept, oldest first, with receive times.
+  const recent = store.recentEvents();
+  expect(recent.map((b) => b.events[0].type)).toEqual(["tab", "pane"]);
+  expect(recent[0].at).toBeLessThanOrEqual(recent[1].at);
+
+  // A late subscriber gets the buffer replayed (unless replay: false), then live batches.
+  const late: string[] = [];
+  const off = store.onEvents((events) => late.push(...events.map((e) => e.type)));
+  const live: string[] = [];
+  store.onEvents((events) => live.push(...events.map((e) => e.type)), { replay: false });
+  expect(late).toEqual(["tab", "pane"]);
+  expect(live).toEqual([]);
+  off();
+  mock.emit({ type: "workspace", action: "focused", workspace: "w2" });
+  await until(() => live.length === 1);
+  expect(late).toEqual(["tab", "pane"]);
+
+  // A throwing listener is reported and does not stop the loop.
+  store.onEvents(() => {
+    throw new Error("listener broke");
+  }, { replay: false });
+  mock.emit({ type: "tab", action: "focused", tab: "w1:t2" });
+  await until(() => live.length === 2);
+  expect(store.lastError()).toContain("listener broke");
+
+  store.disconnect();
+  expect(store.recentEvents()).toEqual([]);
+  store.stop();
+});
+
 test("pane poller reads watched panes, faster when visible", async () => {
   const { mock, store } = await connected();
   const stopA = store.watchPane("w1:p1");

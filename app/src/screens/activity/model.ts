@@ -5,13 +5,16 @@
 // history call for candi events). One feed per store, kept for the app's
 // life, so leaving and re-opening the view keeps its items.
 //
-// Source of live events: the store's own event loop. The store exposes no
-// event hook, so the feed taps `store.backend.nextEvents` (the very call the
-// loop awaits) and records every batch the loop receives. No second
-// long-poll, no extra traffic.
+// Source of live events: the store's own event loop, through
+// `store.onEvents` (called before the store applies a batch, so agents are
+// named from the panes as they were). The shell creates the feed at start
+// (`activityFeed(store)`), so it covers everything since connect; a feed
+// created later still replays the store's ring buffer of recent batches.
+// `unseen` counts live items that arrived since the view last showed them:
+// the sidebar's Activity unread dot.
 
 import { signal } from "nsh";
-import type { EventBatch, JgEvent, Store } from "../../store";
+import type { JgEvent, Store } from "../../store";
 import { BOARD_STATUS, TASK_STATUS, type AgentStatus, type TaskStatus, type Tone } from "../../ui";
 
 /** The feed's filter kinds (the header chips). */
@@ -340,11 +343,13 @@ export function distinct(items: readonly FeedItem[], key: "agent" | "project"): 
 
 export type Feed = ReturnType<typeof createFeed>;
 
-/** A feed over `store`: taps its event loop and loads `report` history on demand. */
+/** A feed over `store`: follows its event loop and loads `report` history on demand. */
 export function createFeed(store: Store, max = FEED_MAX) {
   const items = signal<FeedItem[]>([]);
   const history = signal<"none" | "loading" | "loaded" | "error">("none");
   const historyError = signal<string | null>(null);
+  /** Live items added since `markSeen` (the Activity unread dot). */
+  const unseen = signal(0);
   const ctx = storeContext(store);
 
   function add(list: FeedItem[]): void {
@@ -353,25 +358,18 @@ export function createFeed(store: Store, max = FEED_MAX) {
     items.set(next.length > max ? next.slice(next.length - max) : next);
   }
 
-  function record(events: JgEvent[]): void {
-    const now = Date.now();
+  function record(events: JgEvent[], receivedAt = Date.now()): void {
     const out: FeedItem[] = [];
     for (const e of events) {
-      const item = describeEvent(e, ctx, now);
+      const item = describeEvent(e, ctx, receivedAt);
       if (item) out.push(item);
     }
     add(out);
+    if (out.length > 0) unseen.set(unseen() + out.length);
   }
 
-  // Tap the store's loop: it awaits `store.backend.nextEvents`, the same object.
-  const backend = store.backend as { nextEvents: (...a: Parameters<Store["backend"]["nextEvents"]>) => Promise<EventBatch> };
-  const original = backend.nextEvents.bind(store.backend);
-  backend.nextEvents = async (...args) => {
-    const b = await original(...args);
-    // Name agents from the panes as they are when the event arrives (before the store patches them).
-    if (!b.reset && b.events.length > 0) record(b.events);
-    return b;
-  };
+  // Follow the store's loop for the app's life (replays its buffer first).
+  store.onEvents(record);
 
   /** Loads `report` task history once (again after an error). */
   async function loadHistory(): Promise<void> {
@@ -394,9 +392,17 @@ export function createFeed(store: Store, max = FEED_MAX) {
     history,
     historyError,
     loadHistory,
+    unseen,
+    /** The view has shown every item: clears the unread dot. */
+    markSeen: () => {
+      if (unseen() !== 0) unseen.set(0);
+    },
     /** Records events as the loop would (tests, replays). */
     record,
-    clear: () => items.set([]),
+    clear: () => {
+      items.set([]);
+      unseen.set(0);
+    },
   };
 }
 

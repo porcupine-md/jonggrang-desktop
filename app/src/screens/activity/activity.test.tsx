@@ -1,5 +1,7 @@
 // Activity over the mock store: live feed from the event loop, report history, filters, open.
 import { expect, open, test } from "nsh/test";
+import { createStore, MockBackend } from "../../store";
+import { createFeed } from "./model";
 
 const ENTRY = "./activity.entry.tsx";
 const list = (app: Awaited<ReturnType<typeof open>>) => app.texts("id:activity-list").join("|");
@@ -68,4 +70,43 @@ test("phone: rows, and the nothing-needs-you empty state", async () => {
   // A live event fills it again.
   await app.press("id:hook-block-w1");
   await app.waitUntil(() => list(app).includes("worker-1 needs you"));
+});
+
+test("feed: follows store.onEvents, replays events from before it existed, counts unseen", async () => {
+  const until = async (cond: () => boolean) => {
+    const end = Date.now() + 3000;
+    while (!cond()) {
+      if (Date.now() > end) throw new Error("timed out waiting for condition");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+  const mock = new MockBackend();
+  const store = createStore(mock, { teamDebounceMs: 10, paneTickMs: 50, hiddenEvery: 1, eventTimeoutSec: 1, eventRetryMs: 20 });
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", "app");
+  await until(() => store.online() && store.panes().length > 0);
+
+  // An event before the feed exists: it lands in the store's ring buffer.
+  mock.setAgentStatus("w1:p2", "blocked");
+  await until(() => store.recentEvents().length === 1);
+  const receivedAt = store.recentEvents()[0].at;
+  await new Promise((r) => setTimeout(r, 30));
+
+  const feed = createFeed(store);
+  expect(feed.items().map((i) => i.text).join("|")).toContain("worker-1 needs you");
+  // Replayed items keep the time the loop received them.
+  expect(feed.items()[0].at).toBe(receivedAt);
+  expect(feed.unseen()).toBe(1);
+  feed.markSeen();
+  expect(feed.unseen()).toBe(0);
+
+  // Live events after that, through the hook (no backend tap: nextEvents is untouched).
+  mock.setTaskStatus("login-form", "done");
+  await until(() => feed.items().some((i) => i.text.includes("finished login-form")));
+  expect(feed.unseen()).toBe(1);
+  expect(Object.prototype.hasOwnProperty.call(mock, "nextEvents")).toBe(false);
+  feed.clear();
+  expect(feed.unseen()).toBe(0);
+  store.stop();
 });

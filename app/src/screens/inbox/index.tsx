@@ -158,8 +158,3 @@ export function InboxScreen(props: ScreenProps) {
   );
 }
 
-/** Activity feed (§5.2). */
-export function ActivityScreen(props: ScreenProps) {
-  return <EmptyState testID="screen-activity" glyph="⟳" title={itemLabel(props.item)} message="Activity: the event feed (§5.2)." />;
-}
-

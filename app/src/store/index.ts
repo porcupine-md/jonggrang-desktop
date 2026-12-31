@@ -16,7 +16,16 @@ export * from "./types";
 export type { Backend } from "./backend";
 export { nativeBackend, mockRequested } from "./backend";
 export { MockBackend, mockData, demoData, kindOf, type MockData, type MockExtras } from "./mock";
-export { createStore, EVENT_KINDS, UNREAD_STATUSES, type Store, type StoreOptions } from "./store";
+export {
+  createStore,
+  EVENT_KINDS,
+  UNREAD_STATUSES,
+  type StoreEventListener,
+  type OnEventsOptions,
+  type ReceivedBatch,
+  type Store,
+  type StoreOptions,
+} from "./store";
 
 let shared: Store | null = null;
 

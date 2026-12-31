@@ -3,7 +3,7 @@
 // filtered by kind, agent and project. A click opens the agent's pane or the
 // task (Board + task detail). History: since connect + `report` (⛔ G8),
 // loaded on first open.
-import { cleanup, Scroll, signal, Text, View } from "nsh";
+import { cleanup, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { Badge, Button, EmptyState, Menu, Mono, TEXT_SIZE, TONE_TEXT, type MenuEntry } from "../../ui";
 import { itemLabel, type ScreenProps } from "../types";
 import {
@@ -68,6 +68,11 @@ export function ActivityScreen(props: ScreenProps) {
   const timer = setInterval(() => now.set(Date.now()), 60000);
   cleanup(() => clearInterval(timer));
   void feed.loadHistory();
+  // On screen: every item is seen (clears the sidebar's unread dot).
+  effect(() => {
+    feed.items();
+    untracked(feed.markSeen);
+  });
 
   const mobile = () => props.shell.layout() === "mobile";
   const visible = () => filterItems(feed.items(), { kinds: kinds(), agent: agent(), project: project() });

@@ -137,6 +137,13 @@ test("desktop: needs-you and done toasts on any screen, inbox badges", async () 
   await app.press("id:app-toast-worker-2-close");
   expect(app.shows("id:app-toast-worker-2")).toBe(false);
 
+  // The Activity feed started with the shell: it has the event, and the sidebar shows a dot.
+  expect(app.texts("id:side-activity").join(" ")).toContain("•");
+  await app.press("id:side-activity");
+  await app.waitUntil(() => app.texts("id:activity-list").join("|").includes("worker-1 needs you"));
+  await app.waitUntil(() => !app.texts("id:side-activity").join(" ").includes("•"));
+  await app.keyboard.press("mod+shift+3");
+
   // Clicking a toast opens that agent's pane view.
   await app.press("id:app-toast-worker-1-body");
   expect(app.shows("id:app-toast-worker-1")).toBe(false);
