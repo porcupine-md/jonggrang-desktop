@@ -201,6 +201,15 @@ fn set_fixed(r: Remote) {
     lock().link = Some(Link::Fixed(r));
 }
 
+/// Installs a connection (tests: one over a fake connector).
+#[cfg(test)]
+fn set_conn(machine: &str, conn: Connection) {
+    lock().link = Some(Link::Conn {
+        machine: machine.to_owned(),
+        conn,
+    });
+}
+
 // --- the module ---
 
 /// The jonggrang client: machines, the connection, snapshots (JSON strings),
@@ -345,12 +354,28 @@ impl Jg {
             if now != last {
                 return Ok(now);
             }
-            if let Some(mut rx) = rx {
-                let _ = tokio::time::timeout(deadline, rx.changed()).await;
-            } else {
+            let Some(mut rx) = rx else {
                 tokio::time::sleep(deadline.min(Duration::from_millis(1000))).await;
+                return Ok(conn_json());
+            };
+            // The clone inherits the stored receiver's seen version, which is
+            // never updated: without this, `changed()` resolves at once on
+            // every call after the first state change (a busy loop).
+            rx.mark_unchanged();
+            let end = tokio::time::Instant::now() + deadline;
+            loop {
+                match tokio::time::timeout_at(end, rx.changed()).await {
+                    Ok(Ok(())) => {
+                        rx.mark_unchanged();
+                        let now = conn_json();
+                        if now != last {
+                            return Ok(now);
+                        }
+                    }
+                    // Timed out, or the connection is gone.
+                    _ => return Ok(conn_json()),
+                }
             }
-            Ok(conn_json())
         })
         .await
     }
@@ -564,10 +589,28 @@ fn device_name() -> String {
 mod tests {
     use std::sync::Arc;
 
-    use jg_bridge::{MockTransport, Remote};
+    use std::time::{Duration, Instant};
+
+    use jg_bridge::{
+        BoxFut, ConnectOptions, Connected, Connection, Connector, Mode, MockTransport, Remote,
+    };
     use serde_json::{Value, json};
 
-    use super::{Core, Jg, set_fixed};
+    use super::{Core, Jg, rt, set_conn, set_fixed};
+
+    /// Dials a mock transport every time.
+    struct Fake;
+
+    impl Connector for Fake {
+        fn connect(&self) -> BoxFut<'_, jg_bridge::Result<Connected>> {
+            Box::pin(async {
+                Ok(Connected {
+                    transport: Arc::new(MockTransport::new()),
+                    mode: Mode::Full,
+                })
+            })
+        }
+    }
 
     fn block<T>(f: impl std::future::Future<Output = T>) -> T {
         tokio::runtime::Builder::new_current_thread()
@@ -630,6 +673,34 @@ mod tests {
         let call = &mock.calls_of("events_wait")[0];
         assert_eq!(call["cursor"], "c1");
         assert_eq!(call["kinds"], json!(["task"]));
+
+        Jg::disconnect();
+        let st: Value = serde_json::from_str(&Jg::conn_state()).unwrap();
+        assert_eq!(st["state"], "idle");
+
+        // A real Connection: once online, waiting on the current state blocks
+        // until the timeout (the cloned watch receiver must not fire at once).
+        let conn = {
+            let _g = rt().enter();
+            Connection::spawn(
+                Arc::new(Fake),
+                ConnectOptions {
+                    ping_every: None,
+                    ..Default::default()
+                },
+            )
+        };
+        set_conn("fake", conn);
+        let mut st = Jg::conn_state();
+        let t0 = Instant::now();
+        while !st.contains("\"online\"") {
+            assert!(t0.elapsed() < Duration::from_secs(5), "never online: {st}");
+            st = block(Jg::next_conn_state(st, Some(1000))).unwrap();
+        }
+        let t0 = Instant::now();
+        let again = block(Jg::next_conn_state(st.clone(), Some(300))).unwrap();
+        assert_eq!(again, st);
+        assert!(t0.elapsed() >= Duration::from_millis(280), "returned at once: {:?}", t0.elapsed());
 
         Jg::disconnect();
         let st: Value = serde_json::from_str(&Jg::conn_state()).unwrap();

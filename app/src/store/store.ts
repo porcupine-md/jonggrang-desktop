@@ -272,7 +272,11 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         continue;
       }
       if (!running) return;
-      if (JSON.stringify(next) === JSON.stringify(last)) continue;
+      if (JSON.stringify(next) === JSON.stringify(last)) {
+        // A long-poll that times out returns the same state; never spin.
+        await sleep(250);
+        continue;
+      }
       const was = last.state === "online";
       last = next;
       conn.set(next);
