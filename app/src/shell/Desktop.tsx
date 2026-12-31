@@ -14,6 +14,7 @@ import { agentEntries, currentBranch, currentProjectName, harnessOf, v3Counts } 
 import { ItemContextMenu } from "../screens/overlays";
 import { ScreenHost } from "./ScreenHost";
 import { HostTabs, HostTabView, hostTabsOn } from "./HostLayout";
+import { SIDEBAR_WIDTH } from "./Sidebar";
 
 /** Glyph and tone of an item (split header). */
 export function itemGlyph(store: Store, item: NavItem): { glyph: string; tone: Tone } {
@@ -137,7 +138,7 @@ function AppTabChip(props: { store: Store; nav: Nav; shell: ShellApi; id: string
         <If when={state().harness}>
           <HarnessIcon harness={state().harness} />
         </If>
-        <Text class={`font-sans text-[13px] leading-[18px] line-clamp-1 ${active() ? "font-medium text-strong" : "text-muted-foreground"} ${props.pinned ? "" : "italic"}`}>
+        <Text class={`font-sans text-[13px] leading-[18px] line-clamp-1 ${active() ? "font-medium text-strong" : "text-muted-foreground"} ${props.pinned || active() ? "" : "italic"}`}>
           {label()}
         </Text>
         <If when={state().status !== "idle"}>
@@ -312,7 +313,7 @@ export function DesktopBody(props: {
 }) {
   return (
     <ResizablePanelGroup testID="desktop-panels" class="flex-1" handleClass="bg-hairline" handleAccessibilityLabel="Resize panel">
-      <ResizablePanel size={240} minSize={200} maxSize={360} fixed visible={props.nav.sidebarOpen()}>
+      <ResizablePanel size={SIDEBAR_WIDTH} minSize={200} maxSize={400} fixed visible={props.nav.sidebarOpen()}>
         {props.sidebar}
       </ResizablePanel>
       <ResizablePanel minSize={560}>

@@ -150,3 +150,13 @@ export function laneLine(l: LaneStatus): string {
 export function boardAgentStatus(panes: readonly Pane[], a: Agent): AgentStatus {
   return resolveAgentStatus(panes.find((p) => p.agent?.name === a.name), a.status);
 }
+
+/** When a board row last moved: the task's own timestamp when the host sends one
+ * (`updated`, `updated_at`, `claimed_at`, `created`), else its assignee's
+ * team_status `last_seen`; in ms (seconds are converted); null when unknown. */
+export function taskSince(task: { [k: string]: unknown }, assignee?: { [k: string]: unknown } | null): number | null {
+  for (const v of [task.updated, task.updated_at, task.claimed_at, task.created, assignee?.last_seen]) {
+    if (typeof v === "number" && Number.isFinite(v) && v > 0) return v < 1e12 ? v * 1000 : v;
+  }
+  return null;
+}

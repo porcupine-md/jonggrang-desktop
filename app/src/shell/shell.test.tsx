@@ -5,6 +5,7 @@ import { boardAgentStatus } from "../screens/board/model";
 import { agentStatusOf } from "../screens/machines/model";
 import { paneStatus as paneHeaderStatus } from "../screens/panes/model";
 import { agentAge, agentEntries } from "./status";
+import { compactStatus, KNOWN_SPACES_KEY, SIDEBAR_WIDTH } from "./Sidebar";
 
 const ENTRY = "./shell.entry.tsx";
 
@@ -428,4 +429,58 @@ test("agent age: team_status last_seen is Unix seconds (ms also accepted)", () =
   expect(agentAge(agent(now - 240_000), now)).toBe("4m");
   expect(agentAge(agent(undefined), now)).toBe("");
   expect(agentAge(agent(0), now)).toBe("");
+});
+
+test("desktop sidebar: 288 wide, branch · count on every project, offline machines list their known projects", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  expect(app.layout("id:sidebar")!.width).toBe(SIDEBAR_WIDTH);
+  expect(SIDEBAR_WIDTH).toBe(288);
+  await app.press("id:hook-second-space");
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-machine-mac-mini");
+  await app.waitFor("id:side-agent-worker-1");
+  // Every project row has its right-aligned meta, not only the current one (api has one agent pane).
+  await app.waitFor("id:side-project-api");
+  await app.waitUntil(() => app.texts("id:side-project-api").join(" ").includes("1"));
+  expect(app.texts("id:side-project-app").join(" ")).toMatch(/\d/);
+  // mac-mini is not connected and has never been: nothing listed under it yet.
+  expect(app.shows("id:side-known-mac-mini-app")).toBe(false);
+  // Connect mac-mini: devbox is now offline and lists the projects seen on it, dimmed, "no agents".
+  await app.press("id:side-machine-mac-mini");
+  await app.waitFor("id:side-known-devbox-app");
+  expect(app.texts("id:side-known-devbox-app").join(" ")).toContain("no agents");
+  expect(app.texts("id:side-known-devbox-api").join(" ")).toContain("no agents");
+  // Kept in Storage for the next run.
+  await app.waitUntil(() => (app.storage()[KNOWN_SPACES_KEY] ?? "").includes("devbox"));
+  expect(JSON.parse(app.storage()[KNOWN_SPACES_KEY]).devbox.map((p: { name: string }) => p.name)).toEqual(["app", "api"]);
+});
+
+test("desktop sidebar: idle agent rows stay readable (not faded with opacity)", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-lead");
+  expect(app.viewStyle("id:side-agent-lead")!.effectiveOpacity).toBe(1);
+});
+
+test("desktop tabs: the active tab label is never italic", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-board");
+  await app.press("id:side-board");
+  await app.waitFor("id:tabstrip >> text:Board");
+  expect(app.spanStyle("id:tabstrip >> text:Board").italic).toBe(false);
+  await app.press("id:side-files");
+  await app.waitFor("id:tabstrip >> text:Files");
+  expect(app.spanStyle("id:tabstrip >> text:Files").italic).toBe(false);
+});
+
+test("sidebar agent rows: the status pill shrinks to a dot only when it would squeeze the task", () => {
+  // At 288 a short name keeps the pill.
+  expect(compactStatus(288, "worker-2", "Session store", "needs-you")).toBe(false);
+  // Narrow, or a long name: the dot, so the task keeps its room.
+  expect(compactStatus(220, "worker-2", "Session store", "needs-you")).toBe(true);
+  expect(compactStatus(288, "integration-worker-12", "Indonesian copy", "failed")).toBe(true);
+  // Working / done / idle draw no pill: never compact. No task: nothing to give room to.
+  expect(compactStatus(200, "worker-2", "Session store", "working")).toBe(false);
+  expect(compactStatus(200, "worker-2", undefined, "needs-you")).toBe(false);
 });

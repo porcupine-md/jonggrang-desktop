@@ -40,7 +40,7 @@ test("palette: recent first, prefix scopes, split toggle, commands run", async (
   await app.press("id:btn-palette");
   await app.press("id:goto >> text:worker-1");
   await app.press("id:btn-palette");
-  expect(app.texts("id:goto").join(" ")).toContain("RECENT");
+  expect(app.texts("id:goto").join(" ")).toContain("Recent");
   await app.press("id:goto-split");
   await app.press("id:goto >> text:worker-2");
   expect(log(app)).toContain("open agent:devbox:app:worker-2 split");
@@ -122,12 +122,34 @@ test("agent context menu: open, split, inspect, actions", async () => {
   expect(log(app)).toContain("open view:board:app pin");
 });
 
-test("phone: palette is full screen", async () => {
+test("phone: palette is full screen and lists the same result sections as on desktop", async () => {
   const app = await connected({ width: 390, height: 844 });
   await app.press("id:btn-palette");
   await app.waitFor("id:goto");
   expect(app.shows("id:goto-split")).toBe(false);
   expect(app.layout("id:overlay-palette")?.width).toBe(390);
+  // The results are on screen (the list was 0 high at phone width).
+  await app.waitFor("id:goto >> text:worker-2");
+  const t = app.texts("id:goto").join(" ");
+  for (const s of ["Agents", "Shells", "Tasks", "login-form"]) expect(t).toContain(s);
+  expect(app.layout("id:goto >> text:worker-2")!.height).toBeGreaterThan(0);
+});
+
+test("desktop palette: near the top, Open as split inside the panel footer", async () => {
+  const app = await connected();
+  await app.press("id:btn-palette");
+  await app.waitFor("id:goto");
+  const panel = app.layout("id:goto")!;
+  expect(panel.y).toBeGreaterThan(60);
+  expect(panel.y).toBeLessThan(100);
+  const split = app.layout("id:goto-split")!;
+  const footer = app.layout("id:goto-footer")!;
+  // Inside the panel's footer row, at its right end.
+  expect(split.y).toBeGreaterThanOrEqual(footer.y);
+  expect(split.y + split.height).toBeLessThanOrEqual(footer.y + footer.height);
+  expect(split.y + split.height).toBeLessThanOrEqual(panel.y + panel.height);
+  expect(split.x + split.width).toBeLessThanOrEqual(panel.x + panel.width);
+  expect(split.x).toBeGreaterThan(panel.x + panel.width / 2);
 });
 
 test("v3 palette: marks are drawn from entry data, never unicode glyphs; shortcuts are keycaps", async () => {
@@ -136,8 +158,9 @@ test("v3 palette: marks are drawn from entry data, never unicode glyphs; shortcu
   await app.waitFor("id:goto");
   const t = app.texts("id:goto").join(" ");
   for (const g of ["●", "▸", "▹", "⌂", "▤", "◐", "✔", "✖", "⊟"]) expect(t).not.toContain(g);
-  // Section labels are uppercase; the panel is the v3 rounded surface.
-  expect(t).toContain("AGENTS");
+  // Section labels are sentence case; the panel is the v3 rounded surface.
+  expect(t).toContain("Agents");
+  expect(t).not.toContain("AGENTS");
   expect(app.viewStyle("id:goto")?.cornerRadii).toEqual([12, 12, 12, 12]);
   expect(app.texts("id:goto-split").join(" ")).toContain("Open as split");
   await app.press("id:goto-split");

@@ -1,10 +1,10 @@
 // The v3 palette panel shared by Go to Anything and the sessions switcher
 // (design/refs/ANALYSIS.md Adopt: herdr's quiet surfaces; no mockup exists).
 // A 12pt rounded surface, Inter rows 28pt high, the highlighted row on raised,
-// faint uppercase section labels, shortcuts as mono keycaps, and marks drawn
+// faint sentence-case section labels, shortcuts as mono keycaps, and marks drawn
 // from the entry (HarnessIcon, LetterAvatar, StatusIndicator), never glyphs.
 // ui's CommandPalette stays the v2 mono one for screens not yet on v3.
-import { Text, View } from "nsh";
+import { Text, View, type JSX } from "nsh";
 import { Command, type CommandItem } from "nsh/base";
 import { HarnessIcon, Label, LetterAvatar, StatusIndicator, V3_RADIUS } from "../../ui";
 import type { PaletteMark, PaletteRow } from "./entries";
@@ -28,6 +28,8 @@ export interface V3PaletteProps {
   onQueryChange?: (q: string) => void;
   /** Full height (phones): the list grows instead of capping at 360pt. */
   fill?: boolean;
+  /** Extra control at the right end of the footer (Open as split). */
+  footerEnd?: JSX.Element;
   testID?: string;
 }
 
@@ -72,6 +74,7 @@ export function V3Palette(props: V3PaletteProps) {
   return (
     <View testID={props.testID} class={`flex-col overflow-hidden bg-surface ${V3_RADIUS.card} ${props.fill ? "flex-1" : ""}`}>
       <Command
+        class={props.fill ? "flex-1 flex-col" : "flex-col"}
         items={items()}
         query={props.query}
         onQueryChange={props.onQueryChange ? (e) => props.onQueryChange!(e.query) : undefined}
@@ -121,7 +124,7 @@ export function V3Palette(props: V3PaletteProps) {
         }}
         renderGroup={(g) => (
           <View class="h-7 justify-end px-2 pb-1">
-            <Label size="xs" tone="faint">{g.heading.toUpperCase()}</Label>
+            <Label size="xs" tone="faint" medium>{g.heading}</Label>
           </View>
         )}
         empty={
@@ -130,9 +133,9 @@ export function V3Palette(props: V3PaletteProps) {
           </View>
         }
         footer={
-          props.hints && props.hints.length > 0 ? (
-            <View class="h-8 flex-row items-center gap-3 bg-raised/40 px-3">
-              <Each of={props.hints}>
+          (props.hints && props.hints.length > 0) || props.footerEnd ? (
+            <View testID={props.testID ? `${props.testID}-footer` : undefined} class="h-8 flex-row items-center gap-3 bg-raised/40 px-3">
+              <Each of={props.hints ?? []}>
                 {(h) => (
                   <View class="flex-row items-center gap-1">
                     <KeyHint label={h().key} />
@@ -140,6 +143,10 @@ export function V3Palette(props: V3PaletteProps) {
                   </View>
                 )}
               </Each>
+              <If when={props.footerEnd}>
+                <View class="flex-1" />
+                {props.footerEnd}
+              </If>
             </View>
           ) : undefined
         }

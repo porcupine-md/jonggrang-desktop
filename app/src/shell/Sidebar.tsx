@@ -1,14 +1,15 @@
 // The v3 sidebar (design/previews/v3/desktop-main.png): Inbox / Board / Files,
 // then Spaces grouped by machine (small grey label, project rows with a letter
 // avatar and branch · count), then the connected project's Agents at the
-// bottom (harness, name, task, status, age). Docked on desktop, an overlay on
-// tablet.
-import { Scroll, signal, Text, View, type JSX } from "nsh";
+// bottom (harness, name, task, status, age). Docked on desktop (288 wide), an
+// overlay on tablet. Machines that are not connected list the projects seen on
+// them before (kept in Storage), dimmed, with "no agents".
+import { effect, Scroll, signal, Storage, Text, untracked, View, type JSX } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { Store } from "../store";
 import { itemKey, type NavItem, type OpenMode, type ShellApi } from "../screens";
 import { ItemContextMenu } from "../screens/overlays";
-import { AgentRow, Icon, type IconName, IconButton, Label, Pill, ProjectRow, SidebarRow, v3Status, V3_RADIUS } from "../ui";
+import { HarnessIcon, Icon, type IconName, IconButton, Label, Pill, ProjectRow, SidebarRow, StatusIndicator, v3Status, V3_RADIUS, type V3Status } from "../ui";
 import { toastCounts } from "./Toasts";
 import { agentAge, agentEntries, agentTaskTitle, counts, currentBranch, currentProjectName, harnessOf, shellPanes } from "./status";
 
@@ -24,6 +25,111 @@ export interface SidebarProps {
 }
 
 const slug = (s: string) => s.replace(/[^A-Za-z0-9_-]+/g, "-");
+
+/** The docked sidebar's default width (design/previews/v3/desktop-main.png). */
+export const SIDEBAR_WIDTH = 288;
+
+// ---------------------------------------------------------------- known spaces
+
+/** A project seen on a machine: its name and the last branch we saw it on. */
+export interface KnownProject {
+  name: string;
+  branch?: string | null;
+}
+
+/** Storage key of the projects seen per machine. */
+export const KNOWN_SPACES_KEY = "jonggrang.sidebar.spaces";
+
+/** Projects seen per machine name (this run, plus what Storage had). */
+export const knownSpaces = signal<Record<string, KnownProject[]>>({});
+let spacesLoaded: Promise<void> | undefined;
+
+function loadKnownSpaces(): Promise<void> {
+  spacesLoaded ??= Storage.getItem(KNOWN_SPACES_KEY).then(
+    (v) => {
+      try {
+        const stored = typeof v === "string" ? (JSON.parse(v) as Record<string, KnownProject[]>) : null;
+        // What this run saw wins over the stored copy.
+        if (stored && typeof stored === "object") knownSpaces.set({ ...stored, ...knownSpaces() });
+      } catch {
+        // A bad stored value is ignored and overwritten on the next save.
+      }
+    },
+    () => undefined,
+  );
+  return spacesLoaded;
+}
+
+/** Records `machine`'s projects (keeping branches seen before) and persists the map when it changed. */
+export function rememberSpaces(machine: string, projects: KnownProject[]) {
+  const all = knownSpaces();
+  const before = all[machine] ?? [];
+  const next = projects.map((p) => ({ name: p.name, branch: p.branch ?? before.find((b) => b.name === p.name)?.branch ?? null }));
+  if (JSON.stringify(before) === JSON.stringify(next)) return;
+  const map = { ...all, [machine]: next };
+  knownSpaces.set(map);
+  Storage.setItem(KNOWN_SPACES_KEY, JSON.stringify(map)).catch(() => undefined);
+}
+
+// ---------------------------------------------------------------- agent rows
+
+/** Rough Inter 13px advance, for deciding whether a status pill leaves the task room. */
+const CHAR_W = 6.8;
+/** Row chrome besides name, task and status: row padding, avatar, gaps, age. */
+const ROW_FIXED = 16 + 16 + 8 + 8 + 8 + 8 + 22;
+const PILL_W: Partial<Record<V3Status, number>> = { "needs-you": 66, failed: 46 };
+
+/**
+ * Whether an agent footer row should show its Needs you / Failed pill as a dot:
+ * when, at sidebar width `width`, the pill would cut the task title below
+ * about 8 characters (less when the task is shorter).
+ */
+export function compactStatus(width: number, name: string, task: string | undefined, status: V3Status): boolean {
+  const pill = PILL_W[status];
+  if (!pill || !task) return false;
+  const room = width - 16 - ROW_FIXED - name.length * CHAR_W - pill;
+  return room < Math.min(task.length, 8) * CHAR_W;
+}
+
+const DOT_BG: Partial<Record<V3Status, string>> = { "needs-you": "bg-tone-amber", failed: "bg-tone-red" };
+
+/** An agent footer row: harness, name, task (gets the room), status (pill, or a dot when narrow), age. Idle = muted, still readable. */
+function SideAgentRow(props: {
+  name: string;
+  harness?: string;
+  task?: string;
+  status: V3Status;
+  age?: string;
+  width: number;
+  selected: boolean;
+  onPress: () => void;
+  testID: string;
+}) {
+  const idle = () => props.status === "idle";
+  const compact = () => compactStatus(props.width, props.name, props.task, props.status);
+  return (
+    <BaseButton
+      testID={props.testID}
+      accessibilityLabel={props.name}
+      selected={props.selected}
+      onPress={props.onPress}
+      class={`h-7 flex-row items-center gap-2 px-2 ${V3_RADIUS.row} ${props.selected ? "bg-raised" : "hover:bg-surface"}`}
+    >
+      <HarnessIcon testID={`${props.testID}-avatar`} harness={props.harness} name={props.name} />
+      <Label tone={idle() ? "muted" : "strong"} medium={!idle()}>{props.name}</Label>
+      <Label class="flex-1" tone={idle() ? "faint" : "muted"} truncate>{props.task ?? ""}</Label>
+      <If
+        when={compact()}
+        else={<StatusIndicator testID={`${props.testID}-status`} status={props.status} showIdle={false} />}
+      >
+        <View testID={`${props.testID}-status-dot`} accessibilityLabel={props.status === "failed" ? "Failed" : "Needs you"} class={`h-[7px] w-[7px] rounded-full ${DOT_BG[props.status] ?? ""}`} />
+      </If>
+      <If when={props.age}>
+        <Label size="sm" tone="faint">{props.age!}</Label>
+      </If>
+    </BaseButton>
+  );
+}
 
 /** A small leading drawn icon for the nav rows (Inbox, Board, Files). */
 function NavIcon(props: { icon: IconName; testID?: string }) {
@@ -62,12 +168,30 @@ export function Sidebar(props: SidebarProps) {
     if (currentProject() !== name) store.setProject(name).catch(() => {});
     props.open({ kind: "project", name, machine: m });
   };
-  /** `main · 6` for the connected project (branch when known, agent count); nothing we don't know. */
-  const projectMeta = (name: string) => {
-    if (name !== currentProject()) return undefined;
-    const n = agentEntries(store).length;
-    return [currentBranch(store), String(n)].filter(Boolean).join(" · ");
+  /** Sidebar width, for the agent rows' pill-or-dot choice. */
+  const width = signal(SIDEBAR_WIDTH);
+  loadKnownSpaces();
+  // Remember the connected machine's projects (and the current branch) for when it is offline.
+  effect(() => {
+    const m = machine();
+    if (!m || !store.online()) return;
+    const projects = store.projects();
+    if (projects.length === 0) return;
+    const cur = currentProject();
+    const branch = currentBranch(store);
+    untracked(() => rememberSpaces(m, projects.map((p) => ({ name: p.name, branch: p.name === cur ? branch : undefined }))));
+  });
+  /** The machine's last known branch of `name`. */
+  const knownBranch = (m: string, name: string) => knownSpaces()[m]?.find((p) => p.name === name)?.branch ?? null;
+  /** `main · 6` for every project: branch (current, else last seen) and agent count. */
+  const projectMeta = (m: string, name: string) => {
+    const current = name === currentProject();
+    const n = current ? agentEntries(store).length : store.panes().filter((p) => p.kind === "agent" && (p.project ?? p.agent?.project) === name).length;
+    const branch = current ? (currentBranch(store) ?? knownBranch(m, name)) : knownBranch(m, name);
+    return [branch, String(n)].filter(Boolean).join(" · ");
   };
+  /** Projects to list under a machine that is not connected. */
+  const offlineProjects = (m: string) => (connected(m) ? [] : (knownSpaces()[m] ?? []));
   const agentItem = (name: string, pane: string | null): NavItem => ({ kind: "agent", name, pane, project: currentProject(), machine: machine() });
 
   const inbox: NavItem = { kind: "view", view: "inbox" };
@@ -76,7 +200,7 @@ export function Sidebar(props: SidebarProps) {
   const machinesView: NavItem = { kind: "view", view: "machines" };
 
   return (
-    <View testID={props.testID ?? "sidebar"} class={`flex-col bg-sidebar ${props.class ?? ""}`}>
+    <View testID={props.testID ?? "sidebar"} class={`flex-col bg-sidebar ${props.class ?? ""}`} onLayout={(e) => width.set(e.bounds.size.width)}>
       <Scroll class="flex-1">
         <View class="flex-col gap-0.5 px-2 py-2">
           <InboxRow store={store} selected={sel(inbox)} onPress={() => props.open(inbox)} />
@@ -121,7 +245,7 @@ export function Sidebar(props: SidebarProps) {
                         <ProjectRow
                           testID={`side-project-${slug(p().name)}`}
                           name={p().name}
-                          meta={p().running ? projectMeta(p().name) : "stopped"}
+                          meta={p().running ? projectMeta(m().name, p().name) : "stopped"}
                           selected={sel({ kind: "project", name: p().name, machine: m().name })}
                           onPress={() => openProject(m().name, p().name)}
                         />,
@@ -129,6 +253,25 @@ export function Sidebar(props: SidebarProps) {
                     }
                   </Each>
                 </If>
+                <Each of={offlineProjects(m().name)}>
+                  {(p) =>
+                    ctx(
+                      `project-${slug(m().name)}-${slug(p().name)}`,
+                      { kind: "project", name: p().name, machine: m().name },
+                      <View class="opacity-60">
+                        <ProjectRow
+                          testID={`side-known-${slug(m().name)}-${slug(p().name)}`}
+                          name={p().name}
+                          meta="no agents"
+                          onPress={() => {
+                            store.connect(m().name, p().name).catch(() => {});
+                            props.open({ kind: "project", name: p().name, machine: m().name });
+                          }}
+                        />
+                      </View>,
+                    )
+                  }
+                </Each>
               </View>
             )}
           </Each>
@@ -148,13 +291,14 @@ export function Sidebar(props: SidebarProps) {
                   ctx(
                     `agent-${slug(a().name)}`,
                     agentItem(a().name, a().pane?.id ?? null),
-                    <AgentRow
+                    <SideAgentRow
                       testID={`side-agent-${slug(a().name)}`}
                       name={a().name}
                       harness={harnessOf(a().agent) ?? undefined}
                       task={agentTaskTitle(store, a().agent) ?? a().role ?? undefined}
                       status={v3Status(a().status)}
                       age={agentAge(a().agent) || undefined}
+                      width={width()}
                       selected={sel(agentItem(a().name, a().pane?.id ?? null))}
                       onPress={() => props.open(agentItem(a().name, a().pane?.id ?? null))}
                     />,

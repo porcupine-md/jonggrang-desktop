@@ -3,7 +3,7 @@
 // leases, the log, filtering and read-only mode. Plus the pure model.
 import { expect, open, test } from "nsh/test";
 import type { Board } from "../../store";
-import { counts, diffBoards, groupTasks, laneLine, progress, reviewRows, taskStatus } from "./model";
+import { counts, diffBoards, groupTasks, laneLine, progress, reviewRows, taskSince, taskStatus } from "./model";
 
 const ENTRY = "./board.entry.tsx";
 const DESKTOP = { width: 1400, height: 900, platform: "linux" as const };
@@ -75,6 +75,15 @@ test("desktop: groups, progress, counts, agents strip", async () => {
   // Lease prefix on the leased task, deps on the queued one.
   expect(app.texts("id:board-task-login-form").join(" ")).toContain("src/login/**");
   expect(app.texts("id:board-task-docs").join(" ")).toContain("api-auth");
+  // Rich rows: the assignee's avatar, the title, then the mono id; "queued" is a pill.
+  expect(app.shows("id:board-task-login-form-avatar")).toBe(true);
+  expect(app.texts("id:board-task-login-form-avatar").join("")).toBe("C");
+  expect(app.texts("id:board-task-login-form-title").join("")).toBe("Login form");
+  expect(app.texts("id:board-task-login-form-meta").join(" ")).toContain("worker-1 · src/login/**");
+  expect(app.texts("id:board-task-docs-meta").join(" ")).toBe("after api-auth");
+  expect(app.texts("id:board-task-docs-mark").join("")).toBe("Queued");
+  // New task is the 28pt v3 primary button (the mockup's "Approve" fill), not a tall bright one.
+  expect(app.layout("id:board-add-task")!.height).toBe(28);
   expect(app.shows("id:board-agent-strip")).toBe(true);
   expect(app.texts("id:board-agent-strip").join(" ")).toContain("worker-1");
   await app.press("id:board-chip-worker-1");
@@ -199,4 +208,13 @@ test("reviews: an older host without review_list falls back to the approval task
   await app.waitFor("id:board-review-api-auth");
   expect(app.shows("id:board-review-api-auth-lane-code")).toBe(false);
   expect(app.shows("id:board-reviewers")).toBe(false);
+});
+
+test("task row age: the task's timestamp, else the assignee's last_seen (seconds or ms)", () => {
+  const now = 1_798_747_516_000;
+  expect(taskSince({ updated: now / 1000 - 240 })).toBe(now - 240_000);
+  expect(taskSince({}, { last_seen: now / 1000 - 60 })).toBe(now - 60_000);
+  expect(taskSince({ claimed_at: now - 5000 }, { last_seen: 1 })).toBe(now - 5000);
+  expect(taskSince({}, null)).toBe(null);
+  expect(taskSince({ updated: "x" }, { last_seen: 0 })).toBe(null);
 });

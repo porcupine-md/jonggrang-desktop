@@ -1,5 +1,5 @@
 // Cmd/Ctrl+K Go to Anything (§5.7): the v3 'Jump to…' panel (Palette.tsx), 600pt,
-// centred under the top on desktop, full screen on phones (§6.7). Prefixes scope it (`>` `@` `#` `/` `?`).
+// 80pt under the top on desktop (Open as split in its footer), full screen on phones (§6.7). Prefixes scope it (`>` `@` `#` `/` `?`).
 import { signal, View } from "nsh";
 import { Label, V3_RADIUS } from "../../ui";
 import type { OpenMode } from "../types";
@@ -33,9 +33,9 @@ export function GoToAnything(props: GoToAnythingProps) {
   return (
     <View
       testID="overlay-palette"
-      class={phone() ? "absolute inset-0 flex-col bg-background p-2" : "absolute inset-0 items-center bg-background/60 pt-[18%]"}
+      class={phone() ? "absolute inset-0 flex-col bg-background p-2" : "absolute inset-0 items-center bg-background/60 pt-20"}
     >
-      <View class={phone() ? "flex-1 flex-col" : "w-[600px] max-w-full flex-col gap-1.5 px-4"}>
+      <View class={phone() ? "flex-1 flex-col" : "w-[600px] max-w-full flex-col px-4"}>
         <V3Palette
           testID="goto"
           fill={phone()}
@@ -45,29 +45,33 @@ export function GoToAnything(props: GoToAnythingProps) {
           onSelect={select}
           onCancel={props.onClose}
           placeholder="Jump to…"
-          hints={[
-            { key: "↵", label: asSplit() ? "open as split" : "open" },
-            { key: ">", label: "commands" },
-            { key: "@", label: "agents" },
-            { key: "#", label: "tasks" },
-            { key: "esc", label: "close" },
-          ]}
+          hints={
+            phone()
+              ? [{ key: "↵", label: "open" }]
+              : [
+                  { key: "↵", label: asSplit() ? "open as split" : "open" },
+                  { key: ">", label: "commands" },
+                  { key: "@", label: "agents" },
+                  { key: "#", label: "tasks" },
+                  { key: "esc", label: "close" },
+                ]
+          }
+          footerEnd={
+            props.shell.layout() === "desktop" ? (
+              <View
+                testID="goto-split"
+                role="button"
+                accessibilityLabel="Open as split"
+                accessibilityState={{ pressed: asSplit() }}
+                onPress={() => asSplit.set(!asSplit())}
+                class={`h-6 flex-row items-center gap-1.5 px-2 ${V3_RADIUS.row} ${asSplit() ? "bg-tone-blue" : "hover:bg-raised"}`}
+              >
+                <SplitIcon on={asSplit()} />
+                <Label size="sm" tone={asSplit() ? "on" : "muted"} medium={asSplit()}>{asSplit() ? "Split: on" : "Open as split"}</Label>
+              </View>
+            ) : undefined
+          }
         />
-        <If when={props.shell.layout() === "desktop"}>
-          <View class="flex-row justify-end">
-            <View
-              testID="goto-split"
-              role="button"
-              accessibilityLabel="Open as split"
-              accessibilityState={{ pressed: asSplit() }}
-              onPress={() => asSplit.set(!asSplit())}
-              class={`h-6 flex-row items-center gap-1.5 px-2 ${V3_RADIUS.row} ${asSplit() ? "bg-tone-blue" : "bg-surface hover:bg-raised"}`}
-            >
-              <SplitIcon on={asSplit()} />
-              <Label size="sm" tone={asSplit() ? "on" : "muted"} medium={asSplit()}>{asSplit() ? "Split: on" : "Open as split"}</Label>
-            </View>
-          </View>
-        </If>
       </View>
     </View>
   );

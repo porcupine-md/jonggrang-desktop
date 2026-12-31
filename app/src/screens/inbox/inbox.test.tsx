@@ -142,7 +142,7 @@ test("desktop: host confirms, notify toasts and the typed agent summary", async 
   await app.press("id:hook-summary-w1");
   await app.waitFor("id:inbox-row-worker-1-meta");
   expect(app.texts("id:inbox-row-worker-1-meta").join("")).toBe("sonnet-5-5 · 182k tok · $1.20");
-  expect(app.texts("id:inbox-row-worker-1-harness").join("")).toBe("c");
+  expect(app.texts("id:inbox-row-worker-1-harness").join("")).toBe("C");
 });
 
 test("desktop: a confirm pending before the Inbox mounts shows at once, once", async () => {

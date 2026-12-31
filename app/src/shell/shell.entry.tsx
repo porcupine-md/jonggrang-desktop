@@ -11,6 +11,13 @@ const store = setStore(backend, FAST);
 // Test hooks: the test drives the mock host through these (tiny, bottom-left).
 const hooks: Record<string, () => void> = {
   "hook-connect": () => void store.connect("devbox").catch(() => {}),
+  // A second machine and a second project with one agent pane (press before hook-connect).
+  "hook-second-space": () => {
+    backend.data.machines.push({ name: "mac-mini", id: "4e1a9c7d2b03", ticket: "jgt1x", mode: "control", added: 1767052800, transport: "lite", store: "app", lite_fallback: [] });
+    backend.data.projects.projects.push({ name: "api", path: "/home/me/code/api", running: true, workspace: "w3", session: "main" });
+    backend.data.panes.push({ id: "w3:p1", workspace: "w3", tab: "w3:t1", title: "api-worker", focused: false, kind: "agent", project: "api", agent: { name: "api-worker", role: "worker", status: "working", project: "api" } });
+    void store.refreshMachines();
+  },
   "hook-block-w1": () => backend.emit({ type: "agent_status", pane: "w1:p2", status: "blocked" }),
   "hook-done-w2": () => backend.emit({ type: "agent_status", pane: "w1:p3", status: "done" }),
   // Read-only device mode (host layout edits disabled).

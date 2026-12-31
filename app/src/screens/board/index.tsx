@@ -26,8 +26,9 @@ import {
 } from "../../ui";
 import type { ScreenProps } from "../types";
 import * as A from "./actions";
-import { boardAgentStatus, counts, diffBoards, groupTasks, laneLine, LOG_MAX, progress, reviewRows, taskStatus, type GroupId, type LogEntry } from "./model";
+import { boardAgentStatus, counts, diffBoards, groupTasks, laneLine, LOG_MAX, progress, reviewRows, taskSince, taskStatus, type GroupId, type LogEntry } from "./model";
 import { TaskDetail } from "./TaskDetail";
+import { ago } from "../machines/rows";
 import { Code, Empty, GROUP_TITLE, Segments, TaskMark, TONE_DOT } from "./v3";
 
 
@@ -115,7 +116,7 @@ export function BoardScreen(props: ScreenProps) {
           <Pill testID="board-readonly" label="Read-only" />
         </If>
         <If when={store.canAct()}>
-          <ActionButton testID="board-add-task" label="New task" kind="primary" size={mobile() ? "lg" : "md"} onPress={() => run(A.addTask(store))} />
+          <ActionButton testID="board-add-task" label="New task" kind="primary" size="md" onPress={() => run(A.addTask(store))} />
         </If>
       </View>
       <View class="flex-row flex-wrap items-center gap-2">
@@ -136,11 +137,17 @@ export function BoardScreen(props: ScreenProps) {
 
   // ------------------------------------------------------------ tasks
 
-  /** Muted second line of a task row: assignee · leased glob · after deps. */
+  /** Muted second line of a task row: assignee · leased glob · after deps (or "deps done"). */
   const taskMeta = (t: { id: string; assignee?: string | null; deps?: string[] | null }) => {
-    const deps = (t.deps ?? []).filter((id) => depStatus(store, id) !== "done");
-    return [t.assignee ?? "", leasePrefix(store, t.id) ?? "", deps.length ? `after ${deps.join(", ")}` : ""].filter(Boolean).join(" · ");
+    const all = t.deps ?? [];
+    const deps = all.filter((id) => depStatus(store, id) !== "done");
+    const depLine = deps.length ? `after ${deps.join(", ")}` : all.length ? `${all.length === 1 ? "dep" : "deps"} done` : "";
+    return [t.assignee ?? "", leasePrefix(store, t.id) ?? "", depLine].filter(Boolean).join(" · ");
   };
+  /** The assignee's team_status entry. */
+  const assigneeOf = (t: { assignee?: string | null }) => (t.assignee ? store.agents().find((a) => a.name === t.assignee) : undefined);
+  /** Age of a task row: the task's own timestamp when the host sends one, else its assignee's last activity. */
+  const taskAge = (t: { assignee?: string | null; [k: string]: unknown }) => ago(taskSince(t, assigneeOf(t)));
 
   const taskList = (
     <Scroll testID="board-tasks" class="flex-1 px-3">
@@ -174,16 +181,29 @@ export function BoardScreen(props: ScreenProps) {
                         onPress={() => selected.set(it().task.id)}
                         class={`flex-row items-center gap-3 px-3 ${mobile() ? "min-h-14 py-2" : "min-h-11 py-1.5"} ${selected() === it().task.id ? "bg-raised" : "hover:bg-raised"} ${it().status === "done" || it().status === "cancelled" ? "opacity-60" : ""}`}
                       >
-                        <View class="flex-1 flex-col">
-                          <View class="flex-row items-center gap-2">
-                            <Code tone="faint">{it().task.id}</Code>
-                            <Label class="flex-1" tone="strong" medium truncate>{it().task.title}</Label>
-                          </View>
-                          <If when={taskMeta(it().task)}>
-                            <Label size="sm" tone="muted" truncate>{taskMeta(it().task)}</Label>
+                        <View class="w-5 items-center">
+                          <If when={it().task.assignee}>
+                            <HarnessIcon
+                              testID={`board-task-${it().task.id}-avatar`}
+                              harness={String(assigneeOf(it().task)?.harness ?? assigneeOf(it().task)?.kind ?? "") || undefined}
+                              name={it().task.assignee!}
+                              size={20}
+                            />
                           </If>
                         </View>
-                        <TaskMark status={it().status} />
+                        <View class="flex-1 flex-col">
+                          <View class="flex-row items-center gap-2">
+                            <Label testID={`board-task-${it().task.id}-title`} tone="strong" medium truncate>{it().task.title || it().task.id}</Label>
+                            <Code tone="faint" truncate>{it().task.id}</Code>
+                          </View>
+                          <If when={taskMeta(it().task)}>
+                            <Label testID={`board-task-${it().task.id}-meta`} size="sm" tone="muted" truncate>{taskMeta(it().task)}</Label>
+                          </If>
+                        </View>
+                        <TaskMark testID={`board-task-${it().task.id}-mark`} status={it().status} />
+                        <If when={taskAge(it().task)}>
+                          <Label testID={`board-task-${it().task.id}-age`} class="w-7 text-right" size="sm" tone="faint">{taskAge(it().task)}</Label>
+                        </If>
                         <If when={mobile()}>
                           <Label tone="faint">›</Label>
                         </If>

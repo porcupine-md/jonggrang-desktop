@@ -18,7 +18,8 @@ export const GROUP_TITLE: Record<GroupId, string> = {
 };
 
 /** A task's status as a v3 mark: running = blue spinner, approval = amber pill,
- * review/blocked = red pill (failures only), ready = blue pill, the rest a faint word. */
+ * review/blocked = red pill (failures only), ready = blue pill, queued = neutral pill,
+ * done/cancelled a faint word. */
 export function TaskMark(props: { status: TaskStatus; testID?: string }) {
   const s = () => props.status;
   return (
@@ -38,7 +39,10 @@ export function TaskMark(props: { status: TaskStatus; testID?: string }) {
       <If when={s() === "ready"}>
         <Pill label="Ready" tone="blue" />
       </If>
-      <If when={s() === "queued" || s() === "done" || s() === "cancelled"}>
+      <If when={s() === "queued"}>
+        <Pill label="Queued" tone="neutral" />
+      </If>
+      <If when={s() === "done" || s() === "cancelled"}>
         <Label size="sm" tone="faint">{s()}</Label>
       </If>
     </View>
