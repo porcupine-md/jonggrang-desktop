@@ -130,3 +130,13 @@ test("toast and dark scheme", async () => {
   expect(dark).toBe("#1e1e2eff");
   expect(light).toBe("#e6e9efff");
 });
+
+test("context menu: right-click on desktop draws the items", async () => {
+  const app = await open("./gallery.entry.tsx", desktop);
+  await app.rightClick("id:ctx-target");
+  await app.waitFor("id:ctx-rename");
+  const labels = app.texts().join(" ");
+  for (const s of ["Rename pane", "Zoom", "Close pane"]) expect(labels).toContain(s);
+  await app.press("id:ctx-zoom");
+  expect(app.texts("id:last-action")[0]).toBe("ctx:zoom");
+});

@@ -296,7 +296,9 @@ export interface ContextMenuProps {
   testID?: string;
 }
 
-/** A right-click / long-press menu (pane, tab, space, inbox row). */
+/** A right-click / long-press menu (pane, tab, space, inbox row). `items` is the
+ * iOS/Android system menu; the MenuItem children are the drawn menu on desktops
+ * (base ContextMenu ignores `items` there). */
 export function ContextMenu(props: ContextMenuProps) {
   return (
     <BaseContextMenu
@@ -307,6 +309,31 @@ export function ContextMenu(props: ContextMenuProps) {
       onSelect={(e) => props.onSelect(e.id)}
       popupClass={`min-w-44 flex-col py-1 ${POPUP}`}
       trigger={props.children}
-    />
+    >
+      <Each of={props.items}>
+        {(m) => (
+          <>
+            <If when={m().separator}>
+              <MenuSeparator class="my-1 h-px bg-border" />
+            </If>
+            <MenuItem
+              testID={props.testID ? `${props.testID}-${m().id}` : undefined}
+              disabled={m().disabled}
+              destructive={m().destructive}
+              checked={m().checked}
+              accessibilityLabel={m().label}
+              onSelect={() => props.onSelect(m().id)}
+              class="group h-6 flex-row items-center px-3 focus:bg-primary hover:bg-primary"
+            >
+              <Text
+                class={`font-mono ${TEXT_SIZE.sm} ${m().destructive ? "text-destructive" : "text-popover-foreground"} group-focus:text-primary-foreground group-hover:text-primary-foreground ${m().disabled ? "opacity-50" : ""}`}
+              >
+                {m().checked ? `✓ ${m().label}` : m().label}
+              </Text>
+            </MenuItem>
+          </>
+        )}
+      </Each>
+    </BaseContextMenu>
   );
 }
