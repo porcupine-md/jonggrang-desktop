@@ -129,7 +129,7 @@ export function TabStrip(props: { store: Store; nav: Nav; shell: ShellApi }) {
                 class="group h-7 min-w-[120px] max-w-[220px] flex-row items-center gap-1.5 rounded-t-(--radius) px-2.5 hover:bg-accent selected:bg-background"
               >
                 <Text class={`font-mono ${TEXT_SIZE.sm} ${TONE_TEXT[itemGlyph(props.store, t().items[0]).tone]}`}>{itemGlyph(props.store, t().items[0]).glyph}</Text>
-                <Text class={`flex-1 ${TEXT_SIZE.sm} text-muted-foreground group-selected:text-foreground line-clamp-1 ${t().pinned ? "" : "italic"}`}>
+                <Text class={`flex-1 ${TEXT_SIZE.sm} text-subtext group-selected:text-foreground line-clamp-1 ${t().pinned ? "" : "italic"}`}>
                   {t().items.length > 1 ? `${itemLabel(t().items[0])} +${t().items.length - 1}` : itemLabel(t().items[0])}
                 </Text>
                 <BaseButton testID={`tab-close-${t().id}`} accessibilityLabel="Close tab" onPress={() => props.nav.closeTab(t().id)} class="h-4 w-4 items-center justify-center rounded-sm hover:bg-surface1">

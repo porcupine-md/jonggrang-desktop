@@ -158,3 +158,30 @@ test("phone: toast over any tab, done badge on the Inbox tab", async () => {
   await app.press("id:app-toast-worker-1-open");
   expect(app.shows("id:screen-panes")).toBe(true);
 });
+
+test("resize: the layout follows the window both ways (desktop, tablet, phone)", async () => {
+  const app = await open(ENTRY, { width: 390, height: 844, platform: "linux" });
+  expect(app.shows("id:bottombar")).toBe(true);
+  await app.setViewport(1440, 900);
+  expect(app.shows("id:desktop")).toBe(true);
+  expect(app.shows("id:bottombar")).toBe(false);
+  await app.setViewport(800, 900);
+  expect(app.shows("id:tablet")).toBe(true);
+  expect(app.shows("id:desktop")).toBe(false);
+  await app.setViewport(390, 844);
+  expect(app.shows("id:bottombar")).toBe(true);
+  expect(app.shows("id:tablet")).toBe(false);
+  expect(app.shows("id:desktop")).toBe(false);
+  await app.setViewport(1440, 900);
+  expect(app.shows("id:desktop")).toBe(true);
+  // What the desktop shows carries over to the phone and back.
+  await app.press("id:side-activity");
+  expect(app.shows("id:screen-activity")).toBe(true);
+  await app.setViewport(390, 844);
+  expect(app.shows("id:bottombar")).toBe(true);
+  expect(app.shows("id:desktop")).toBe(false);
+  expect(app.shows("id:screen-activity")).toBe(true);
+  await app.setViewport(1440, 900);
+  expect(app.shows("id:desktop")).toBe(true);
+  expect(app.shows("id:screen-activity")).toBe(true);
+});

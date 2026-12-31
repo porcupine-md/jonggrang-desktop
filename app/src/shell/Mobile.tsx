@@ -102,7 +102,7 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
                 class="group flex-1 items-center gap-0.5 py-2"
               >
                 <View class="flex-row items-center gap-1">
-                  <Text class={`font-mono ${TEXT_SIZE.base} text-muted-foreground group-selected:text-primary`}>{VIEW_GLYPHS[t().id]}</Text>
+                  <Text class={`font-mono ${TEXT_SIZE.base} text-subtext group-selected:text-primary`}>{VIEW_GLYPHS[t().id]}</Text>
                   <If when={badge(t().id) > 0}>
                     <Badge testID={`bottom-${t().id}-badge`} label={String(badge(t().id))} tone={t().id === "board" ? "review" : "error"} variant="solid" />
                   </If>
@@ -110,7 +110,7 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
                     <Badge testID="bottom-inbox-done" label={`✔${toastCounts(props.store).done}`} tone="ok" variant="solid" />
                   </If>
                 </View>
-                <Text class={`${TEXT_SIZE.xs} text-muted-foreground group-selected:text-primary`}>{t().label}</Text>
+                <Text class={`${TEXT_SIZE.xs} text-subtext group-selected:text-primary`}>{t().label}</Text>
               </BaseTab>
             )}
           </Each>

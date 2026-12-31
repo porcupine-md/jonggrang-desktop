@@ -1,10 +1,10 @@
 // The navigation shell: picks the layout from the window width (§2) and
 // wires navigation, the application menu (shortcuts), the palette and the
 // inspector. Desktop >= 1024, tablet 640-1023, mobile < 640.
-import { computed, effect, signal, View, windowSize } from "nsh";
-import { Menu } from "nsh/desktop";
+import { computed, effect, signal, untracked, View, windowSize } from "nsh";
+import { currentWindow, Menu, type WindowRef } from "nsh/desktop";
 import type { Store } from "../store";
-import { Overlays, type NavItem, type OpenMode, type ShellApi } from "../screens";
+import { itemKey, Overlays, type NavItem, type OpenMode, type ShellApi } from "../screens";
 import { overlays, type PaletteCommand } from "../screens/overlays";
 import { DesktopBody, MainArea, OverlayPanel, selectedKey, ShellToolbar } from "./Desktop";
 import { InspectorPanel } from "./InspectorPanel";
@@ -21,8 +21,23 @@ export interface ShellProps {
 
 export function Shell(props: ShellProps) {
   const store = props.store;
-  const layout = computed(() => layoutFor(windowSize().width));
-  const docked = computed(() => windowSize().width >= INSPECTOR_DOCK_MIN);
+  // The live width, in both directions. On the desktops the window's own
+  // content area wins when it is narrower than the laid-out surface: content
+  // wider than the window (a desktop layout's sidebar + tabs) must not keep
+  // the surface, and so the layout, from shrinking with the window.
+  let win: WindowRef | null = null;
+  try {
+    win = currentWindow();
+  } catch {
+    win = null;
+  }
+  const width = computed(() => {
+    const surface = windowSize().width;
+    const content = win?.state()?.contentBounds.size.width ?? 0;
+    return content > 0 ? Math.min(surface, content) : surface;
+  });
+  const layout = computed(() => layoutFor(width()));
+  const docked = computed(() => width() >= INSPECTOR_DOCK_MIN);
 
   // No machine connected: start on Machines (desktop tab and phone tab).
   const startOnMachines = !store.online();
@@ -36,6 +51,29 @@ export function Shell(props: ShellProps) {
   // that has happened (a cancelled Split Right must not split the next open).
   effect(() => {
     if (overlays.current() === null && splitNext() !== null) void Promise.resolve().then(() => splitNext.set(null));
+  });
+
+  // Switching layouts keeps what is shown: the phone opens the desktop's
+  // selection in its tab, the desktop/tablet opens the phone's top page.
+  let lastLayout = untracked(layout);
+  effect(() => {
+    const next = layout();
+    const prev = lastLayout;
+    if (next === prev) return;
+    lastLayout = next;
+    untracked(() => {
+      tabletSidebar.set(false);
+      if (next === "mobile") {
+        const sel = nav.selection();
+        const routes = mobile.stacks[mobile.tab()].routes();
+        const top = routes[routes.length - 1];
+        if (sel && (!top || itemKey(top) !== itemKey(sel))) mobile.open(sel);
+      } else if (prev === "mobile") {
+        const routes = mobile.stacks[mobile.tab()].routes();
+        const top = routes[routes.length - 1];
+        if (top) nav.open(top, "pin");
+      }
+    });
   });
 
   const shell: ShellApi = {
