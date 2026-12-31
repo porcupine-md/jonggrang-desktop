@@ -1,35 +1,7 @@
-// Agent and pane lookups the overlays need. Screens may not import src/shell,
-// so this mirrors the status mapping of src/shell/status.ts (keep in step).
+// Agent and pane lookups the overlays need. Status mapping is the shared
+// agentStatus() from src/ui (screens may not import src/shell).
 import type { Pane, Store } from "../../store";
-import type { AgentStatus } from "../../ui";
-
-export function agentStatus(status?: string | null): AgentStatus {
-  switch ((status ?? "").toLowerCase()) {
-    case "working":
-    case "running":
-    case "busy":
-      return "working";
-    case "blocked":
-    case "permission":
-    case "question":
-    case "waiting":
-      return "blocked";
-    case "needs-you":
-    case "needs_you":
-      return "needs-you";
-    case "done":
-    case "finished":
-      return "done";
-    case "error":
-    case "failed":
-      return "error";
-    case "idle":
-    case "stopped":
-      return "idle";
-    default:
-      return "unknown";
-  }
-}
+import { agentStatus, type AgentStatus } from "../../ui";
 
 export const needsYou = (s: AgentStatus) => s === "blocked" || s === "needs-you" || s === "error";
 

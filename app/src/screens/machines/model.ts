@@ -1,7 +1,7 @@
 // Pure helpers of the machines screens: connection state per machine, dates,
 // pairing input parsing. No UI here, so they are easy to test.
 import type { ConnState, Machine, Mode } from "../../store";
-import type { ConnectionStatus, Tone } from "../../ui";
+import { agentStatus, type AgentStatus, type ConnectionStatus, type Tone } from "../../ui";
 
 /** The §6 connection status of `machine` given the store's one connection. */
 export function machineConn(conn: ConnState, machine: string): ConnectionStatus {
@@ -83,32 +83,12 @@ export function pairedLine(m: Machine): string {
   return `Paired ${m.name} as ${m.mode}${exp ? ` until ${exp}` : ""}`;
 }
 
-/** Agent status (any harness word) → the ui kit's AgentStatus. */
-export function agentStatusOf(status?: string | null): "working" | "blocked" | "needs-you" | "done" | "error" | "idle" | "unknown" {
-  switch ((status ?? "").toLowerCase()) {
-    case "working":
-    case "running":
-    case "busy":
-      return "working";
-    case "blocked":
-    case "permission":
-    case "question":
-    case "waiting":
-      return "blocked";
-    case "needs-you":
-    case "needs_you":
-      return "needs-you";
-    case "done":
-    case "finished":
-      return "done";
-    case "error":
-    case "failed":
-      return "error";
-    case "idle":
-    case "stopped":
-    case "":
-      return "idle";
-    default:
-      return "unknown";
-  }
+/**
+ * Agent status (any harness word) → the ui kit's AgentStatus. The shared
+ * agentStatus() maps everything the same except a missing/empty status, which
+ * it calls "unknown"; on a machine page an agent with no status is idle, so
+ * that one case is kept here.
+ */
+export function agentStatusOf(status?: string | null): AgentStatus {
+  return (status ?? "") === "" ? "idle" : agentStatus(status);
 }

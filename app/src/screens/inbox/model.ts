@@ -4,7 +4,7 @@
 // an age shows only for a change the app saw; the host sends no timestamps.
 import { signal, type Signal } from "nsh";
 import type { Agent, Pane, Store, TaskSummary } from "../../store";
-import type { AgentStatus } from "../../ui";
+import { agentStatus, type AgentStatus } from "../../ui";
 
 /** Inbox buckets, in display order. Pinned rows sit above all of them. */
 export type Bucket = "pinned" | "needs" | "approval" | "working" | "done" | "idle";
@@ -19,35 +19,6 @@ export const BUCKET_LABEL: Record<Bucket, string> = {
   done: "DONE",
   idle: "IDLE",
 };
-
-/** A host status string (team_status agent or pane agent) → the UI status table key. */
-export function agentStatus(status?: string | null): AgentStatus {
-  switch ((status ?? "").toLowerCase()) {
-    case "working":
-    case "running":
-    case "busy":
-      return "working";
-    case "blocked":
-    case "permission":
-    case "question":
-    case "waiting":
-      return "blocked";
-    case "needs-you":
-    case "needs_you":
-      return "needs-you";
-    case "done":
-    case "finished":
-      return "done";
-    case "error":
-    case "failed":
-      return "error";
-    case "idle":
-    case "stopped":
-      return "idle";
-    default:
-      return "unknown";
-  }
-}
 
 export const isNeedsYou = (s: AgentStatus) => s === "blocked" || s === "needs-you" || s === "error";
 
