@@ -69,3 +69,31 @@ Notes for the screens tasks
 - The sidebar has no tree twisties and no borders; selected = rounded $v3-raised fill.
 - Not drawn yet: floating mobile tab bar, large-title header + search field, inspector, count
   badge, light-mode frames.
+
+Page 11 v3 Desktop (task pencil-v3-desktop)
+-------------------------------------------
+z0ndqh "11 v3 Desktop". Three 1440x900 frames at y 0, theme {mode:"dark"}, fill $v3-bg. Each has a yellow
+"Note …" frame under it (y 940) that names the ANALYSIS.md rules it applies. Data: demo mock (devbox,
+project app, lead / worker-1..4 / reviewer, api-worker on api).
+
+tYMzG  v3 Desktop Main   (x 0)     sidebar RStCb (288 wide: title row with traffic lights, Inbox/Board/Files
+                                   nav, Spaces = machine labels + Project Row refs, Agents = Agent Row refs),
+                                   Main h5U3eq: Top Bar cDyOw (Tab chips, search ⌘K, split/inspector),
+                                   Split CWwuf = Pane worker-1 LVE3Y (560) | Right Column (Pane worker-2 LXOW7
+                                   needs-you header + Claude prompt box intact, Pane reviewer cjdFi), Status
+                                   Bar FFOsF. Note nFoh1.
+UoM9w  v3 Desktop Inbox  (x 1520)  copy of Main; Inbox List Pj4gJ (560: grouped cards Needs you / Failed /
+                                   Done / Working; the selected item is a Needs You Card ref xx1IN), and
+                                   Preview worker-2 gGGde (live pane). Note cUmur.
+D9NxQo v3 Desktop Files  (x 3040)  copy of Main; Changes List ZsCAx (340: scope segments, files grouped by
+                                   task, Committed today), Diff View immRL (header, unified hunks for
+                                   src/login/Form.tsx, footer with lease/gate state). Note HJIUY.
+Previews: design/previews/v3/desktop-main.png, desktop-inbox.png, desktop-files.png (TakeScreenshot
+"detail", 1440x900).
+
+Notes for later tasks
+- Terminal lines are frames of mono texts (Term Line/Term Text, 19pt rows, bottom-anchored with
+  justifyContent end, clip). The "⏺" and "⎿" glyphs render as tofu in JetBrains Mono here, so use "●" and "└".
+- Agent rows that show a pill are too wide for a 256 sidebar: the sidebar is 288 and the age is hidden
+  on pill rows (Needs you / Failed).
+- The Tab "inactive" variant has no Tab Status; for a tab with a status use the needs-you variant.
