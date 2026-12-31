@@ -232,10 +232,12 @@ impl Jg {
         Ok(b.device_id())
     }
 
-    /// The saved machines: JSON `[{name,id,ticket,mode,added,expires?,transport,store,lite_fallback,kind,target}]`.
+    /// The saved machines: JSON `[{name,id,ticket,mode,added,expires?,transport,store,lite_fallback,kind,target,session}]`.
     /// `kind` is `iroh`, `lite`, `ssh` or `local`; `target` the ssh target
-    /// (else `null`); `store` `builtin` marks the unsaved "This computer"
-    /// entry, listed when a local jonggrang is found.
+    /// (else `null`); `session` the candi session an ssh/local machine
+    /// targets (`null`: the host's default, `$CANDI_SESSION` else
+    /// `default`; always `null` for iroh/lite); `store` `builtin` marks the
+    /// unsaved "This computer" entry, listed when a local jonggrang is found.
     pub async fn machines() -> Result<String, String> {
         let b = bridge()?;
         on_rt(async move { to_json(&b.machines().map_err(err)?) }).await
@@ -243,18 +245,59 @@ impl Jg {
 
     /// Saves an SSH machine (`user@host[:port]` or a `~/.ssh/config`
     /// alias) reached with `ssh … jonggrang mcp --operator`; `label` names
-    /// it. JSON machine. Nothing is dialled: connect to see if it works.
-    /// Desktop only (`unsupported:` on iOS/Android).
-    pub async fn add_ssh_machine(target: String, label: Option<String>) -> Result<String, String> {
+    /// it; `session` scopes it to that candi session (`--session S`, like
+    /// `jonggrang attach --remote <target> -s S`; omitted or blank: the
+    /// host's default). JSON machine. Nothing is dialled: connect to see if
+    /// it works. Desktop only (`unsupported:` on iOS/Android).
+    pub async fn add_ssh_machine(
+        target: String,
+        label: Option<String>,
+        session: Option<String>,
+    ) -> Result<String, String> {
         let b = bridge()?;
-        on_rt(async move { to_json(&b.add_ssh_machine(&target, label.as_deref()).map_err(stdio_err)?) }).await
+        on_rt(async move {
+            to_json(
+                &b.add_ssh_machine(&target, label.as_deref(), session.as_deref())
+                    .map_err(stdio_err)?,
+            )
+        })
+        .await
     }
 
-    /// Saves "This computer" (the local `jonggrang mcp --operator`). JSON
-    /// machine. Desktop only.
-    pub async fn add_local_machine(label: Option<String>) -> Result<String, String> {
+    /// Saves "This computer" (the local `jonggrang mcp --operator`), scoped
+    /// to candi session `session` when given (omitted or blank: the host's
+    /// default); `label` names it (first, so older one-argument callers keep
+    /// naming it). JSON machine. Desktop only.
+    pub async fn add_local_machine(label: Option<String>, session: Option<String>) -> Result<String, String> {
         let b = bridge()?;
-        on_rt(async move { to_json(&b.add_local_machine(label.as_deref()).map_err(stdio_err)?) }).await
+        on_rt(async move {
+            to_json(
+                &b.add_local_machine(label.as_deref(), session.as_deref())
+                    .map_err(stdio_err)?,
+            )
+        })
+        .await
+    }
+
+    /// Sets the candi session of an ssh/local machine (`null` or blank: the
+    /// host's default) and saves it. When the app is connected to that
+    /// machine it reconnects, so the operator server runs in the new
+    /// session: follow `connState`. JSON machine entry (as in `machines`).
+    /// Refused for iroh/lite machines.
+    pub async fn set_machine_session(machine: String, session: Option<String>) -> Result<String, String> {
+        let b = bridge()?;
+        on_rt(async move {
+            let s = lock();
+            let live = match &s.link {
+                Some(Link::Conn { conn, .. }) => Some(conn),
+                _ => None,
+            };
+            to_json(
+                &b.set_machine_session(&machine, session.as_deref(), live)
+                    .map_err(stdio_err)?,
+            )
+        })
+        .await
     }
 
     /// The SSH machines saved in jonggrang on this computer (`jonggrang

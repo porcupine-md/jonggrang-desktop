@@ -8,9 +8,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use jg_bridge::{
-    stdio_code, Backoff, Bridge, ConnState, ConnectOptions, Connection, Connector, Error,
-    EventFilter, Mode, Remote, StdioCommand, StdioConnector, StdioTransport, Transport,
-    TransportKind,
+    check_session, shell_quote, ssh_remote_command, stdio_code, Backoff, Bridge, ConnState,
+    ConnectOptions, Connection, Connector, Error, EventFilter, Mode, Remote, StdioCommand,
+    StdioConnector, StdioTransport, Transport, TransportKind, SSH_REMOTE_COMMAND,
 };
 use serde_json::json;
 
@@ -171,7 +171,7 @@ async fn connection_reconnects_after_the_child_dies_and_stops_on_auth_failure() 
     let b = Bridge::open(dir.path().join("jg"), dir.path().join("app"), "stdio-test")
         .unwrap()
         .with_ssh_path(Some(fake()));
-    b.add_ssh_machine("me@box", Some("Box")).unwrap();
+    b.add_ssh_machine("me@box", Some("Box"), None).unwrap();
     let opts = ConnectOptions {
         ping_every: Some(Duration::from_millis(200)),
         backoff: Backoff {
@@ -207,7 +207,7 @@ async fn connection_reconnects_after_the_child_dies_and_stops_on_auth_failure() 
     assert_ne!(pid1, pid2);
 
     // A refused key does not retry on its own.
-    b.add_ssh_machine("me@denied", Some("Locked")).unwrap();
+    b.add_ssh_machine("me@denied", Some("Locked"), None).unwrap();
     let conn = b.connection("Locked", opts).unwrap();
     let st = wait_for(&conn, ConnState::is_terminal).await;
     match st {
@@ -238,7 +238,7 @@ fn ssh_and_local_machines_are_saved_renamed_and_forgotten() {
     // No local jonggrang: no built-in entry, and add_local refuses.
     let none = open(Some("/nonexistent/jonggrang".into()));
     assert!(none.machines().unwrap().is_empty());
-    assert!(none.add_local_machine(None).is_err());
+    assert!(none.add_local_machine(None, None).is_err());
 
     let b = open(Some(fake()));
     let ms = b.machines().unwrap();
@@ -247,10 +247,10 @@ fn ssh_and_local_machines_are_saved_renamed_and_forgotten() {
     assert_eq!(ms[0].machine.name, "This computer");
     assert!(b.forget("local").is_err(), "the built-in stays");
 
-    assert!(b.add_ssh_machine("-oProxyCommand=evil", None).is_err());
-    let m = b.add_ssh_machine("me@box:2222", None).unwrap();
+    assert!(b.add_ssh_machine("-oProxyCommand=evil", None, None).is_err());
+    let m = b.add_ssh_machine("me@box:2222", None, None).unwrap();
     assert_eq!((m.name.as_str(), m.id.as_str()), ("me@box:2222", "ssh:me@box:2222"));
-    b.add_ssh_machine("me@box:2222", Some("Box")).unwrap(); // same target: updated
+    b.add_ssh_machine("me@box:2222", Some("Box"), None).unwrap(); // same target: updated
     b.rename("Box", "Work box").unwrap();
     b.rename("local", "My laptop").unwrap(); // saves the built-in
     let ms = b.machines().unwrap();
@@ -276,6 +276,182 @@ fn ssh_and_local_machines_are_saved_renamed_and_forgotten() {
     let ms = b2.machines().unwrap();
     assert_eq!(ms.len(), 1);
     assert_eq!(ms[0].store, "builtin");
+}
+
+fn quick() -> ConnectOptions {
+    ConnectOptions {
+        ping_every: Some(Duration::from_millis(200)),
+        backoff: Backoff {
+            base: Duration::from_millis(50),
+            max: Duration::from_millis(200),
+            host_stopped: Duration::from_millis(50),
+        },
+        ..ConnectOptions::default()
+    }
+}
+
+#[test]
+fn session_goes_on_the_command_line_quoted() {
+    // Local: plain arguments, no shell.
+    let c = StdioCommand::local(&fake()).with_session(Some("it's $HOME"));
+    assert_eq!(c.args, ["mcp", "--operator", "--session", "it's $HOME"]);
+    assert_eq!(StdioCommand::local(&fake()).with_session(None).args, ["mcp", "--operator"]);
+
+    // Ssh: no session keeps the old remote command.
+    assert_eq!(ssh("me@box").args.last().unwrap(), SSH_REMOTE_COMMAND);
+    assert_eq!(ssh_remote_command(None), SSH_REMOTE_COMMAND);
+    let c = ssh("me@box").with_session(Some("proj"));
+    let remote = c.args.last().unwrap();
+    assert_eq!(c.args[c.args.len() - 2], "me@box", "target stays before the command");
+    assert!(remote.starts_with("sh -lc '"), "{remote}");
+    assert!(remote.contains(r#"--session '\''proj'\''"#), "{remote}");
+
+    assert_eq!(shell_quote("a'b"), r#"'a'\''b'"#);
+    assert_eq!(check_session(Some("  ")).unwrap(), None);
+    assert_eq!(check_session(Some(" s1 ")).unwrap().as_deref(), Some("s1"));
+    assert!(check_session(Some("-x")).is_err());
+    assert!(check_session(Some("a\nb")).is_err());
+    assert!(check_session(Some(&"x".repeat(129))).is_err());
+}
+
+/// The ssh remote command, run by a real `sh -c` (as sshd runs it through
+/// the login shell), hands jonggrang the session byte for byte, whatever
+/// quotes and `$` it holds; from `PATH` and from `~/.local/bin`.
+#[test]
+fn ssh_remote_command_survives_two_shells() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("bin");
+    let home = dir.path().join("home");
+    let local_bin = home.join(".local/bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::create_dir_all(&local_bin).unwrap();
+    for (d, tag) in [(&bin, "path"), (&local_bin, "home")] {
+        let p = d.join("jonggrang");
+        std::fs::write(&p, format!("#!/bin/sh\necho {tag}\nprintf '%s\\n' \"$@\"\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let session = "we'ird $USER `id` \"s\" ;x";
+    let cmd = ssh_remote_command(Some(session));
+    let run = |path: String| {
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(&cmd)
+            .env_clear()
+            .env("PATH", path)
+            .env("HOME", &home)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let want = |tag: &str| format!("{tag}\nmcp\n--operator\n--session\n{session}\n");
+    assert_eq!(run(format!("{}:/usr/bin:/bin", bin.display())), want("path"));
+    assert_eq!(run("/usr/bin:/bin".into()), want("home"));
+}
+
+#[test]
+fn sessions_are_saved_listed_and_survive_old_stores() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    // A store written before `session` existed.
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(
+        app.join("stdio-machines.json"),
+        r#"{"machines":[{"name":"Old","id":"ssh:me@old","ticket":"me@old","mode":"control","added":1,"transport":"ssh"}]}"#,
+    )
+    .unwrap();
+    let open = || {
+        Bridge::open(dir.path().join("jg"), &app, "stdio-test")
+            .unwrap()
+            .with_jonggrang_path(Some(fake()))
+            .with_ssh_path(Some(fake()))
+    };
+    let b = open();
+    let ms = b.machines().unwrap();
+    let old = ms.iter().find(|e| e.machine.name == "Old").unwrap();
+    assert_eq!(old.session, None);
+    assert_eq!(serde_json::to_value(old).unwrap()["session"], serde_json::Value::Null);
+
+    b.add_ssh_machine("me@box", Some("Box"), Some("proj")).unwrap();
+    b.add_local_machine(None, Some("  ")).unwrap(); // blank: none
+    assert!(b.add_ssh_machine("me@bad", None, Some("-x")).is_err());
+
+    let b2 = open();
+    let ms = b2.machines().unwrap();
+    let by = |n: &str| ms.iter().find(|e| e.machine.name == n).unwrap().clone();
+    assert_eq!(by("Box").session.as_deref(), Some("proj"));
+    assert_eq!(by("This computer").session, None);
+    assert_eq!(by("Old").session, None);
+    let cmd = b2.stdio_command_for("Box").unwrap().unwrap();
+    assert!(cmd.args.last().unwrap().contains("--session"), "{cmd:?}");
+
+    // Set and clear, persisted.
+    let e = b2.set_machine_session("local", Some("work"), None).unwrap();
+    assert_eq!((e.kind, e.session.as_deref()), ("local", Some("work")));
+    let cmd = b2.stdio_command_for("local").unwrap().unwrap();
+    assert_eq!(cmd.args[cmd.args.len() - 2..], ["--session", "work"]);
+    b2.set_machine_session("Box", None, None).unwrap();
+    let b3 = open();
+    let ms = b3.machines().unwrap();
+    let by = |n: &str| ms.iter().find(|e| e.machine.name == n).unwrap().clone();
+    assert_eq!(by("Box").session, None);
+    assert_eq!(by("This computer").session.as_deref(), Some("work"));
+    // The file leaves an unset session out.
+    let text = std::fs::read_to_string(app.join("stdio-machines.json")).unwrap();
+    assert_eq!(text.matches("\"session\"").count(), 1, "{text}");
+    assert!(b3.set_machine_session("nope", Some("x"), None).is_err());
+}
+
+/// Waits until the connection's host answers `argv` with `want`.
+async fn wait_argv(conn: &Connection, want: &[&str]) {
+    let mut rx = conn.watch_remote();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let cur = rx.borrow_and_update().clone();
+            if let Some(r) = cur {
+                if let Ok(t) = r.transport().call_text("argv", json!({})).await {
+                    if serde_json::from_str::<Vec<String>>(&t).unwrap() == want {
+                        return;
+                    }
+                }
+            }
+            rx.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("reconnected with {want:?}"));
+}
+
+async fn pid(conn: &Connection) -> String {
+    conn.remote().unwrap().transport().call_text("pid", json!({})).await.unwrap()
+}
+
+#[tokio::test]
+async fn set_machine_session_reconnects_with_the_new_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let b = Bridge::open(dir.path().join("jg"), dir.path().join("app"), "stdio-test")
+        .unwrap()
+        .with_jonggrang_path(Some(fake()));
+    b.add_local_machine(None, Some("first")).unwrap();
+    let conn = b.connection("This computer", quick()).unwrap();
+    assert_eq!(conn.machine(), Some("local"));
+    wait_for(&conn, ConnState::is_online).await;
+    wait_argv(&conn, &["mcp", "--operator", "--session", "first"]).await;
+    let pid1 = pid(&conn).await;
+
+    // Another machine's session leaves this connection alone.
+    b.add_ssh_machine("me@box", Some("Box"), None).unwrap();
+    b.set_machine_session("Box", Some("x"), Some(&conn)).unwrap();
+    assert_eq!(pid(&conn).await, pid1);
+
+    b.set_machine_session("This computer", Some("second"), Some(&conn)).unwrap();
+    wait_argv(&conn, &["mcp", "--operator", "--session", "second"]).await;
+    assert_ne!(pid(&conn).await, pid1);
+
+    // Cleared: the host's default again.
+    b.set_machine_session("local", None, Some(&conn)).unwrap();
+    wait_argv(&conn, &["mcp", "--operator"]).await;
 }
 
 /// Against a real local `jonggrang mcp --operator`: `cargo test -- --ignored`.

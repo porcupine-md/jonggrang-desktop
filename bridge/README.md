@@ -17,11 +17,34 @@ A `Connection` reaches a host in one of four ways (`TransportKind`):
 | `ssh` | `ssh -T -a -x -o BatchMode=yes -o ServerAliveInterval=15 <target> 'sh -lc …jonggrang mcp --operator'` | `stdio-machines.json` in the app dir | `StdioTransport` |
 | `local` | `jonggrang mcp --operator` on this computer | `stdio-machines.json`, or the built-in "This computer" | `StdioTransport` |
 
-`Bridge::add_ssh_machine(target, label)` / `add_local_machine(label)` save
-the stdio ones; `machines`, `rename`, `forget`, `connection` and
-`connect_once` treat every kind alike (`MachineEntry.kind` / `.target`).
-`Bridge::saved_ssh_machines()` lists `jonggrang machine list --json` of this
-computer, to suggest targets.
+`Bridge::add_ssh_machine(target, label, session)` / `add_local_machine(label,
+session)` save the stdio ones; `machines`, `rename`, `forget`, `connection` and
+`connect_once` treat every kind alike (`MachineEntry.kind` / `.target` /
+`.session`). `Bridge::saved_ssh_machines()` lists `jonggrang machine list
+--json` of this computer, to suggest targets.
+
+Candi session, like `jonggrang attach --remote <target> -s S`:
+
+- A stdio machine may name a candi session. The command then gets
+  `--session S` (`jonggrang mcp --operator --session S`), which scopes the
+  candi tools to that session. Over ssh, `S` is shell-quoted twice, once for
+  `sh -lc` and once for the remote login shell (`ssh_remote_command`,
+  `shell_quote`). `check_session` trims it, treats a blank value as none,
+  and refuses control characters, a leading `-` and names over 128 bytes.
+- Unset (the default) passes no `--session`, so the host picks:
+  `$CANDI_SESSION`, else `default`. The bridge never guesses. `attach`
+  defaults to the session `up` recorded for a project, but an operator
+  machine is not tied to one project, so the bridge cannot know that
+  session.
+- `Bridge::set_machine_session(machine, session, live)` saves it. It saves
+  the built-in "This computer" too, and refuses iroh/lite machines. When
+  `live` is a `Connection` to that machine (`Connection::machine()`, set by
+  `Bridge::connection`) and is not stopped, it reconnects through the FSM.
+  The stdio connector reads the machine's command from the store on every
+  dial, so the new child runs in the new session.
+- The session is stored as `session` next to each machine in
+  `stdio-machines.json`, and left out when unset. Stores written before the
+  field existed still load.
 
 `StdioTransport` (desktop only; on iOS/Android it fails with `[unsupported]`):
 

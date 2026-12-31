@@ -383,6 +383,7 @@ pub struct Connection {
     state: watch::Receiver<ConnState>,
     remote: watch::Receiver<Option<Remote>>,
     cmd: mpsc::UnboundedSender<Cmd>,
+    machine: Option<String>,
 }
 
 impl Connection {
@@ -392,7 +393,24 @@ impl Connection {
         let (remote_tx, remote) = watch::channel(None);
         let (cmd, cmd_rx) = mpsc::unbounded_channel();
         tokio::spawn(drive(connector, opts, state_tx, remote_tx, cmd_rx));
-        Connection { state, remote, cmd }
+        Connection {
+            state,
+            remote,
+            cmd,
+            machine: None,
+        }
+    }
+
+    /// Tags the connection with the id of the saved machine it dials
+    /// ([`crate::Bridge::connection`] does this).
+    pub fn with_machine(mut self, id: impl Into<String>) -> Connection {
+        self.machine = Some(id.into());
+        self
+    }
+
+    /// The id of the saved machine it dials, when known.
+    pub fn machine(&self) -> Option<&str> {
+        self.machine.as_deref()
     }
 
     /// The state now.

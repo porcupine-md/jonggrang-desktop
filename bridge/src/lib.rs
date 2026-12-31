@@ -71,8 +71,8 @@ pub use tools::{
 pub use confirms::{pending_confirms, PendingConfirm, CONFIRM_HISTORY, CONFIRM_KINDS};
 pub use remote::{Remote, Snapshot};
 pub use stdio::{
-    classify_exit, find_jonggrang, parse_saved_ssh, saved_ssh_machines, stdio_code, SavedSshMachine,
-    SshTarget, StdioCommand, StdioConnector, StdioTransport, SSH_REMOTE_COMMAND, STDIO_CODES,
+    check_session, classify_exit, find_jonggrang, parse_saved_ssh, saved_ssh_machines, shell_quote,
+    ssh_remote_command, stdio_code, SavedSshMachine, SshTarget, StdioCommand, StdioConnector, StdioTransport, SSH_REMOTE_COMMAND, STDIO_CODES,
     STDIO_INIT_TIMEOUT,
 };
 pub use transport::{

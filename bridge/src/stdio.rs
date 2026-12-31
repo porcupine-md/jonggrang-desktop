@@ -85,6 +85,47 @@ pub struct StdioCommand {
 /// `~/.local/bin` when jonggrang is not on the non-login `PATH`.
 pub const SSH_REMOTE_COMMAND: &str = "sh -lc 'command -v jonggrang >/dev/null 2>&1 && exec jonggrang mcp --operator || exec \"$HOME/.local/bin/jonggrang\" mcp --operator'";
 
+/// Quotes `s` for a POSIX shell: `'…'`, with each `'` written `'\''`.
+pub fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// The remote command run over SSH, scoped to candi session `session` when
+/// given (`jonggrang mcp --operator --session S`). `S` is quoted twice: once
+/// for `sh -lc`, once for the remote login shell that runs the whole line.
+/// Without a session it is [`SSH_REMOTE_COMMAND`].
+pub fn ssh_remote_command(session: Option<&str>) -> String {
+    let Some(s) = session else {
+        return SSH_REMOTE_COMMAND.to_owned();
+    };
+    let q = shell_quote(s);
+    let inner = format!(
+        "command -v jonggrang >/dev/null 2>&1 && exec jonggrang mcp --operator --session {q} || exec \"$HOME/.local/bin/jonggrang\" mcp --operator --session {q}"
+    );
+    format!("sh -lc {}", shell_quote(&inner))
+}
+
+/// Checks a candi session name for [`StdioCommand::with_session`]: trimmed;
+/// empty means none (`None`: the host's default, `$CANDI_SESSION` else
+/// `default`). Refuses control characters, a leading `-` and names over 128
+/// bytes. Anything else is passed on, quoted.
+pub fn check_session(session: Option<&str>) -> Result<Option<String>> {
+    let Some(s) = session.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let bad = |why: &str| Error::Invalid(format!("bad candi session {s:?}: {why}"));
+    if s.chars().any(char::is_control) {
+        return Err(bad("no control characters"));
+    }
+    if s.starts_with('-') {
+        return Err(bad("it may not start with '-'"));
+    }
+    if s.len() > 128 {
+        return Err(bad("longer than 128 bytes"));
+    }
+    Ok(Some(s.to_owned()))
+}
+
 /// A parsed SSH target: `user@host`, `host:port`, `[v6]:port` or a
 /// `~/.ssh/config` alias.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +232,25 @@ impl StdioCommand {
             kind: TransportKind::Local,
             target: String::new(),
         }
+    }
+
+    /// Scopes the operator server to candi session `session` (`--session
+    /// S`, like `jonggrang attach -s S`). `None` leaves the host's default.
+    /// For ssh the remote command is rebuilt with `S` shell-quoted.
+    pub fn with_session(mut self, session: Option<&str>) -> StdioCommand {
+        let Some(s) = session else { return self };
+        match self.kind {
+            TransportKind::Ssh => {
+                if let Some(last) = self.args.last_mut() {
+                    *last = ssh_remote_command(Some(s));
+                }
+            }
+            _ => {
+                self.args.push("--session".into());
+                self.args.push(s.to_owned());
+            }
+        }
+        self
     }
 
     fn what(&self) -> String {

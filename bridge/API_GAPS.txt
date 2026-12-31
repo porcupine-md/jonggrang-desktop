@@ -125,3 +125,13 @@ STDIO (ssh / local, `jonggrang mcp --operator`)
 29. No machine-readable reason for startup failures: ssh and "jonggrang
     not installed / too old" are told apart from exit codes and stderr
     text (bridge::classify_exit). OPEN (ssh side is inherent).
+30. No CLI/SDK way to install jonggrang on a remote host. `jonggrang
+    attach --remote` installs this same binary to ~/.local/bin on the host
+    when it is missing (`jonggrang runtime`), but no command or SDK call
+    exposes that step, and `jonggrang mcp --operator` over ssh needs
+    jonggrang to be on the host already. OPEN. Bridge: a missing remote
+    jonggrang fails with `[jonggrang_missing]`, and the app tells the user
+    to install it (or to run `jonggrang attach --remote <target>` once).
+    Closing it: a `jonggrang machine install <target>` (or an `--install`
+    flag on `mcp --operator` over ssh), or an SDK function that copies and
+    checks the binary over an ssh target.

@@ -12,7 +12,8 @@ arguments (the ssh target), so one script covers every case:
 
 Tools: `echo` (returns its arguments), `slow` (sleeps `ms`, answered on a
 thread so later requests overtake it), `fail` (isError with a code),
-`die` (exits 3 at once), `pid` (this process id), `events_wait`
+`die` (exits 3 at once), `pid` (this process id), `argv` (its
+arguments as a JSON list), `events_wait`
 (an empty page with this process id in the cursor).
 """
 import json
@@ -75,7 +76,7 @@ for line in sys.stdin:
         out({"jsonrpc": "2.0", "id": id_, "result": {}})
     elif method == "tools/list":
         out({"jsonrpc": "2.0", "id": id_, "result": {"tools": [
-            {"name": n} for n in ["echo", "slow", "fail", "die", "pid", "events_wait", "task_add"]]}})
+            {"name": n} for n in ["echo", "slow", "fail", "die", "pid", "argv", "events_wait", "task_add"]]}})
     elif method == "tools/call":
         name, a = p.get("name"), p.get("arguments") or {}
         if name == "echo":
@@ -93,6 +94,8 @@ for line in sys.stdin:
             os._exit(3)
         elif name == "pid":
             text(id_, str(os.getpid()))
+        elif name == "argv":
+            text(id_, json.dumps(sys.argv[1:]))
         elif name == "events_wait":
             text(id_, json.dumps({"cursor": "c%d" % os.getpid(), "events": []}))
         else:
