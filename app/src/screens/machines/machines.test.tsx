@@ -4,28 +4,66 @@ import { expect, open, test } from "nsh/test";
 const ENTRY = "./machines.entry.tsx";
 const joined = (app: { texts(s?: string | null): string[] }, sel: string) => app.texts(sel).join(" ");
 
-test("lists saved machines, connects and picks a project", async () => {
+test("lists saved machines, connects and shows projects as inset cards of agents", async () => {
   const app = await open(ENTRY, { width: 1200, height: 900, platform: "linux" });
   await app.waitFor("id:machine-devbox");
+  expect(joined(app, "id:machines-title")).toBe("Machines");
+  expect(app.shows("id:machines-search")).toBe(true);
+  expect(joined(app, "id:machine-devbox-meta")).toBe("full · iroh");
+  // Unconnected: a muted card with the state and Connect.
   expect(joined(app, "id:machine-devbox-state")).toContain("not connected");
   await app.press("id:machine-devbox-connect");
   await app.waitFor("id:project-app");
-  expect(joined(app, "id:machine-devbox-state")).toContain("online");
-  expect(joined(app, "id:project-app")).toContain("team running");
+  expect(app.shows("id:machine-devbox-card")).toBe(false);
+  expect(joined(app, "id:project-app-meta")).toContain("3 agents");
+  // Agent rows: name + task, activity line, status.
+  await app.waitFor("id:home-agent-app-worker-1");
+  expect(joined(app, "id:home-agent-app-worker-1")).toContain("Login form");
+  expect(app.shows("id:home-agent-app-worker-1-status-spinner")).toBe(true);
+  // No pane text yet (nothing watched): an idle agent says so.
+  expect(joined(app, "id:home-agent-app-lead-activity")).toBe("Idle");
+  // Collapse and expand the project.
+  await app.press("id:project-app-toggle");
+  expect(app.shows("id:home-agent-app-worker-1")).toBe(false);
+  await app.press("id:project-app-toggle");
+  expect(app.shows("id:home-agent-app-worker-1")).toBe(true);
+  // A row opens the agent; the label opens the project page.
+  await app.press("id:home-agent-app-worker-1");
+  expect(joined(app, "id:harness-current")).toBe("agent:devbox:app:worker-1");
+  await app.press("id:harness-home");
+  await app.waitFor("id:project-app");
   await app.press("id:project-app");
   expect(joined(app, "id:harness-current")).toBe("project:devbox:app");
   await app.waitFor("id:project-agent-worker-1");
   expect(app.shows("id:screen-machine-page")).toBe(true);
+  expect(app.shows("id:project-board")).toBe(true);
   expect(joined(app, "id:project-needs-you")).toContain("api-auth");
   await app.press("id:project-agent-worker-1");
   expect(joined(app, "id:harness-current")).toBe("agent:devbox:app:worker-1");
+});
+
+test("mobile home: the search opens the palette, ⊕ adds an agent to the current project", async () => {
+  const app = await open(ENTRY, { width: 390, height: 844 });
+  await app.press("id:harness-mobile");
+  await app.press("id:machines-search");
+  expect(joined(app, "id:harness-palette")).toBe("1");
+  await app.press("id:machine-devbox-connect");
+  await app.waitFor("id:home-agent-app-worker-2");
+  await app.press("id:project-app");
+  await app.press("id:harness-home");
+  await app.waitFor("id:project-app-add");
+  await app.press("id:project-app-add");
+  await app.waitFor("id:project-app-dialog-confirm");
+  await app.press("id:project-app-dialog-confirm");
+  await app.waitUntil(() => joined(app, "id:project-app-meta").includes("4 agents"));
 });
 
 test("machine page: projects, sessions, disconnect", async () => {
   const app = await open(ENTRY, { width: 1200, height: 900, platform: "linux" });
   await app.waitFor("id:machine-devbox-connect");
   await app.press("id:machine-devbox-connect");
-  await app.waitFor("id:machine-devbox-open");
+  await app.waitFor("id:project-app");
+  await app.press("id:machine-devbox-more");
   await app.press("id:machine-devbox-open");
   expect(joined(app, "id:harness-current")).toBe("machine:devbox");
   await app.waitFor("id:machine-page-sessions");
@@ -108,7 +146,8 @@ test("sessions: create, rename and kill (confirmed) on the machine page", async 
   const app = await open(ENTRY, { width: 1200, height: 900, platform: "linux" });
   await app.waitFor("id:machine-devbox-connect");
   await app.press("id:machine-devbox-connect");
-  await app.waitFor("id:machine-devbox-open");
+  await app.waitFor("id:project-app");
+  await app.press("id:machine-devbox-more");
   await app.press("id:machine-devbox-open");
   await app.waitFor("id:session-new");
   await app.press("id:session-new");
@@ -144,7 +183,8 @@ test("an older host: update hint, no host info, no session actions", async () =>
   await app.waitFor("id:harness-old-host");
   await app.press("id:harness-old-host");
   await app.press("id:machine-devbox-connect");
-  await app.waitFor("id:machine-devbox-open");
+  await app.waitFor("id:project-app");
+  await app.press("id:machine-devbox-more");
   await app.press("id:machine-devbox-open");
   await app.waitFor("id:machine-page-old-host");
   expect(joined(app, "id:machine-page-old-host")).toContain("host is on 0.47, update for live panes");
@@ -155,7 +195,8 @@ test("an older host: update hint, no host info, no session actions", async () =>
 
 test("forget asks first, then removes the machine; no machines shows pairing", async () => {
   const app = await open(ENTRY, { width: 1200, height: 900, platform: "linux" });
-  await app.waitFor("id:machine-devbox-forget");
+  await app.waitFor("id:machine-devbox-more");
+  await app.press("id:machine-devbox-more");
   await app.press("id:machine-devbox-forget");
   expect(app.shows("id:machine-devbox-confirm")).toBe(true);
   await app.press("id:machine-devbox-forget-no");

@@ -4,13 +4,36 @@
 import { signal, View } from "nsh";
 import { Input, OtpInput } from "nsh/base";
 import type { Machine, PairHandle, PairOffer, PairRequest, PairStep, Store } from "../../store";
-import { Badge, Button, Mono, SegmentedControl, TEXT_SIZE, TONE_TEXT, errorText } from "../../ui";
-import { cleanCode, day, isPairUri, pairedLine, pairStepLine } from "./model";
+import { ActionButton, InsetCard, Label, Pill, StatusIndicator, TabChip, type V3Status, errorText } from "../../ui";
+import { cleanCode, day, isPairUri, pairedLine } from "./model";
 
 type Method = "link" | "ticket" | "lite";
 
-const INPUT = `h-8 rounded-sm border border-border bg-background px-2 font-mono ${TEXT_SIZE.sm} text-foreground`;
+/** v3 field: raised fill, radius 6, no border; mono because links, tickets and codes are code. */
+const INPUT = "h-9 rounded-[6px] bg-raised px-3 font-mono text-[13px] leading-[18px] text-foreground focus:ring-1 focus:ring-tone-blue";
+const NAME_INPUT = "h-9 rounded-[6px] bg-raised px-3 font-sans text-[13px] leading-[18px] text-foreground focus:ring-1 focus:ring-tone-blue";
+
+/** A pairing step as a v3 status mark, a text tone and a line (the progress row). */
+function stepLine(s: PairStep): { status: V3Status | null; tone: "muted" | "red" | "amber" | "blue"; text: string } {
+  switch (s.step) {
+    case "connecting":
+      return { status: "working", tone: "muted", text: "Connecting to the host…" };
+    case "waiting_for_approval":
+      return { status: "working", tone: "muted", text: "Waiting for approval on the host…" };
+    case "approved":
+      return { status: "done", tone: "blue", text: "Approved" };
+    case "denied":
+      return { status: null, tone: "red", text: `Declined on the host${s.reason ? `: ${s.reason}` : ""}` };
+    case "expired":
+      return { status: null, tone: "amber", text: `Code expired${s.reason ? `: ${s.reason}` : ""}` };
+  }
+}
 const CODE_LEN = 8;
+const METHODS: { id: Method; label: string }[] = [
+  { id: "link", label: "Link" },
+  { id: "ticket", label: "Ticket + code" },
+  { id: "lite", label: "Lite address" },
+];
 
 export interface PairingProps {
   store: Store;
@@ -23,8 +46,8 @@ export interface PairingProps {
 
 function Field(props: { label: string; children: import("nsh").JSX.Element }) {
   return (
-    <View class="gap-1">
-      <Mono size="xs" tone="subtext">{props.label}</Mono>
+    <View class="gap-1.5">
+      <Label size="sm" tone="muted">{props.label}</Label>
       {props.children}
     </View>
   );
@@ -123,41 +146,42 @@ export function Pairing(props: PairingProps) {
 
   const stepView = () => {
     const s = step();
-    return s && (busy() || s.step === "denied" || s.step === "expired") ? pairStepLine(s) : null;
+    return s && (busy() || s.step === "denied" || s.step === "expired") ? stepLine(s) : null;
   };
 
-  const size = () => (props.touch ? "lg" : "md");
+  const size = () => (props.touch ? "lg" : "md") as "lg" | "md";
 
   return (
-    <View testID="pairing" class="gap-3 rounded-md border border-border bg-card p-4">
+    <InsetCard testID="pairing" padded class="gap-3 p-4">
       <View class="flex-row items-center justify-between">
-        <Mono bold size="base">Pair a machine</Mono>
+        <Label size="lg" tone="strong">Pair a machine</Label>
         <If when={props.onCancel}>
-          <Button testID="pair-cancel" label="Cancel" variant="ghost" size="sm" onPress={() => {
+          <ActionButton testID="pair-cancel" label="Cancel" kind="ghost" size="sm" onPress={() => {
             cancelPairing();
             props.onCancel?.();
           }} />
         </If>
       </View>
-      <Mono size="xs" tone="muted">
+      <Label size="sm" tone="muted">
         {props.touch
-          ? "On the host run `jonggrang tunnel pair`, then paste the jonggrang://pair link it prints (or its ticket and code)."
-          : "On the host run `jonggrang tunnel pair` and paste the jonggrang://pair link, or the jgt1… ticket and its code."}
-      </Mono>
-      <SegmentedControl
-        testID="pair-method"
-        size={props.touch ? "lg" : "md"}
-        segments={[
-          { id: "link", label: "Link" },
-          { id: "ticket", label: "Ticket + code" },
-          { id: "lite", label: "Lite address" },
-        ]}
-        value={method()}
-        onChange={(id) => {
-          method.set(id as Method);
-          error.set(null);
-        }}
-      />
+          ? "On the host run jonggrang tunnel pair, then paste the jonggrang://pair link it prints (or its ticket and code)."
+          : "On the host run jonggrang tunnel pair and paste the jonggrang://pair link, or the jgt1… ticket and its code."}
+      </Label>
+      <View testID="pair-method" class="flex-row flex-wrap items-center gap-1">
+        <Each of={METHODS} key={(m) => m.id}>
+          {(m) => (
+            <TabChip
+              testID={`pair-method-${m().id}`}
+              label={m().label}
+              active={method() === m().id}
+              onPress={() => {
+                method.set(m().id);
+                error.set(null);
+              }}
+            />
+          )}
+        </Each>
+      </View>
 
       <If when={method() === "link"}>
         <Field label="Pairing link">
@@ -175,12 +199,12 @@ export function Pairing(props: PairingProps) {
         <If when={offer()}>
           {(o) => (
             <View testID="pair-offer" class="flex-row flex-wrap items-center gap-2">
-              <Mono size="xs" tone="subtext">{`${o().name ?? "host"} · ${o().host_id.slice(0, 12)} · ${o().transport}`}</Mono>
+              <Label size="sm" tone="text">{`${o().name ?? "host"} · ${o().host_id.slice(0, 12)} · ${o().transport}`}</Label>
               <If when={o().mode}>
-                <Badge label={o().mode!} tone="info" />
+                <Pill label={o().mode!} tone="blue" />
               </If>
-              <If when={o().expired} else={<Mono size="xs" tone="muted">{o().expires ? `code valid until ${day(o().expires)}` : ""}</Mono>}>
-                <Badge testID="pair-expired" label="code expired" tone="error" />
+              <If when={o().expired} else={<Label size="sm" tone="muted">{o().expires ? `code valid until ${day(o().expires)}` : ""}</Label>}>
+                <Pill testID="pair-expired" label="code expired" tone="red" />
               </If>
             </View>
           )}
@@ -213,38 +237,43 @@ export function Pairing(props: PairingProps) {
             onChange={(e) => code.set(e.value)}
             accessibilityLabel="Pairing code, 8 characters"
             groupClass="flex-row gap-1"
-            cellClass={`${props.touch ? "h-11 w-9" : "h-8 w-7"} items-center justify-center rounded-sm border border-border font-mono ${TEXT_SIZE.base} text-foreground focus:border-ring`}
+            cellClass={`${props.touch ? "h-11 w-9" : "h-9 w-8"} items-center justify-center rounded-[6px] bg-raised font-mono text-[15px] leading-[20px] text-foreground focus:ring-1 focus:ring-tone-blue`}
           />
         </Field>
       </If>
 
       <Field label="Name for this machine (optional)">
-        <Input testID="pair-name" class={INPUT} placeholder="mbp" value={name()} autoCorrect={false} onChange={(e) => name.set(e.value)} />
+        <Input testID="pair-name" class={NAME_INPUT} placeholder="mbp" value={name()} autoCorrect={false} onChange={(e) => name.set(e.value)} />
       </Field>
 
-      <View class="flex-row items-center gap-3">
-        <Button testID="pair-submit" label="Pair" variant="primary" size={size()} disabled={!ready()} busy={busy()} onPress={() => void pair()} />
+      <View class="flex-row items-center gap-2">
+        <ActionButton testID="pair-submit" label="Pair" kind="primary" size={size()} disabled={!ready()} busy={busy()} onPress={() => void pair()} />
         <If when={busy()}>
-          <Button testID="pair-stop" label="Cancel" variant="ghost" size={size()} onPress={cancelPairing} />
+          <ActionButton testID="pair-stop" label="Cancel" kind="ghost" size={size()} onPress={cancelPairing} />
         </If>
       </View>
       <If when={stepView()}>
         {(v) => (
           <View testID="pair-progress" class="flex-row items-center gap-2">
-            <Mono size="xs" class={TONE_TEXT[v().tone]}>{v().glyph}</Mono>
-            <Mono testID={`pair-step-${step()?.step ?? "none"}`} size="xs" class={TONE_TEXT[v().tone]}>{v().text}</Mono>
+            <If when={v().status}>
+              <StatusIndicator status={v().status!} />
+            </If>
+            <Label testID={`pair-step-${step()?.step ?? "none"}`} size="sm" tone={v().tone}>{v().text}</Label>
           </View>
         )}
       </If>
       <If when={cancelled() && !busy()}>
-        <Mono testID="pair-cancelled" size="xs" tone="muted">Pairing cancelled.</Mono>
+        <Label testID="pair-cancelled" size="sm" tone="muted">Pairing cancelled.</Label>
       </If>
       <If when={error()}>
-        <Mono testID="pair-error" size="xs" tone="error">{`✖ ${error()}`}</Mono>
+        <Label testID="pair-error" size="sm" tone="red">{error()!}</Label>
       </If>
       <If when={result()}>
-        <Mono testID="pair-result" size="xs" tone="ok">{`● ${pairedLine(result()!)}`}</Mono>
+        <View testID="pair-result" class="flex-row items-center gap-2">
+          <StatusIndicator status="done" />
+          <Label size="sm" tone="text">{pairedLine(result()!)}</Label>
+        </View>
       </If>
-    </View>
+    </InsetCard>
   );
 }

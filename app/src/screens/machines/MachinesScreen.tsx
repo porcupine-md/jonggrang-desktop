@@ -1,12 +1,17 @@
 // Machines (§6.5 mobile tab root, desktop view, and the route when nothing is
-// connected): saved machines with their state, a project picker for the
-// connected one, pairing and forget.
-import { Scroll, signal, View } from "nsh";
-import type { Machine, Store } from "../../store";
-import { Badge, Button, CONNECTION_STATUS, Mono, TONE_TEXT, errorText } from "../../ui";
+// connected), v3 (design/previews/v3/mobile-01-machines.png): a large title and
+// the jump search, then per machine a header and, once connected, each project
+// as a section label over an inset card of agent rows. Unconnected machines are
+// a muted card. Pairing and forget live here too.
+import { effect, Scroll, signal, Text, View } from "nsh";
+import { Button as BaseButton } from "nsh/base";
+import type { Machine, Project, Store } from "../../store";
+import { ActionButton, Banner, ConfirmDialog, type ConfirmSpec, InsetCard, Label, LetterAvatar, errorText } from "../../ui";
 import type { ScreenProps, ShellApi } from "../types";
-import { connLine, day, machineConn, modePill } from "./model";
+import { connLine, day } from "./model";
 import { Pairing } from "./Pairing";
+import { AgentLineRow, IconButton, MoreDots, ServerIcon } from "./parts";
+import { agentLines, boardProject, projectMeta } from "./rows";
 
 export function MachinesScreen(props: ScreenProps) {
   const store = props.store;
@@ -14,16 +19,38 @@ export function MachinesScreen(props: ScreenProps) {
   const touch = () => props.shell.layout() === "mobile";
   const showPairing = () => pairing() || store.machines().length === 0;
 
+  // The branch in the current project's label comes from git status.
+  effect(() => {
+    if (store.online() && store.currentProject() && !store.gitStatus()) store.refreshGit().catch(() => {});
+  });
+
   return (
     <View testID="screen-machines" class="flex-1 bg-background">
-      <View class="h-11 flex-row items-center justify-between border-b border-border px-4">
-        <Mono bold size="base">Machines</Mono>
-        <If when={store.machines().length > 0 && !pairing()}>
-          <Button testID="machines-pair" label="＋ Pair machine" variant="outline" size={touch() ? "lg" : "sm"} onPress={() => pairing.set(true)} />
-        </If>
-      </View>
       <Scroll class="flex-1">
-        <View class="gap-4 p-4">
+        <View class={`flex-col gap-3 px-4 pb-6 ${touch() ? "pt-4" : "pt-6"} ${touch() ? "" : "max-w-[720px] w-full self-center"}`}>
+          <View class="flex-row items-center justify-between">
+            <Label testID="machines-title" size="title" tone="strong">Machines</Label>
+            <If when={store.machines().length > 0 && !pairing()}>
+              <BaseButton
+                testID="machines-pair"
+                accessibilityLabel="Pair a machine"
+                onPress={() => pairing.set(true)}
+                class="h-10 w-10 items-center justify-center rounded-full bg-raised hover:bg-surface1"
+              >
+                <Text class="font-sans text-[20px] leading-[24px] text-strong">+</Text>
+              </BaseButton>
+            </If>
+          </View>
+          <BaseButton
+            testID="machines-search"
+            accessibilityLabel="Jump to an agent, task or file"
+            onPress={() => props.shell.openPalette()}
+            class="h-10 flex-row items-center gap-2 rounded-[10px] bg-surface px-3 hover:bg-raised"
+          >
+            <SearchGlass />
+            <Label tone="faint" truncate>Jump to an agent, task or file…</Label>
+          </BaseButton>
+
           <If when={showPairing()}>
             <Pairing
               store={store}
@@ -32,36 +59,42 @@ export function MachinesScreen(props: ScreenProps) {
               onCancel={store.machines().length > 0 ? () => pairing.set(false) : undefined}
             />
           </If>
-          <If when={store.machines().length > 0}>
-            <View class="gap-1">
-              <Mono size="xs" tone="subtext" bold>PAIRED MACHINES</Mono>
-              <Each of={store.machines()} key={(m) => m.name}>
-                {(m) => <MachineRow store={store} shell={props.shell} machine={m()} touch={touch()} />}
-              </Each>
-            </View>
-          </If>
+          <Each of={store.machines()} key={(m) => m.name}>
+            {(m) => <MachineSection store={store} shell={props.shell} machine={m()} touch={touch()} />}
+          </Each>
         </View>
       </Scroll>
     </View>
   );
 }
 
-/** A row per saved machine: glyph, name, mode, state; Connect / Open, Forget…; projects once online. */
-function MachineRow(props: { store: Store; shell: ShellApi; machine: Machine; touch: boolean }) {
+/** A drawn magnifier (circle + handle). */
+function SearchGlass() {
+  return (
+    <View class="h-4 w-4">
+      <View class="h-[11px] w-[11px] rounded-full border-[1.5px] border-faint" />
+      <View class="absolute left-[10px] top-[10px] h-[5px] w-[1.5px] bg-faint" style={{ transform: [{ rotate: "-45deg" }] }} />
+    </View>
+  );
+}
+
+/** One saved machine: header (icon, name, mode · transport, ⋯), then its projects or a muted card. */
+function MachineSection(props: { store: Store; shell: ShellApi; machine: Machine; touch: boolean }) {
   const store = props.store;
+  const menu = signal(false);
   const confirm = signal(false);
   const busy = signal(false);
   const error = signal<string | null>(null);
   const name = () => props.machine.name;
-  const state = () => CONNECTION_STATUS[machineConn(store.conn(), name())];
   const here = () => store.conn().machine === name();
   const online = () => here() && store.online();
-  const pill = () => modePill(here() ? (store.mode() ?? props.machine.mode) : props.machine.mode);
-  const size = () => (props.touch ? "lg" : "sm");
+  const mode = () => (here() ? (store.mode() ?? props.machine.mode) : props.machine.mode);
+  const size = () => (props.touch ? "lg" : "md");
 
   const connect = () => {
     error.set(null);
-    store.connect(name()).catch((e) => error.set(errorText(e)));
+    menu.set(false);
+    (here() ? Promise.resolve(store.reconnect()) : store.connect(name())).catch((e) => error.set(errorText(e)));
   };
   const forget = async () => {
     busy.set(true);
@@ -76,73 +109,148 @@ function MachineRow(props: { store: Store; shell: ShellApi; machine: Machine; to
       void store.refreshMachines();
     }
   };
-  const openProject = (project: string) => {
-    void store.setProject(project).catch(() => {});
-    props.shell.open({ kind: "project", name: project, machine: name() });
-  };
+  const mutedLine = () =>
+    [connLine(store.conn(), name()), props.machine.expires ? `paired until ${day(props.machine.expires)}` : null].filter(Boolean).join(" · ");
 
   return (
-    <View testID={`machine-${name()}`} class="gap-2 rounded-md border border-border bg-card p-3">
-      <View class="flex-row items-center gap-2">
-        <Mono size="base" class={TONE_TEXT[state().tone]} testID={`machine-${name()}-glyph`}>{state().glyph}</Mono>
-        <View class="flex-1 gap-0.5">
-          <View class="flex-row items-center gap-2">
-            <Mono bold>{name()}</Mono>
-            <If when={pill()}>
-              <Badge label={pill()!.label} tone={pill()!.tone} />
-            </If>
-          </View>
-          <Mono testID={`machine-${name()}-state`} size="xs" tone="muted" truncate>
-            {[connLine(store.conn(), name()), props.machine.expires ? `expires ${day(props.machine.expires)}` : null].filter(Boolean).join(" · ")}
-          </Mono>
-        </View>
-        <If when={!confirm()}>
-          <If
-            when={online()}
-            else={<Button testID={`machine-${name()}-connect`} label={here() ? "Reconnect" : "Connect"} variant="primary" size={size()} onPress={() => (here() ? store.reconnect() : connect())} />}
-          >
-            <Button testID={`machine-${name()}-open`} label="Open" variant="outline" size={size()} onPress={() => props.shell.open({ kind: "machine", name: name() })} />
-          </If>
-          <Button testID={`machine-${name()}-forget`} label="Forget…" variant="ghost" size={size()} onPress={() => confirm.set(true)} />
-        </If>
+    <View testID={`machine-${name()}`} class="flex-col gap-2 pt-2">
+      <View class="h-8 flex-row items-center gap-2">
+        <ServerIcon />
+        <Label size="lg" tone="strong" truncate>{name()}</Label>
+        <Label testID={`machine-${name()}-meta`} size="sm" tone="faint" class="flex-1" truncate>{`${mode()} · ${props.machine.transport}`}</Label>
+        <IconButton testID={`machine-${name()}-more`} label={`${name()} actions`} onPress={() => menu.set(!menu())}>
+          <MoreDots />
+        </IconButton>
       </View>
 
-      <If when={confirm()}>
-        <View testID={`machine-${name()}-confirm`} class="flex-row flex-wrap items-center gap-2">
-          <Mono size="xs" tone="warn" class="flex-1">{`Forget ${name()}? You will have to pair it again.`}</Mono>
-          <Button testID={`machine-${name()}-forget-yes`} label="Forget" variant="destructive" size={size()} busy={busy()} onPress={() => void forget()} />
-          <Button testID={`machine-${name()}-forget-no`} label="Cancel" variant="ghost" size={size()} onPress={() => confirm.set(false)} />
+      <If when={menu() && !confirm()}>
+        <View testID={`machine-${name()}-menu`} class="flex-row flex-wrap items-center gap-2">
+          <ActionButton testID={`machine-${name()}-open`} label="Machine info" kind="neutral" size={size()} onPress={() => props.shell.open({ kind: "machine", name: name() })} />
+          <If when={online()}>
+            <ActionButton testID={`machine-${name()}-disconnect`} label="Disconnect" kind="neutral" size={size()} onPress={() => { menu.set(false); store.disconnect(); }} />
+          </If>
+          <If when={here() && !online()}>
+            <ActionButton testID={`machine-${name()}-reconnect`} label="Reconnect" kind="neutral" size={size()} onPress={connect} />
+          </If>
+          <ActionButton testID={`machine-${name()}-forget`} label="Forget…" kind="ghost" size={size()} onPress={() => confirm.set(true)} />
         </View>
       </If>
 
-      <If when={online()}>
-        <View testID={`machine-${name()}-projects`} class="gap-1 border-t border-border pt-2">
-          <Mono size="xs" tone="subtext" bold>PROJECTS</Mono>
+      <If when={confirm()}>
+        <Banner
+          testID={`machine-${name()}-confirm`}
+          tone="red"
+          title={`Forget ${name()}?`}
+          message="You will have to pair it again."
+          actions={
+            <>
+              <ActionButton testID={`machine-${name()}-forget-no`} label="Cancel" kind="neutral" size="sm" onPress={() => confirm.set(false)} />
+              <ActionButton testID={`machine-${name()}-forget-yes`} label="Forget" kind="danger" size="sm" busy={busy()} onPress={() => void forget()} />
+            </>
+          }
+        />
+      </If>
+
+      <If
+        when={online()}
+        else={
+          <InsetCard testID={`machine-${name()}-card`} padded class="flex-row items-center gap-3">
+            <Label testID={`machine-${name()}-state`} size="sm" tone="muted" class="flex-1">{mutedLine()}</Label>
+            <ActionButton testID={`machine-${name()}-connect`} label={here() ? "Reconnect" : "Connect"} kind="neutral" size={props.touch ? "lg" : "md"} onPress={connect} />
+          </InsetCard>
+        }
+      >
+        <View testID={`machine-${name()}-projects`} class="flex-col gap-2">
           <If when={store.projects().length === 0}>
-            <Mono size="xs" tone="muted">No projects on this machine yet.</Mono>
+            <InsetCard padded>
+              <Label size="sm" tone="muted">No projects on this machine yet.</Label>
+            </InsetCard>
           </If>
           <Each of={store.projects()} key={(p) => p.name}>
-            {(p) => (
-              <View
-                testID={`project-${p().name}`}
-                role="button"
-                accessibilityLabel={`Open ${p().name}`}
-                onPress={() => openProject(p().name)}
-                class={`flex-row items-center gap-2 rounded-sm px-2 hover:bg-accent ${props.touch ? "h-11" : "h-7"}`}
-              >
-                <Mono tone={p().running ? "ok" : "muted"}>{p().running ? "●" : "○"}</Mono>
-                <Mono bold={p().running}>{p().name}</Mono>
-                <Mono size="xs" tone="muted" class="flex-1" truncate>{p().path}</Mono>
-                <Mono size="xs" tone={p().running ? "ok" : "muted"}>{p().running ? "team running" : "stopped"}</Mono>
-              </View>
-            )}
+            {(p) => <ProjectSection store={store} shell={props.shell} machine={name()} project={p()} touch={props.touch} />}
           </Each>
         </View>
       </If>
 
       <If when={error()}>
-        <Mono testID={`machine-${name()}-error`} size="xs" tone="error">{`✖ ${error()}`}</Mono>
+        <Label testID={`machine-${name()}-error`} size="sm" tone="red">{error()!}</Label>
       </If>
+    </View>
+  );
+}
+
+/** A project on the connected machine: section label (avatar, name, branch · N agents, ⊕, chevron) and its agents. */
+function ProjectSection(props: { store: Store; shell: ShellApi; machine: string; project: Project; touch: boolean }) {
+  const store = props.store;
+  const open = signal(true);
+  const dialog = signal<ConfirmSpec | null>(null);
+  const name = () => props.project.name;
+  const lines = () => agentLines(store, name());
+  const current = () => boardProject(store) === name();
+  const canAdd = () => current() && store.canAct() && store.supports("agent_add");
+
+  const openProject = () => {
+    void store.setProject(name()).catch(() => {});
+    props.shell.open({ kind: "project", name: name(), machine: props.machine });
+  };
+  const addSpec = (): ConfirmSpec => ({
+    title: `New agent in ${name()}`,
+    message: "Starts an agent on the host's team.",
+    confirmLabel: "Add",
+    fields: [
+      { id: "role", label: "Role", value: "worker", required: true },
+      { id: "harness", label: "Harness", placeholder: "claude" },
+    ],
+    run: async (v) => {
+      await store.agentAdd({ role: v.role.trim(), harness: v.harness.trim() || undefined });
+    },
+  });
+
+  return (
+    <View testID={`project-${name()}-section`} class="flex-col gap-1.5">
+      <View class="h-8 flex-row items-center gap-2">
+        <BaseButton
+          testID={`project-${name()}`}
+          accessibilityLabel={`Open ${name()}`}
+          onPress={openProject}
+          class={`flex-1 flex-row items-center gap-2 ${props.touch ? "min-h-11" : "min-h-7"}`}
+        >
+          <LetterAvatar name={name()} size={20} />
+          <Label tone="strong" medium>{name()}</Label>
+          <Label testID={`project-${name()}-meta`} size="sm" tone="faint" class="flex-1" truncate>{projectMeta(store, props.project, lines().length)}</Label>
+        </BaseButton>
+        <If when={canAdd()}>
+          <IconButton testID={`project-${name()}-add`} label={`Add an agent to ${name()}`} onPress={() => dialog.set(addSpec())}>
+            <View class="h-4 w-4 items-center justify-center rounded-full border-[1.5px] border-muted-foreground">
+              <Text class="font-sans text-[11px] leading-[12px] text-muted-foreground">+</Text>
+            </View>
+          </IconButton>
+        </If>
+        <IconButton testID={`project-${name()}-toggle`} label={open() ? `Collapse ${name()}` : `Expand ${name()}`} onPress={() => open.set(!open())}>
+          <Text class="font-sans text-[13px] leading-[16px] text-muted-foreground">{open() ? "⌄" : "›"}</Text>
+        </IconButton>
+      </View>
+      <If when={open()}>
+        <InsetCard testID={`project-${name()}-agents`}>
+          <If when={lines().length === 0}>
+            <View class="min-h-12 flex-row items-center px-3">
+              <Label size="sm" tone="muted">{props.project.running ? "No agents yet." : "The team is not running."}</Label>
+            </View>
+          </If>
+          <Each of={lines()} key={(l) => l.name}>
+            {(l, i) => (
+              <AgentLineRow
+                testID={`home-agent-${name()}-${l().name}`}
+                line={l()}
+                touch={props.touch}
+                last={i() === lines().length - 1}
+                onPress={() => props.shell.open({ kind: "agent", name: l().name, pane: l().pane?.id ?? null, project: name(), machine: props.machine })}
+              />
+            )}
+          </Each>
+        </InsetCard>
+      </If>
+      <ConfirmDialog testID={`project-${name()}-dialog`} spec={dialog()} onClose={() => dialog.set(null)} />
     </View>
   );
 }
