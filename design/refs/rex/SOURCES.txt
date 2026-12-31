@@ -1,0 +1,12 @@
+og.jpg  https://www.superlogical.com/rex/og.jpg
+hero-window.webp  https://www.superlogical.com/rex/hero-live/hero-window.webp
+hero-phone-dark.webp  https://www.superlogical.com/rex/hero-live/HeroPhoneLiveDark@4x.webp
+hero-phone.webp  https://www.superlogical.com/rex/hero-live/HeroPhoneLive.webp
+screenshot-mac.webp  https://www.superlogical.com/ScreenshotMac.webp
+capsules.webp  https://www.superlogical.com/rex-capsules/capsules@2x.webp?v=10
+ghostty-stack.webp  https://www.superlogical.com/GhosttyStack.webp
+rex-layer.webp  https://www.superlogical.com/RexLayer.webp
+twin-1.webp  https://www.superlogical.com/rex-twin/shots/1jx3349-light.webp
+twin-2.webp  https://www.superlogical.com/rex-twin/shots/k2w5nc-light.webp
+agents-at-work-poster.webp  https://www.superlogical.com/videos/agents-at-work/wide.webp
+every-machine-poster.webp  https://www.superlogical.com/videos/every-machine/poster-wide.webp
