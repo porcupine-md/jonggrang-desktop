@@ -163,17 +163,58 @@ export const RESOLVE_PRIORITY: Record<AgentStatus, number> = {
   unknown: 0,
 };
 
+/** What the resolver reads from a pane (structurally the store's `Pane`; src/ui
+ * does not import the store). 0.48 hosts send `program_status` and `unseen`. */
+export interface PaneStatusSource {
+  /** candi's pane agent (status from `pane.agent_status_changed`). */
+  agent?: { status?: string | null } | null;
+  /** 0.48 `pane_list` program_status: OSC 7501, the agent's status or the foreground process. */
+  program_status?: { state?: string | null; seen?: boolean | null; source?: string | null; kind?: string | null } | null;
+  /** 0.48: finished (done / error) and nobody looked yet; `mark_seen` clears it. */
+  unseen?: boolean | null;
+}
+
+/** The host's unseen flag for a pane: `unseen`, else `!program_status.seen`;
+ * null on a host before 0.48 (it says nothing). */
+export function paneUnseen(pane?: PaneStatusSource | null): boolean | null {
+  if (!pane) return null;
+  if (typeof pane.unseen === "boolean") return pane.unseen;
+  const seen = pane.program_status?.seen;
+  return typeof seen === "boolean" ? !seen : null;
+}
+
+/** A pane's own status, host first:
+ * 1. `program_status.state` when its source is the program itself (OSC 7501) or
+ *    its foreground process: the host's explicit answer beats every heuristic.
+ * 2. Source `agent` (or no program_status): the pane agent's status, which the
+ *    store keeps current from `pane.agent_status_changed` (the same source,
+ *    fresher than the last pane_list), else `program_status.state`.
+ * Then "done (unseen)": a done pane the host says was seen (`unseen` false) reads
+ * idle (the agent is back at its prompt; tokens.md §6). Error stays until it
+ * changes: a failure is never hidden. Hosts before 0.48 send no flag: done stays. */
+export function paneStatus(pane?: PaneStatusSource | null): AgentStatus {
+  if (!pane) return "unknown";
+  const ps = pane.program_status;
+  const host = agentStatus(ps?.state);
+  const agent = agentStatus(pane.agent?.status);
+  const explicit = !!ps && host !== "unknown" && (ps.source ?? "agent") !== "agent";
+  let s: AgentStatus = explicit ? host : agent !== "unknown" ? agent : host;
+  if (s === "done" && paneUnseen(pane) === false) s = "idle";
+  return s;
+}
+
 /** The one agent status every surface shows (sidebar, board, machines page, Inbox,
- * overlays). Merges the pane's program status (candi pane agent: done / working /
- * permission …) with the team's status (team_status agent: idle / working …),
- * the more urgent one winning by RESOLVE_PRIORITY; on a tie the pane wins.
+ * overlays). Merges the pane's status with the team's status (team_status agent:
+ * idle / working …), the more urgent one winning by RESOLVE_PRIORITY; on a tie
+ * the pane wins. Pass the pane itself (preferred: `paneStatus` reads the host's
+ * program_status and unseen flag) or, as before, a bare pane status string.
  * One exception: team_status "stopped" is final (the team stopped the agent, its
  * pane may still show the last program state), so it reads idle. */
-export function resolveAgentStatus(paneStatus?: string | null, teamStatus?: string | null): AgentStatus {
+export function resolveAgentStatus(pane?: PaneStatusSource | string | null, teamStatus?: string | null): AgentStatus {
   if ((teamStatus ?? "").toLowerCase() === "stopped") return "idle";
-  const pane = agentStatus(paneStatus);
+  const p = typeof pane === "object" && pane !== null ? paneStatus(pane) : agentStatus(pane);
   const team = agentStatus(teamStatus);
-  return RESOLVE_PRIORITY[team] > RESOLVE_PRIORITY[pane] ? team : pane;
+  return RESOLVE_PRIORITY[team] > RESOLVE_PRIORITY[p] ? team : p;
 }
 
 export const STATUS_TABLES: Record<StatusVariant, Record<AgentStatus, StatusSpec>> = {

@@ -1,6 +1,8 @@
 // Activity (docs/design/README.md §5.2): a reverse-chronological feed of what
-// happened (agent status changes, task.*, review.*, lease.*), grouped by day,
-// filtered by kind, agent and project. A click opens the agent's pane or the
+// happened (agent status changes, task.*, review.*, lease.*, pane / process
+// events, host notify and confirms, ci.*), grouped by day, filtered by kind,
+// agent and project. Noisy pane events merge into one row (model.ts coalesce);
+// the Panes chip is off by default. A click opens the agent's pane or the
 // task (Board + task detail). History: since connect + `report` (⛔ G8),
 // loaded on first open.
 import { cleanup, effect, Scroll, signal, Text, untracked, View } from "nsh";
@@ -9,6 +11,7 @@ import { itemLabel, type ScreenProps } from "../types";
 import {
   activityFeed,
   clock,
+  DEFAULT_KINDS,
   distinct,
   FEED_KINDS,
   type FeedItem,
@@ -61,7 +64,7 @@ function FeedRow(props: { item: FeedItem; mobile: boolean; onPress: () => void }
 export function ActivityScreen(props: ScreenProps) {
   const store = props.store;
   const feed = activityFeed(store);
-  const kinds = signal<FeedKind[]>(FEED_KINDS.map((k) => k.id));
+  const kinds = signal<FeedKind[]>([...DEFAULT_KINDS]);
   const agent = signal<string | null>(null);
   const project = signal<string | null>(props.item.kind === "view" ? (props.item.project ?? null) : null);
   const now = signal(Date.now());
@@ -78,9 +81,10 @@ export function ActivityScreen(props: ScreenProps) {
   const visible = () => filterItems(feed.items(), { kinds: kinds(), agent: agent(), project: project() });
   const groups = () => groupByDay(visible(), now());
   const toggleKind = (k: FeedKind) => kinds.set(kinds().includes(k) ? kinds().filter((x) => x !== k) : [...kinds(), k]);
-  const filtered = () => kinds().length < FEED_KINDS.length || agent() !== null || project() !== null;
+  const sameKinds = (a: FeedKind[], b: FeedKind[]) => a.length === b.length && a.every((k) => b.includes(k));
+  const filtered = () => !sameKinds(kinds(), DEFAULT_KINDS) || agent() !== null || project() !== null;
   const resetFilters = () => {
-    kinds.set(FEED_KINDS.map((k) => k.id));
+    kinds.set([...DEFAULT_KINDS]);
     agent.set(null);
     project.set(null);
   };

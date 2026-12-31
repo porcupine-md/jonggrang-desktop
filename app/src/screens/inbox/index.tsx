@@ -14,6 +14,7 @@ import {
   groupRows,
   inboxCounts,
   inboxRows,
+  inboxState,
   markAllRead,
 } from "./model";
 
@@ -41,6 +42,61 @@ function useInboxEffects(store: Store) {
       // no notifications capability on this platform
     }
   });
+}
+
+/** Control-mode actions waiting for a confirm in candi on the host (host.confirm_pending). */
+function HostConfirms(props: { store: Store }) {
+  const st = inboxState(props.store);
+  const host = () => props.store.conn().machine ?? "the host";
+  return (
+    <If when={st.confirms().length > 0}>
+      <View testID="inbox-confirms" class="flex-col border-b border-border bg-status-warn/20 px-4 py-1">
+        <Each of={st.confirms()}>
+          {(c) => (
+            <View testID={`inbox-confirm-${c().id}`} class="h-7 flex-row items-center gap-2">
+              <Mono size="sm" tone="warn">◔</Mono>
+              <Mono size="xs" tone="text" truncate class="flex-1">
+                {`Waiting for confirm on ${host()}: ${c().tool}${c().why ? ` — ${c().why}` : ""}`}
+              </Mono>
+              <If when={c().client}>
+                <Mono size="2xs" tone="muted">{c().client!}</Mono>
+              </If>
+            </View>
+          )}
+        </Each>
+      </View>
+    </If>
+  );
+}
+
+/** The host's notify toasts nobody marked seen (host.notify; host.seen clears them). */
+function HostNotices(props: { store: Store }) {
+  const st = inboxState(props.store);
+  const fresh = () => st.notices().filter((n) => !n.seen);
+  const dismiss = () => {
+    st.notices.set(st.notices().map((n) => (n.seen ? n : { ...n, seen: true })));
+    if (props.store.online() && props.store.supports("mark_seen")) void props.store.markSeenHost({ notifications: true }).catch(() => {});
+  };
+  return (
+    <If when={fresh().length > 0}>
+      <View testID="inbox-notices" class="flex-col border-b border-border px-4 py-1">
+        <Each of={fresh()}>
+          {(n) => (
+            <View class="h-7 flex-row items-center gap-2">
+              <Mono size="sm" tone="info">•</Mono>
+              <Mono testID="inbox-notice" size="xs" tone="text" truncate class="flex-1">
+                {n().body ? `${n().title} — ${n().body}` : n().title}
+              </Mono>
+            </View>
+          )}
+        </Each>
+        <View class="flex-row">
+          <View class="flex-1" />
+          <Button testID="inbox-notices-dismiss" label="✓ Dismiss" size="sm" variant="ghost" onPress={dismiss} />
+        </View>
+      </View>
+    </If>
+  );
 }
 
 function SectionHeader(props: { bucket: Bucket; count: number; collapsed: boolean; onToggle: () => void; mobile: boolean }) {
@@ -100,6 +156,8 @@ export function InboxScreen(props: ScreenProps) {
           <Button testID="inbox-search" label="⌕" size="sm" variant="ghost" onPress={() => props.shell.openPalette()} />
         </If>
       </View>
+      <HostConfirms store={store} />
+      <HostNotices store={store} />
       <If
         when={rows().length > 0}
         else={

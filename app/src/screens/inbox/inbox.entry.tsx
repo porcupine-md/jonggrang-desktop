@@ -24,6 +24,14 @@ const shell: ShellApi = {
 const hooks: Record<string, () => void> = {
   "hook-block-w1": () => backend.emit({ type: "agent_status", pane: "w1:p2", status: "blocked" }),
   "hook-done-w2": () => backend.emit({ type: "agent_status", pane: "w1:p3", status: "done" }),
+  "hook-confirm-w2": () => backend.emit({ type: "host", what: "confirm_pending", raw: { id: "c1", tool: "pane_send", why: "type into a shell", pane: "w1:p3", client: "phone", secs: 60 } }),
+  "hook-resolve-w2": () => backend.emit({ type: "host", what: "confirm_resolved", raw: { id: "c1", tool: "pane_send", outcome: "confirmed" } }),
+  "hook-notify": () => backend.emit({ type: "host", what: "notify", raw: { title: "Build done", body: "all green", client: "ci" } }),
+  "hook-summary-w1": () => {
+    const a = backend.data.board.agents.find((x) => x.name === "worker-1")!;
+    Object.assign(a, { harness: "claude", model: "claude-sonnet-5-5", task: "openapi", usage: { input: 150000, output: 32400, tokens: 182400, cost_usd: 1.2 } });
+    backend.ledger("agent", "updated", undefined, "worker-1");
+  },
   "hook-text-w1": () => backend.setPaneText("w1:p2", "worker-1: allow rm -rf build/? (y/n)\n"),
   "hook-claude-w1": () =>
     backend.setPaneText(

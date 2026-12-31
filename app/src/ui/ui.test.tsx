@@ -1,6 +1,6 @@
 // UI kit: render + basic interactions, through the Gallery entry.
 import { expect, open, test } from "nsh/test";
-import { STATUS_PRIORITY, contextTone, worstStatus, MODE_HINTS, harnessTone, resolveAgentStatus } from "./tokens";
+import { STATUS_PRIORITY, contextTone, worstStatus, MODE_HINTS, harnessTone, paneStatus, paneUnseen, resolveAgentStatus } from "./tokens";
 
 const desktop = { width: 1200, height: 2400, platform: "linux" as const };
 
@@ -34,6 +34,34 @@ test("resolveAgentStatus: needs-you/blocked > working > done > idle, pane wins t
   expect(resolveAgentStatus(null, undefined)).toBe("unknown");
   // Tie: the pane's word wins.
   expect(resolveAgentStatus("blocked", "error")).toBe("blocked");
+});
+
+test("paneStatus: the host's program_status and unseen flag beat the heuristics", () => {
+  const ps = (state: string, source: string, seen = true) => ({ state, source, seen });
+  // OSC 7501 / process: the program's own answer wins over the pane agent's status.
+  expect(paneStatus({ agent: { status: "working" }, program_status: ps("blocked", "osc7501") })).toBe("blocked");
+  expect(paneStatus({ agent: { status: "idle" }, program_status: ps("working", "process") })).toBe("working");
+  // A shell pane with no agent: program_status is all there is.
+  expect(paneStatus({ program_status: ps("error", "osc7501", false), unseen: true })).toBe("error");
+  // Source agent: the pane agent status (kept fresh by agent_status events) wins.
+  expect(paneStatus({ agent: { status: "blocked" }, program_status: ps("working", "agent") })).toBe("blocked");
+  expect(paneStatus({ agent: {}, program_status: ps("working", "agent") })).toBe("working");
+  // done (unseen) comes from the host flag: once seen it reads idle; error stays.
+  expect(paneStatus({ agent: { status: "done" }, program_status: ps("done", "agent", false), unseen: true })).toBe("done");
+  expect(paneStatus({ agent: { status: "done" }, program_status: ps("done", "agent", true), unseen: false })).toBe("idle");
+  expect(paneStatus({ program_status: ps("error", "osc7501", true), unseen: false })).toBe("error");
+  // Hosts before 0.48 say nothing about seen: done stays done.
+  expect(paneStatus({ agent: { status: "done" } })).toBe("done");
+  expect(paneUnseen({ agent: { status: "done" } })).toBe(null);
+  expect(paneUnseen({ program_status: ps("done", "agent", false) })).toBe(true);
+  expect(paneUnseen({ unseen: false, program_status: ps("done", "agent", false) })).toBe(false);
+  expect(paneStatus(null)).toBe("unknown");
+  // resolveAgentStatus takes the pane and keeps the documented precedence.
+  const seenDone = { agent: { status: "done" }, program_status: ps("done", "agent"), unseen: false };
+  expect(resolveAgentStatus(seenDone, "working")).toBe("working");
+  expect(resolveAgentStatus(seenDone, "idle")).toBe("idle");
+  expect(resolveAgentStatus({ program_status: ps("blocked", "osc7501") }, "working")).toBe("blocked");
+  expect(resolveAgentStatus({ agent: { status: "working" } }, "stopped")).toBe("idle");
 });
 
 test("renders every component", async () => {

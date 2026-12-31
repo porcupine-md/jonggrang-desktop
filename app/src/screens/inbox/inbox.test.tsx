@@ -1,6 +1,6 @@
 // Inbox over the mock store: buckets, unread, desktop hover actions, mobile swipes. Toasts are the shell's (shell/shell.test.tsx).
 import { expect, open, test } from "nsh/test";
-import { isChromeLine, previewLine } from "./model";
+import { agentSummary, isChromeLine, previewLine, usageLabel } from "./model";
 
 const ENTRY = "./inbox.entry.tsx";
 
@@ -50,9 +50,45 @@ test("desktop: grouped rows, hover actions, open, approve", async () => {
   expect(app.texts("id:opened").join(" ")).toContain("agent:devbox:");
   expect(app.texts("id:opened").join(" ")).toContain("worker-2");
 
-  // Done → done badge.
+  // Done → done badge: "done (unseen)" is the host's unseen flag.
   await app.press("id:hook-done-w2");
   await app.waitFor("id:inbox-count-done");
+  expect(app.shows("id:inbox-row-worker-2-unread")).toBe(true);
+  // Mark read (mark_seen): the host says seen, so the agent is back at its prompt: idle.
+  await app.hover("id:inbox-row-worker-2");
+  await app.press("id:inbox-row-worker-2-read");
+  await app.waitUntil(() => !app.shows("id:inbox-count-done"));
+  expect(app.shows("id:inbox-row-worker-2-unread")).toBe(false);
+  const after = app.texts("id:inbox-list").join("|");
+  expect(after.indexOf("IDLE")).toBeLessThan(after.indexOf("worker-2"));
+});
+
+test("desktop: host confirms, notify toasts and the typed agent summary", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
+  await app.waitFor("id:inbox-row-worker-1");
+
+  // host.confirm_pending on worker-2's pane: a banner, and the row needs you.
+  await app.press("id:hook-confirm-w2");
+  await app.waitFor("id:inbox-confirms");
+  expect(app.texts("id:inbox-confirms").join(" ")).toContain("Waiting for confirm on devbox: pane_send");
+  await app.waitFor("id:inbox-section-needs");
+  expect(app.texts("id:inbox-row-worker-2-detail").join("")).toContain("waiting for confirm on host");
+  await app.press("id:hook-resolve-w2");
+  await app.waitUntil(() => !app.shows("id:inbox-confirms"));
+  expect(app.shows("id:inbox-section-needs")).toBe(false);
+
+  // host.notify: shown until dismissed.
+  await app.press("id:hook-notify");
+  await app.waitFor("id:inbox-notices");
+  expect(app.texts("id:inbox-notices").join(" ")).toContain("Build done — all green");
+  await app.press("id:inbox-notices-dismiss");
+  await app.waitUntil(() => !app.shows("id:inbox-notices"));
+
+  // AgentSummary: harness pill, model + usage, and the host-named task.
+  await app.press("id:hook-summary-w1");
+  await app.waitFor("id:inbox-row-worker-1-meta");
+  expect(app.texts("id:inbox-row-worker-1-meta").join("")).toBe("sonnet-5-5 · 182k tok · $1.20");
+  expect(app.texts("id:inbox-row-worker-1-harness").join("")).toBe("claude");
 });
 
 test("phone: two-line rows and swipe actions", async () => {
@@ -115,4 +151,15 @@ test("desktop: the row's preview line is the agent's message, not the status bar
   await app.press("id:hook-claude-w1");
   await app.waitUntil(() => app.texts("id:inbox-row-worker-1-detail").join("").includes("calculator tests pass"));
   expect(app.texts("id:inbox-row-worker-1-detail").join("")).not.toContain("bypass");
+});
+
+test("agentSummary reads 0.48 fields; usageLabel", () => {
+  const a = agentSummary({ id: "a2", name: "w", kind: "pi", usage: { input: 900, output: 200 }, task: "t1", model: 3 });
+  expect(a.harness).toBe("pi");
+  expect(a.task).toBe("t1");
+  expect(a.model).toBe(null);
+  expect(a.usage?.tokens).toBe(1100);
+  expect(usageLabel(a.usage)).toBe("1k tok");
+  expect(usageLabel({ tokens: 2_500_000, cost_usd: 12.5 })).toBe("2.5M tok · $12.50");
+  expect(usageLabel(null)).toBe("");
 });

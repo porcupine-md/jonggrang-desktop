@@ -3,8 +3,69 @@
 // manual unread marks, when a status change was seen). Nothing here is faked:
 // an age shows only for a change the app saw; the host sends no timestamps.
 import { signal, type Signal } from "nsh";
-import type { Agent, Pane, Store, TaskSummary } from "../../store";
+import type { Agent, JgEvent, Pane, Store, TaskSummary } from "../../store";
 import { resolveAgentStatus, type AgentStatus } from "../../ui";
+
+/** Tokens and cost an agent used (`AgentSummary.usage`, 0.48). */
+export interface AgentUsage {
+  input?: number;
+  output?: number;
+  cache_read?: number;
+  cache_write?: number;
+  tokens?: number;
+  /** US dollars; absent when the harness gives no cost. */
+  cost_usd?: number | null;
+}
+
+/** team_status agent as the 0.48 SDK types it (`AgentSummary`): the store's
+ * `Agent` plus the fields it passes through untyped. */
+export interface AgentSummary extends Agent {
+  pane?: string | null;
+  harness?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  profile?: string | null;
+  focus?: string | null;
+  /** Its current (claimed, running or waiting) task id. */
+  task?: string | null;
+  last_seen?: number | null;
+  usage?: AgentUsage | null;
+}
+
+const optStr = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
+const optNum = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/** Reads the typed fields off a team_status agent (untyped extras checked, never trusted). */
+export function agentSummary(a: Agent): AgentSummary {
+  const u = a.usage;
+  let usage: AgentUsage | null = null;
+  if (u && typeof u === "object") {
+    const r = u as Record<string, unknown>;
+    const tokens = optNum(r.tokens) ?? [r.input, r.output, r.cache_read, r.cache_write].reduce<number>((n, v) => n + (optNum(v) ?? 0), 0);
+    usage = { input: optNum(r.input) ?? undefined, output: optNum(r.output) ?? undefined, cache_read: optNum(r.cache_read) ?? undefined, cache_write: optNum(r.cache_write) ?? undefined, tokens, cost_usd: optNum(r.cost_usd) };
+  }
+  return {
+    ...a,
+    pane: optStr(a.pane),
+    harness: optStr(a.harness) ?? a.kind ?? null,
+    model: optStr(a.model),
+    effort: optStr(a.effort),
+    task: optStr(a.task),
+    last_seen: optNum(a.last_seen),
+    usage,
+  };
+}
+
+/** `182k tok · $1.20`; "" without usage. */
+export function usageLabel(u: AgentUsage | null | undefined): string {
+  if (!u || !u.tokens) return "";
+  const t = u.tokens;
+  const tok = t >= 1_000_000 ? `${(t / 1_000_000).toFixed(1)}M` : t >= 1000 ? `${Math.round(t / 1000)}k` : `${t}`;
+  return typeof u.cost_usd === "number" ? `${tok} tok · $${u.cost_usd.toFixed(2)}` : `${tok} tok`;
+}
+
+/** `claude-sonnet-5-5` → `sonnet-5-5` (the harness pill says claude). */
+const shortModel = (m: string) => m.replace(/^claude-/, "");
 
 /** Inbox buckets, in display order. Pinned rows sit above all of them. */
 export type Bucket = "pinned" | "needs" | "approval" | "working" | "done" | "idle";
@@ -40,7 +101,11 @@ export interface InboxRow {
   project: string | null;
   machine: string | null;
   pane: Pane | null;
-  agent: Agent | null;
+  agent: AgentSummary | null;
+  /** The agent's harness (claude, pi, codex …), null for a task row. */
+  harness: string | null;
+  /** Line 1 extras: model and usage (`sonnet-5-5 · 182k tok · $1.20`). */
+  meta: string;
   /** The agent's task in approval (Approve action), or the row's task. */
   approvalTask: TaskSummary | null;
   /** Line 2: blocked reason / last output line / task title. */
@@ -60,6 +125,62 @@ export interface InboxState {
   seen: Signal<Record<string, [AgentStatus, number]>>;
   /** The same map, updated at once (the signal follows a microtask later). */
   seenNow: Record<string, [AgentStatus, number]>;
+  /** Control-mode actions waiting for the user's confirm on the host (host.confirm_pending). */
+  confirms: Signal<HostConfirm[]>;
+  /** The host's notify toasts since connect, newest first (host.notify). */
+  notices: Signal<HostNotice[]>;
+}
+
+/** A pending confirm on the host (`host.confirm_pending`, removed by `host.confirm_resolved`). */
+export interface HostConfirm {
+  id: string;
+  tool: string;
+  why: string | null;
+  pane: string | null;
+  client: string | null;
+  /** Epoch ms it times out, when the host said. */
+  until: number | null;
+}
+
+/** A host notify toast (`host.notify`); `seen` from `host.seen` with notifications. */
+export interface HostNotice {
+  key: string;
+  title: string;
+  body: string | null;
+  client: string | null;
+  at: number;
+  seen: boolean;
+}
+
+/** Most notices kept. */
+export const NOTICE_MAX = 20;
+
+/** Applies host.* events to the Inbox state (pure over the signals; tests call it). */
+export function applyHostEvents(st: InboxState, events: JgEvent[], receivedAt = Date.now()): void {
+  let confirms = st.confirms();
+  let notices = st.notices();
+  const before = [confirms, notices];
+  for (const e of events) {
+    if (e.type !== "host") continue;
+    const raw = e.raw ?? {};
+    const at = optNum(raw.at_ms) ?? receivedAt;
+    if (e.what === "confirm_pending") {
+      const id = optStr(raw.id);
+      if (!id || confirms.some((c) => c.id === id)) continue;
+      const secs = optNum(raw.secs);
+      confirms = [...confirms, { id, tool: optStr(raw.tool) ?? "action", why: optStr(raw.why), pane: optStr(raw.pane), client: optStr(raw.client), until: secs !== null ? at + secs * 1000 : null }];
+    } else if (e.what === "confirm_resolved") {
+      const id = optStr(raw.id);
+      confirms = confirms.filter((c) => c.id !== id);
+    } else if (e.what === "notify") {
+      const n: HostNotice = { key: `${at}:${notices.length}:${optStr(raw.title) ?? ""}`, title: optStr(raw.title) ?? "Notification", body: optStr(raw.body), client: optStr(raw.client), at, seen: false };
+      notices = [n, ...notices].slice(0, NOTICE_MAX);
+    } else if (e.what === "seen" && raw.notifications === true) {
+      notices = notices.map((n) => (n.at <= at && !n.seen ? { ...n, seen: true } : n));
+    }
+  }
+  if (confirms !== before[0]) st.confirms.set(confirms);
+  if (notices !== before[1]) st.notices.set(notices);
 }
 
 const states = new WeakMap<Store, InboxState>();
@@ -67,8 +188,18 @@ const states = new WeakMap<Store, InboxState>();
 export function inboxState(store: Store): InboxState {
   let s = states.get(store);
   if (!s) {
-    s = { pinned: signal<string[]>([]), forcedUnread: signal<string[]>([]), seen: signal<Record<string, [AgentStatus, number]>>({}), seenNow: {} };
+    s = {
+      pinned: signal<string[]>([]),
+      forcedUnread: signal<string[]>([]),
+      seen: signal<Record<string, [AgentStatus, number]>>({}),
+      seenNow: {},
+      confirms: signal<HostConfirm[]>([]),
+      notices: signal<HostNotice[]>([]),
+    };
     states.set(store, s);
+    const st = s;
+    // Follow host.* for the store's life (replays its recent batches first).
+    store.onEvents((events, at) => applyHostEvents(st, events, at));
   }
   return s;
 }
@@ -140,14 +271,24 @@ export function projectName(store: Store): string | null {
   return store.projects().find((p) => p.path === path || p.name === path)?.name ?? path ?? null;
 }
 
-/** The pane that shows `agent`, if any. */
-export function paneOf(store: Store, agent: string): Pane | null {
-  return store.panes().find((p) => p.agent?.name === agent) ?? null;
+/** The pane that shows `agent`, if any: the one team_status names (0.48 `pane`), else by agent name. */
+export function paneOf(store: Store, agent: string | Agent): Pane | null {
+  const panes = store.panes();
+  if (typeof agent !== "string") {
+    const id = optStr(agent.pane);
+    const byId = id ? panes.find((p) => p.id === id) : undefined;
+    if (byId) return byId;
+    agent = agent.name;
+  }
+  const name = agent;
+  return panes.find((p) => p.agent?.name === name) ?? null;
 }
 
+/** Forced by hand, else the pane is unseen: the host's flag (0.48 `unseen`,
+ * cleared by mark_seen) or the app-side unread set (store.unseenPanes has both). */
 export function isUnread(store: Store, name: string, pane: Pane | null): boolean {
   if (inboxState(store).forcedUnread().includes(name)) return true;
-  return pane ? store.unread().includes(pane.id) : false;
+  return pane ? store.unseenPanes().includes(pane.id) : false;
 }
 
 /** Every row, sorted by bucket, then most recent change, then name. */
@@ -162,23 +303,37 @@ export function inboxRows(store: Store): InboxRow[] {
   const texts = store.paneText();
   const rows: InboxRow[] = [];
 
-  for (const a of store.agents()) {
-    const pane = paneOf(store, a.name);
-    const status = resolveAgentStatus(pane?.agent?.status, a.status);
+  for (const raw of store.agents()) {
+    const a = agentSummary(raw);
+    const pane = paneOf(store, a);
+    const status = resolveAgentStatus(pane, a.status);
     const approvalTask = reviews.find((t) => t.assignee === a.name) ?? null;
-    const task = tasks.find((t) => t.assignee === a.name && t.status !== "done" && t.status !== "cancelled");
+    // The host names the agent's current task (0.48); older hosts: guess by assignee.
+    const task = a.task
+      ? (tasks.find((t) => t.id === a.task) ?? { id: a.task, title: "" })
+      : tasks.find((t) => t.assignee === a.name && t.status !== "done" && t.status !== "cancelled");
+    const taskLabel = task ? (task.title ? `${task.id}: ${task.title}` : task.id) : "";
     const out = previewLine(pane ? texts[pane.id] : undefined);
-    const detail = isNeedsYou(status) ? out || STATUS_WORD[status] : out || (task ? `${task.id}: ${task.title}` : "");
+    const confirm = pane ? st.confirms().find((c) => c.pane === pane.id) : undefined;
+    const detail = confirm
+      ? `waiting for confirm on host: ${confirm.tool}${confirm.why ? ` (${confirm.why})` : ""}`
+      : isNeedsYou(status)
+        ? out || STATUS_WORD[status]
+        : out || taskLabel;
+    const meta = [a.model ? shortModel(a.model) : "", usageLabel(a.usage)].filter(Boolean).join(" · ");
     rows.push({
       key: `agent:${a.name}`,
       kind: "agent",
-      bucket: pinned.includes(a.name) ? "pinned" : bucketOf(status),
+      // A confirm waiting on the host for this agent's pane needs the user too.
+      bucket: pinned.includes(a.name) ? "pinned" : confirm ? "needs" : bucketOf(status),
       name: a.name,
       status,
       project,
       machine,
       pane,
       agent: a,
+      harness: a.harness ?? null,
+      meta,
       approvalTask,
       detail,
       unread: isUnread(store, a.name, pane),
@@ -197,6 +352,8 @@ export function inboxRows(store: Store): InboxRow[] {
       machine,
       pane: null,
       agent: null,
+      harness: null,
+      meta: "",
       approvalTask: t,
       detail: t.assignee ? `${t.assignee} · ready for review` : "ready for review",
       unread: false,
@@ -231,7 +388,7 @@ export function groupRows(rows: InboxRow[]): { bucket: Bucket; rows: InboxRow[] 
 export function inboxCounts(store: Store): { needs: number; done: number; working: number; approval: number } {
   const rows = inboxRows(store).filter((r) => r.kind === "agent");
   return {
-    needs: rows.filter((r) => isNeedsYou(r.status)).length,
+    needs: rows.filter((r) => isNeedsYou(r.status) || r.bucket === "needs").length,
     done: rows.filter((r) => r.status === "done" && r.unread).length,
     working: rows.filter((r) => r.status === "working").length,
     approval: store.reviews().length,
@@ -247,8 +404,8 @@ export function observeStatuses(store: Store, now = Date.now()): { name: string;
   const changed: { name: string; status: AgentStatus }[] = [];
   let dirty = false;
   for (const a of store.agents()) {
-    const pane = paneOf(store, a.name);
-    const status = resolveAgentStatus(pane?.agent?.status, a.status);
+    const pane = paneOf(store, a);
+    const status = resolveAgentStatus(pane, a.status);
     const old = prev[a.name];
     if (old && old[0] === status) {
       next[a.name] = old;
@@ -304,5 +461,5 @@ export function togglePin(store: Store, row: InboxRow): void {
 export function markAllRead(store: Store): void {
   const st = inboxState(store);
   st.forcedUnread.set([]);
-  for (const id of store.unread()) store.markSeen(id);
+  for (const id of store.unseenPanes()) store.markSeen(id);
 }

@@ -1,7 +1,9 @@
 // Activity feed model (docs/design/README.md §5.2, screens.md §2 "Activity view").
 //
 // The feed is what the app saw since it connected (agent status changes,
-// task.*, review.*, lease.*, agent.*) plus `report` task history (⛔ G8: no
+// task.*, review.*, lease.*, agent.*; 0.48: pane.program_status_changed,
+// pane.process / title / cwd / output, host.notify / confirm_*, ci.* and
+// notify.*) plus `report` task history (⛔ G8: no
 // history call for candi events). One feed per store, kept for the app's
 // life, so leaving and re-opening the view keeps its items.
 //
@@ -12,20 +14,34 @@
 // created later still replays the store's ring buffer of recent batches.
 // `unseen` counts live items that arrived since the view last showed them:
 // the sidebar's Activity unread dot.
+//
+// Grouping: noisy pane events (pane.output at up to 4/s, title churn from
+// harness spinners, cwd) carry a `group` key; a new one within COALESCE_MS of
+// the last item of the same group replaces it and bumps its count ("×12")
+// instead of adding a row, and never counts toward `unseen`.
 
 import { signal } from "nsh";
 import type { JgEvent, Store } from "../../store";
 import { agentStatus, BOARD_STATUS, TASK_STATUS, type AgentStatus, type TaskStatus, type Tone } from "../../ui";
 
 /** The feed's filter kinds (the header chips). */
-export type FeedKind = "agent" | "task" | "review" | "lease";
+export type FeedKind = "agent" | "task" | "review" | "lease" | "pane" | "ci" | "notify";
 
 export const FEED_KINDS: { id: FeedKind; label: string }[] = [
   { id: "agent", label: "Agents" },
   { id: "task", label: "Tasks" },
   { id: "review", label: "Reviews" },
   { id: "lease", label: "Leases" },
+  { id: "pane", label: "Panes" },
+  { id: "ci", label: "CI" },
+  { id: "notify", label: "Notify" },
 ];
+
+/** Kinds shown when the view opens: pane noise (output, titles) is opt-in. */
+export const DEFAULT_KINDS: FeedKind[] = ["agent", "task", "review", "lease", "ci", "notify"];
+
+/** A grouped event within this long of its group's last item merges into it. */
+export const COALESCE_MS = 60_000;
 
 /** One row of the feed. */
 export interface FeedItem {
@@ -42,6 +58,10 @@ export interface FeedItem {
   pane: string | null;
   /** live: seen since connect; report: from `report` history. */
   source: "live" | "report";
+  /** Coalescing key (noisy pane events); null: never merged. */
+  group?: string | null;
+  /** Events merged into this row (1 when alone). */
+  count?: number;
 }
 
 /** Most items kept (oldest dropped). */
@@ -137,8 +157,135 @@ export function storeContext(store: Store): FeedContext {
 let nextId = 0;
 const newId = (prefix: string) => `${prefix}${++nextId}`;
 
+/** An `at_ms` field: epoch ms as given (parseTime would read a small number as seconds). */
+const msTime = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : parseTime(v));
+
+const short = (s: string, n = 60) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/** The pane's agent name, else `pane <id>`. */
+function paneWho(ctx: FeedContext, pane: string): { label: string; agent: string | null; project: string | null } {
+  const who = ctx.paneAgent(pane);
+  return who ? { label: who.name, agent: who.name, project: who.project } : { label: `pane ${pane}`, agent: null, project: null };
+}
+
+const PROGRAM_SOURCE: Record<string, string> = { osc7501: "program", process: "process", agent: "agent" };
+
+/** pane.* (0.48: program_status_changed, process, title, cwd, output). */
+function describePane(e: Extract<JgEvent, { type: "pane_change" }>, ctx: FeedContext, now: number): FeedItem | null {
+  if (!e.pane) return null;
+  const raw = isObj(e.raw) ? e.raw : {};
+  const who = paneWho(ctx, e.pane);
+  const at = msTime(raw.at_ms) ?? parseTime(raw.at) ?? now;
+  const base = { id: newId("live-"), at, agent: who.agent, project: projectName(e.project) ?? projectName(who.project), task: null, pane: e.pane, source: "live" as const };
+  switch (e.what) {
+    case "program_status_changed": {
+      const ps = isObj(raw.program_status) ? raw.program_status : {};
+      const s = agentStatus(str(ps.state));
+      const spec = BOARD_STATUS[s];
+      const msg = str(ps.msg);
+      const src = PROGRAM_SOURCE[str(ps.source) ?? ""] ?? str(ps.source);
+      const progress = typeof ps.progress === "number" ? ` ${Math.round(ps.progress)}%` : "";
+      const text = `${who.label} ${AGENT_PHRASE[s]}${progress}${msg ? `: ${short(msg)}` : ""}${src && src !== "agent" ? ` (${src})` : ""}`;
+      // Progress updates of one pane merge; a state change is its own row.
+      const group = s === "working" && progress ? `progress:${e.pane}` : null;
+      return { ...base, kind: who.agent ? "agent" : "pane", glyph: spec.glyph, tone: spec.tone, text, group };
+    }
+    case "process": {
+      const name = str(raw.name) ?? str(raw.cmdline) ?? "a program";
+      const exited = str(raw.state) === "exited";
+      const code = typeof raw.exit_code === "number" ? ` (exit ${raw.exit_code})` : "";
+      return { ...base, kind: "pane", glyph: exited ? "■" : "▶", tone: exited ? "muted" : "info", text: `${who.label} ${exited ? "exited" : "started"} ${short(name, 40)}${code}`, group: null };
+    }
+    case "title": {
+      const title = str(raw.title);
+      if (!title) return null;
+      return { ...base, kind: "pane", glyph: "✎", tone: "muted", text: `${who.label} title: ${short(title)}`, group: `title:${e.pane}` };
+    }
+    case "cwd": {
+      const cwd = str(raw.cwd);
+      if (!cwd) return null;
+      return { ...base, kind: "pane", glyph: "⌂", tone: "muted", text: `${who.label} in ${short(cwd)}`, group: `cwd:${e.pane}` };
+    }
+    case "output":
+      return { ...base, kind: "pane", glyph: "›", tone: "muted", text: `${who.label} printed output`, group: `output:${e.pane}` };
+  }
+  return null;
+}
+
+const CONFIRM_OUTCOME: Record<string, [string, string, Tone]> = {
+  confirmed: ["confirmed", "✔", "ok"],
+  confirmed_kind: ["confirmed (for this kind)", "✔", "ok"],
+  denied: ["denied", "✖", "error"],
+  timed_out: ["timed out", "⊘", "muted"],
+};
+
+/** host.notify / host.confirm_* (host.seen is bookkeeping: not shown). */
+function describeHost(e: Extract<JgEvent, { type: "host" }>, ctx: FeedContext, now: number): FeedItem | null {
+  const raw = isObj(e.raw) ? e.raw : {};
+  const at = msTime(raw.at_ms) ?? now;
+  const pane = str(raw.pane);
+  const who = pane ? ctx.paneAgent(pane) : null;
+  const base = { id: newId("live-"), at, kind: "notify" as const, agent: who?.name ?? null, project: projectName(ctx.project()), task: null, pane, source: "live" as const, group: null };
+  const tool = str(raw.tool) ?? "action";
+  switch (e.what) {
+    case "notify": {
+      const title = str(raw.title) ?? "notification";
+      const body = str(raw.body);
+      return { ...base, glyph: "•", tone: "info", text: body ? `${title}: ${short(body)}` : title };
+    }
+    case "confirm_pending": {
+      const why = str(raw.why);
+      return { ...base, glyph: "◔", tone: "warn", text: `waiting for confirm on host: ${tool}${who ? ` in ${who.name}` : ""}${why ? ` (${short(why, 40)})` : ""}` };
+    }
+    case "confirm_resolved": {
+      const [word, glyph, tone] = CONFIRM_OUTCOME[str(raw.outcome) ?? ""] ?? [str(raw.outcome) ?? "resolved", "·", "muted" as Tone];
+      return { ...base, glyph, tone, text: `${tool} ${word} on host` };
+    }
+  }
+  return null;
+}
+
+/** ci.* and notify.* (ledger kinds the bridge passes as `unknown`; also any ledger-shaped event). */
+function describeCi(kind: string, raw: Record<string, unknown>, ctx: FeedContext, now: number): FeedItem | null {
+  const data = isObj(raw.data) ? raw.data : raw;
+  const at = parseTime(raw.at) ?? now;
+  const project = projectName(str(raw.project)) ?? projectName(ctx.project());
+  const task = str(raw.task) ?? str(data.task);
+  const base = { id: newId("live-"), at, agent: null, project, task, pane: null, source: "live" as const, group: null };
+  const sha = str(data.sha);
+  const on = [str(data.branch), sha ? sha.slice(0, 7) : null].filter(Boolean).join(" @ ");
+  const wf = str(data.workflow) ?? "CI";
+  switch (kind) {
+    case "ci.run": {
+      const conclusion = (str(data.conclusion) ?? "").toLowerCase();
+      const ok = conclusion === "success";
+      const bad = ["failure", "failed", "timed_out", "cancelled", "startup_failure"].includes(conclusion);
+      return { ...base, kind: "ci", glyph: ok ? "✔" : bad ? "✖" : "◐", tone: ok ? "ok" : bad ? "error" : "info", text: `${wf} ${conclusion || "running"}${on ? ` on ${on}` : ""}` };
+    }
+    case "ci.failed":
+      return { ...base, kind: "ci", glyph: "✖", tone: "error", text: `${wf} failed${on ? ` on ${on}` : ""}` };
+    case "ci.watch":
+      return { ...base, kind: "ci", glyph: "◌", tone: "muted", text: `watching CI${on ? ` for ${on}` : ""}` };
+    case "ci.settled":
+      return { ...base, kind: "ci", glyph: "●", tone: "muted", text: `CI settled${on ? ` for ${on}` : ""}` };
+    case "ci.fix":
+      return { ...base, kind: "ci", glyph: "○", tone: "accent", text: `fix task added for ${wf}${task ? `: ${task}` : ""}` };
+    case "ci.limit":
+      return { ...base, kind: "ci", glyph: "⚠", tone: "warn", text: `CI fix limit reached${on ? ` on ${on}` : ""}` };
+    case "notify.sent": {
+      const title = str(data.title) ?? "notification sent";
+      return { ...base, kind: "notify", glyph: "•", tone: "info", text: title };
+    }
+  }
+  if (kind.startsWith("ci.")) return { ...base, kind: "ci", glyph: "·", tone: "muted", text: kind };
+  return null;
+}
+
 /** One decoded event → a feed row, or null for events the feed does not show. */
 export function describeEvent(e: JgEvent, ctx: FeedContext, now = Date.now()): FeedItem | null {
+  if (e.type === "pane_change") return describePane(e, ctx, now);
+  if (e.type === "host") return describeHost(e, ctx, now);
+  if (e.type === "unknown") return describeCi(e.kind, isObj(e.raw) ? e.raw : {}, ctx, now);
   if (e.type === "agent_status") {
     if (!e.pane) return null;
     const who = ctx.paneAgent(e.pane);
@@ -310,6 +457,20 @@ export function distinct(items: readonly FeedItem[], key: "agent" | "project"): 
   return [...set].sort();
 }
 
+/** `item` merged into the latest row of its group (within COALESCE_MS), or null. */
+export function coalesce(items: readonly FeedItem[], item: FeedItem): FeedItem | null {
+  if (!item.group) return null;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const x = items[i];
+    if (x.group !== item.group) continue;
+    if (item.at - x.at > COALESCE_MS) return null;
+    const count = (x.count ?? 1) + 1;
+    const base = item.text.replace(/ ×\d+$/, "");
+    return { ...item, id: x.id, count, text: `${base} ×${count}` };
+  }
+  return null;
+}
+
 // ---------------------------------------------------------------- the feed
 
 export type Feed = ReturnType<typeof createFeed>;
@@ -330,13 +491,27 @@ export function createFeed(store: Store, max = FEED_MAX) {
   }
 
   function record(events: JgEvent[], receivedAt = Date.now()): void {
-    const out: FeedItem[] = [];
+    const fresh: FeedItem[] = [];
+    let list = items();
+    let merged = false;
     for (const e of events) {
       const item = describeEvent(e, ctx, receivedAt);
-      if (item) out.push(item);
+      if (!item) continue;
+      const out = coalesce([...list, ...fresh], item);
+      if (out) {
+        // Merged into an earlier row (in the feed or this batch).
+        const i = fresh.findIndex((x) => x.id === out.id);
+        if (i >= 0) fresh[i] = out;
+        else {
+          list = list.map((x) => (x.id === out.id ? out : x));
+          merged = true;
+        }
+      } else fresh.push(item);
     }
-    add(out);
-    if (out.length > 0) unseen.set(unseen() + out.length);
+    if (merged) items.set(list);
+    add(fresh);
+    const counted = fresh.filter((i) => !i.group).length;
+    if (counted > 0) unseen.set(unseen() + counted);
   }
 
   // Follow the store's loop for the app's life (replays its buffer first).

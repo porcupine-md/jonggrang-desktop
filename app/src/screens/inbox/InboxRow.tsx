@@ -5,7 +5,7 @@ import { signal, Text, View } from "nsh";
 import { Menu, type MenuItem } from "nsh/desktop";
 import type { PanEvent } from "nsh";
 import type { Store } from "../../store";
-import { Badge, Button, ContextMeter, Mono, StatusGlyph, TaskGlyph, TEXT_SIZE } from "../../ui";
+import { Badge, Button, ContextMeter, harnessTone, Mono, StatusGlyph, TaskGlyph, TEXT_SIZE } from "../../ui";
 import type { ShellApi } from "../types";
 import { ageLabel, type InboxRow, isNeedsYou, markRead, toggleRead, togglePin } from "./model";
 
@@ -125,6 +125,12 @@ export function DesktopRow(props: RowProps) {
       <Mono size="sm" tone={r().kind === "task" ? "text" : "agent"} class="w-32" truncate>{r().name}</Mono>
       <Mono size="xs" tone="muted" class="w-32" truncate>{where()}</Mono>
       <Mono testID={`${rowId(r())}-detail`} size="xs" tone="muted" class="flex-1" truncate>{r().detail}</Mono>
+      <If when={r().harness}>
+        <Badge testID={`${rowId(r())}-harness`} label={r().harness!} tone={harnessTone(r().harness!)} />
+      </If>
+      <If when={r().meta}>
+        <Mono testID={`${rowId(r())}-meta`} size="xs" tone="muted" truncate>{r().meta}</Mono>
+      </If>
       <If when={r().contextUsed !== null && r().status === "working"}>
         <ContextMeter used={r().contextUsed!} />
       </If>
@@ -175,6 +181,9 @@ export function MobileRow(props: RowProps) {
           <Mono size="sm" tone="muted" truncate>{`· ${r().project}`}</Mono>
         </If>
         <View class="flex-1" />
+        <If when={r().meta}>
+          <Mono testID={`${rowId(r())}-meta`} size="2xs" tone="muted" truncate>{r().meta}</Mono>
+        </If>
         <Mono size="xs" tone="muted">{ageLabel(r().since, props.now)}</Mono>
         <UnreadDot row={r()} />
       </View>
