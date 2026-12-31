@@ -2,9 +2,10 @@
 // in the store yet, so those actions are hidden (design principle 7).
 import { effect, Scroll, signal, View } from "nsh";
 import type { Store } from "../../store";
-import { Badge, Button, CONNECTION_STATUS, ContextMeter, Mono, StatusGlyph, TaskGlyph, TONE_TEXT } from "../../ui";
+import { Badge, Button, ConfirmDialog, type ConfirmSpec, CONNECTION_STATUS, ContextMeter, Mono, StatusGlyph, TaskGlyph, TONE_TEXT } from "../../ui";
 import type { ScreenProps } from "../types";
-import { agentStatusOf, connLine, machineConn, modePill, pairingLine } from "./model";
+import { agentStatusOf, connLine, grantLine, hostRows, machineConn, modePill, oldHostHint, pairingLine } from "./model";
+import { canManageSessions, createSessionSpec, killSessionSpec, renameSessionSpec } from "./sessions";
 
 export function MachinePage(props: ScreenProps) {
   const project = () => (props.item.kind === "project" ? props.item : null);
@@ -43,6 +44,10 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
   const pill = () => modePill(here() ? (store.mode() ?? saved()?.mode) : saved()?.mode);
   const confirm = signal(false);
   const error = signal<string | null>(null);
+  const dialog = signal<ConfirmSpec | null>(null);
+  const host = () => (online() ? store.hostInfo() : null);
+  const hint = () => (online() ? oldHostHint(store.grant(), store.supports, store.hostInfo()?.version) : null);
+  const manage = () => canManageSessions(store);
 
   effect(() => {
     if (online()) store.loadSessions().catch(() => {});
@@ -86,6 +91,29 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
             <Mono tone="muted">{`${props.machine} is not paired.`}</Mono>
           </If>
           <If when={online()}>
+            <If when={hint()}>
+              <Mono testID="machine-page-old-host" size="xs" tone="warn">{`⚠ ${hint()}`}</Mono>
+            </If>
+            <If when={host() || store.grant()}>
+              <Section title="HOST" testID="machine-page-host">
+                <Each of={host() ? hostRows(host()!) : []} key={(r) => r.label}>
+                  {(r) => (
+                    <View testID={`machine-host-${r().label}`} class="min-h-6 flex-row items-center gap-2">
+                      <Mono size="xs" tone="muted" class="w-24">{r().label}</Mono>
+                      <Mono size="xs" class="flex-1" truncate>{r().value}</Mono>
+                    </View>
+                  )}
+                </Each>
+                <If when={store.grant()}>
+                  {(g) => (
+                    <View testID="machine-host-grant" class="min-h-6 flex-row items-center gap-2">
+                      <Mono size="xs" tone="muted" class="w-24">granted</Mono>
+                      <Mono size="xs" class="flex-1" truncate>{grantLine(g())}</Mono>
+                    </View>
+                  )}
+                </If>
+              </Section>
+            </If>
             <Section title="PROJECTS" testID="machine-page-projects">
               <If when={store.projects().length === 0}>
                 <Mono size="xs" tone="muted">No projects on this machine yet.</Mono>
@@ -104,10 +132,18 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
             </Section>
             <If when={store.sessions()}>
               {(s) => (
-                <Section title="SESSIONS" testID="machine-page-sessions">
+                <Section
+                  title="SESSIONS"
+                  testID="machine-page-sessions"
+                  trailing={
+                    <If when={manage()}>
+                      <Button testID="session-new" label="＋ New session" variant="ghost" size={size()} onPress={() => dialog.set(createSessionSpec(store))} />
+                    </If>
+                  }
+                >
                   <Each of={s().sessions} key={(x) => x.name}>
                     {(x) => (
-                      <View class="h-7 flex-row items-center gap-2">
+                      <View testID={`session-${x().name}`} class={`flex-row items-center gap-2 ${touch() ? "min-h-11" : "min-h-7"}`}>
                         <Mono tone={x().running ? "ok" : "muted"}>{x().running ? "●" : "○"}</Mono>
                         <Mono>{x().name}</Mono>
                         <If when={x().name === store.session()}>
@@ -116,7 +152,27 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
                         <If when={x().default}>
                           <Mono size="xs" tone="muted">default</Mono>
                         </If>
-                        <Mono size="xs" tone="muted">{x().running ? "running" : "stopped"}</Mono>
+                        <Mono size="xs" tone="muted" class="flex-1">{x().running ? "running" : "stopped"}</Mono>
+                        <If when={manage()}>
+                          <Button
+                            testID={`session-${x().name}-rename`}
+                            label="Rename…"
+                            variant="ghost"
+                            size={size()}
+                            busy={store.pending().includes(`sessionRename:${x().name}`)}
+                            onPress={() => dialog.set(renameSessionSpec(store, x().name))}
+                          />
+                          <If when={x().running}>
+                            <Button
+                              testID={`session-${x().name}-kill`}
+                              label="Kill…"
+                              variant="ghost"
+                              size={size()}
+                              busy={store.pending().includes(`sessionKill:${x().name}`)}
+                              onPress={() => dialog.set(killSessionSpec(store, x().name))}
+                            />
+                          </If>
+                        </If>
                       </View>
                     )}
                   </Each>
@@ -146,6 +202,7 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
           </If>
         </View>
       </Scroll>
+      <ConfirmDialog testID="session-dialog" spec={dialog()} onClose={() => dialog.set(null)} />
     </View>
   );
 }

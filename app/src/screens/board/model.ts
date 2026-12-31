@@ -2,7 +2,7 @@
 // status groups (README §5.3 / §6.3 order), counts, progress, filtering and
 // an app-side log of changes seen since the screen opened (screens.md §3:
 // there is no "last N ledger events" call, so the log is only what we saw).
-import type { Agent, Board, Lease, TaskSummary } from "../../store";
+import type { Agent, Board, LaneStatus, Lease, ReviewQueue, TaskSummary } from "../../store";
 import type { AgentStatus, TaskStatus } from "../../ui";
 
 const KNOWN: TaskStatus[] = ["done", "running", "claimed", "waiting", "approval", "review", "blocked", "ready", "queued", "cancelled"];
@@ -121,3 +121,26 @@ export function diffBoards(prev: Board | null, next: Board | null): Omit<LogEntr
 
 /** The log keeps this many lines (newest first). */
 export const LOG_MAX = 200;
+
+/** One row of the Reviews section. `lanes` is empty on a host without review_list. */
+export interface ReviewRow {
+  id: string;
+  title: string;
+  assignee: string | null;
+  lanes: LaneStatus[];
+}
+
+/**
+ * The review queue: review_list's approvals when the host has it (0.48), else
+ * the approval tasks of the older `reviews` call.
+ */
+export function reviewRows(queue: ReviewQueue | null, fallback: readonly TaskSummary[]): ReviewRow[] {
+  if (queue) return queue.approvals.map((a) => ({ id: a.task, title: a.title, assignee: a.assignee ?? null, lanes: a.lanes }));
+  return fallback.map((t) => ({ id: t.id, title: t.title, assignee: t.assignee ?? null, lanes: [] }));
+}
+
+/** A lane as text: `✔ code`, `◇ code · reviewer`, `◇ security · unclaimed`. */
+export function laneLine(l: LaneStatus): string {
+  if (l.approved) return `✔ ${l.lane}${l.reviewer ? ` · ${l.reviewer}` : ""}`;
+  return `◇ ${l.lane} · ${l.reviewer ?? "unclaimed"}`;
+}

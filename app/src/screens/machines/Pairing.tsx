@@ -3,9 +3,9 @@
 // scanner widget, so mobile pastes the link too (bridge/API_GAPS.txt).
 import { signal, View } from "nsh";
 import { Input, OtpInput } from "nsh/base";
-import type { Machine, PairOffer, Store } from "../../store";
-import { Badge, Button, Mono, SegmentedControl, TEXT_SIZE } from "../../ui";
-import { cleanCode, day, isPairUri, pairedLine } from "./model";
+import type { Machine, PairHandle, PairOffer, PairRequest, PairStep, Store } from "../../store";
+import { Badge, Button, Mono, SegmentedControl, TEXT_SIZE, TONE_TEXT } from "../../ui";
+import { cleanCode, day, isPairUri, pairedLine, pairStepLine } from "./model";
 
 type Method = "link" | "ticket" | "lite";
 
@@ -42,6 +42,12 @@ export function Pairing(props: PairingProps) {
   const error = signal<string | null>(null);
   const result = signal<Machine | null>(null);
   const offer = signal<PairOffer | null>(null);
+  /** The latest step of the pairing in progress (or of the last one, when it ended declined/expired). */
+  const step = signal<PairStep | null>(null);
+  const cancelled = signal(false);
+  let handle: PairHandle | null = null;
+  /** Bumped per attempt so steps of an abandoned pairing are ignored. */
+  let attempt = 0;
 
   const inspect = async (text: string) => {
     link.set(text);
@@ -66,28 +72,58 @@ export function Pairing(props: PairingProps) {
     }
   };
 
+  const request = (): PairRequest => {
+    const n = name().trim() || undefined;
+    switch (method()) {
+      case "link":
+        return { uri: link().trim(), name: n };
+      case "ticket":
+        return { ticket: ticket().trim(), code: cleanCode(code()), name: n };
+      case "lite":
+        return { addr: addr().trim(), host_id: hostId().trim(), code: cleanCode(code()), name: n };
+    }
+  };
+
   const pair = async () => {
     if (!ready() || busy()) return;
     busy.set(true);
     error.set(null);
     result.set(null);
-    const n = name().trim() || undefined;
+    step.set(null);
+    cancelled.set(false);
+    const mine = ++attempt;
+    // The first step may arrive synchronously, before the handle is returned.
+    const h = props.store.pairWithProgress(request(), (s) => {
+      if (attempt === mine) step.set(s);
+    });
+    handle = h;
     try {
-      const s = props.store;
-      const m =
-        method() === "link"
-          ? await s.pairUri(link().trim(), n)
-          : method() === "ticket"
-            ? await s.pair(ticket().trim(), cleanCode(code()), n)
-            : await s.pairLite(addr().trim(), hostId().trim(), cleanCode(code()), n);
+      const m = await h.done;
       result.set(m);
       code.set("");
+      step.set(null);
       props.onPaired?.(m);
     } catch (e) {
-      error.set(e instanceof Error ? e.message : String(e));
+      const msg = e instanceof Error ? e.message : String(e);
+      if (cancelled()) step.set(null);
+      // A declined or expired step already says why; anything else is an error line.
+      else if (step()?.step !== "denied" && step()?.step !== "expired") error.set(msg);
     } finally {
+      if (handle === h) handle = null;
       busy.set(false);
     }
+  };
+
+  /** Gives up the pairing in progress (the host's request lapses). */
+  const cancelPairing = () => {
+    if (!handle) return;
+    cancelled.set(true);
+    handle.cancel();
+  };
+
+  const stepView = () => {
+    const s = step();
+    return s && (busy() || s.step === "denied" || s.step === "expired") ? pairStepLine(s) : null;
   };
 
   const size = () => (props.touch ? "lg" : "md");
@@ -97,7 +133,10 @@ export function Pairing(props: PairingProps) {
       <View class="flex-row items-center justify-between">
         <Mono bold size="base">Pair a machine</Mono>
         <If when={props.onCancel}>
-          <Button testID="pair-cancel" label="Cancel" variant="ghost" size="sm" onPress={props.onCancel} />
+          <Button testID="pair-cancel" label="Cancel" variant="ghost" size="sm" onPress={() => {
+            cancelPairing();
+            props.onCancel?.();
+          }} />
         </If>
       </View>
       <Mono size="xs" tone="muted">
@@ -186,9 +225,20 @@ export function Pairing(props: PairingProps) {
       <View class="flex-row items-center gap-3">
         <Button testID="pair-submit" label="Pair" variant="primary" size={size()} disabled={!ready()} busy={busy()} onPress={() => void pair()} />
         <If when={busy()}>
-          <Mono testID="pair-waiting" size="xs" tone="info">◌ Waiting for approval on the host…</Mono>
+          <Button testID="pair-stop" label="Cancel" variant="ghost" size={size()} onPress={cancelPairing} />
         </If>
       </View>
+      <If when={stepView()}>
+        {(v) => (
+          <View testID="pair-progress" class="flex-row items-center gap-2">
+            <Mono size="xs" class={TONE_TEXT[v().tone]}>{v().glyph}</Mono>
+            <Mono testID={`pair-step-${step()?.step ?? "none"}`} size="xs" class={TONE_TEXT[v().tone]}>{v().text}</Mono>
+          </View>
+        )}
+      </If>
+      <If when={cancelled() && !busy()}>
+        <Mono testID="pair-cancelled" size="xs" tone="muted">Pairing cancelled.</Mono>
+      </If>
       <If when={error()}>
         <Mono testID="pair-error" size="xs" tone="error">{`✖ ${error()}`}</Mono>
       </If>

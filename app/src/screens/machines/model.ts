@@ -1,6 +1,6 @@
 // Pure helpers of the machines screens: connection state per machine, dates,
 // pairing input parsing. No UI here, so they are easy to test.
-import type { ConnState, Machine, Mode } from "../../store";
+import type { ConnState, Grant, HostInfo, Machine, Mode, PairStep } from "../../store";
 import { resolveAgentStatus, type AgentStatus, type ConnectionStatus, type Tone } from "../../ui";
 
 /** The §6 connection status of `machine` given the store's one connection. */
@@ -93,4 +93,70 @@ export function pairedLine(m: Machine): string {
 export function agentStatusOf(status?: string | null, paneStatus?: string | null): AgentStatus {
   if ((status ?? "") === "" && (paneStatus ?? "") === "") return "idle";
   return resolveAgentStatus(paneStatus, status);
+}
+
+/** Uptime in seconds → `3d 4h`, `5h 12m`, `7m`; null when unknown. */
+export function uptime(secs: number | null | undefined): string | null {
+  if (secs == null || secs < 0) return null;
+  const d = Math.floor(secs / 86400);
+  const h = Math.floor((secs % 86400) / 3600);
+  const m = Math.floor((secs % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m`;
+}
+
+/** host_info as label/value rows for the machine page (missing fields are left out). */
+export function hostRows(h: HostInfo): { label: string; value: string }[] {
+  const rows = [
+    { label: "host", value: h.host },
+    { label: "jonggrang", value: h.version },
+    { label: "os", value: [h.os, h.arch].filter(Boolean).join(" ") },
+    { label: "uptime", value: uptime(h.uptime_secs) ?? "" },
+  ];
+  return rows.filter((r) => r.value !== "");
+}
+
+/** The granted mode line: `full`, `control · session main · projects app, web`. */
+export function grantLine(g: Grant): string {
+  const parts: string[] = [g.mode];
+  if (g.session) parts.push(`session ${g.session}`);
+  if (g.sessions && g.sessions.length) parts.push(`sessions ${g.sessions.join(", ")}`);
+  if (g.projects && g.projects.length) parts.push(`projects ${g.projects.join(", ")}`);
+  return parts.join(" · ");
+}
+
+/** 0.48 tools the live features need; a host that lacks any of them is older. */
+export const LIVE_TOOLS = ["host_info", "layout_get", "mark_seen"];
+
+/**
+ * The "update the host" hint, or null. An older (0.47) host grants nothing at
+ * initialize and does not list the 0.48 tools.
+ */
+export function oldHostHint(grant: Grant | null, supports: (tool: string) => boolean, version?: string | null): string | null {
+  const missing = grant === null || LIVE_TOOLS.some((t) => !supports(t));
+  if (!missing) return null;
+  const v = version && !version.startsWith("0.48") ? version : "0.47";
+  return `host is on ${v}, update for live panes`;
+}
+
+/** A pairing step as a glyph, tone and line (the pairing sheet's progress row). */
+export function pairStepLine(s: PairStep): { glyph: string; tone: Tone; text: string } {
+  switch (s.step) {
+    case "connecting":
+      return { glyph: "◌", tone: "info", text: "Connecting to the host…" };
+    case "waiting_for_approval":
+      return { glyph: "◌", tone: "info", text: "Waiting for approval on the host…" };
+    case "approved":
+      return { glyph: "●", tone: "ok", text: "Approved" };
+    case "denied":
+      return { glyph: "✖", tone: "error", text: `Declined on the host${s.reason ? `: ${s.reason}` : ""}` };
+    case "expired":
+      return { glyph: "⊘", tone: "warn", text: `Code expired${s.reason ? `: ${s.reason}` : ""}` };
+  }
+}
+
+/** Session names: letters, digits, `-` and `_`, as the host accepts. */
+export function validSessionName(name: string): boolean {
+  return /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name.trim());
 }

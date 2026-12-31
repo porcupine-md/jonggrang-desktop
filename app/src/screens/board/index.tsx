@@ -28,7 +28,7 @@ import {
 } from "../../ui";
 import type { ScreenProps } from "../types";
 import * as A from "./actions";
-import { counts, diffBoards, groupTasks, LOG_MAX, progress, taskStatus, type GroupId, type LogEntry } from "./model";
+import { counts, diffBoards, groupTasks, laneLine, LOG_MAX, progress, reviewRows, taskStatus, type GroupId, type LogEntry } from "./model";
 import { TaskDetail } from "./TaskDetail";
 
 
@@ -75,11 +75,14 @@ export function BoardScreen(props: ScreenProps) {
   const taskOf = (agent: string) =>
     store.tasks().find((t) => t.assignee === agent && t.status !== "done" && t.status !== "cancelled")?.id ?? null;
   const prog = () => progress(store.tasks());
+  /** The review queue from review_list (0.48), else the older approval list. */
+  const reviews = () => reviewRows(store.reviewQueue(), store.reviews());
+  const reviewers = () => store.reviewQueue()?.reviewers ?? [];
 
   const segments = () => [
     { id: "tasks", label: "Tasks", badge: store.tasks().length },
     { id: "agents", label: "Agents", badge: store.agents().length },
-    { id: "reviews", label: "Reviews", badge: store.reviews().length, badgeTone: store.reviews().length ? ("review" as const) : ("muted" as const) },
+    { id: "reviews", label: "Reviews", badge: reviews().length, badgeTone: reviews().length ? ("review" as const) : ("muted" as const) },
     { id: "leases", label: "Leases" },
     { id: "log", label: "Log" },
   ];
@@ -258,8 +261,8 @@ export function BoardScreen(props: ScreenProps) {
 
   const reviewList = (
     <Scroll testID="board-reviews" class="flex-1">
-      <If when={store.reviews().length > 0} else={<EmptyState glyph="◇" title="Nothing to review" message="Tasks awaiting approval show here." />}>
-        <Each of={store.reviews()}>
+      <If when={reviews().length > 0} else={<EmptyState glyph="◇" title="Nothing to review" message="Tasks awaiting approval show here." />}>
+        <Each of={reviews()} key={(r) => r.id}>
           {(t) => (
             <View testID={`board-review-${t().id}`} class="flex-row flex-wrap items-center gap-2 border-b border-border px-3 py-2">
               <TaskGlyph status="approval" />
@@ -268,6 +271,11 @@ export function BoardScreen(props: ScreenProps) {
               <If when={t().assignee}>
                 <Mono size="xs" tone="agent">{t().assignee!}</Mono>
               </If>
+              <Each of={t().lanes} key={(l) => l.lane}>
+                {(l) => (
+                  <Mono testID={`board-review-${t().id}-lane-${l().lane}`} size="xs" tone={l().approved ? "ok" : "review"}>{laneLine(l())}</Mono>
+                )}
+              </Each>
               <If when={store.canAct()}>
                 <Button testID={`board-review-${t().id}-reject`} label="Reject…" variant="outline" size={mobile() ? "md" : "sm"} onPress={() => run(A.rejectTask(store, t().id))} />
                 <Button testID={`board-review-${t().id}-approve`} label="Approve" variant="primary" size={mobile() ? "md" : "sm"} onPress={() => run(A.approveTask(store, t().id))} />
@@ -275,6 +283,21 @@ export function BoardScreen(props: ScreenProps) {
             </View>
           )}
         </Each>
+      </If>
+      <If when={reviewers().length > 0}>
+        <View testID="board-reviewers" class="gap-1 px-3 py-2">
+          <Mono size="xs" tone="subtext" bold>REVIEWERS</Mono>
+          <Each of={reviewers()} key={(r) => r.id}>
+            {(r) => (
+              <View testID={`board-reviewer-${r().name}`} class="min-h-6 flex-row items-center gap-2">
+                <StatusGlyph status={resolveAgentStatus(null, r().status)} />
+                <Mono size="xs" tone="agent">{r().name}</Mono>
+                <Mono size="xs" tone="muted">{`lane ${r().lane}`}</Mono>
+                <Mono size="xs" tone="subtext" class="flex-1" truncate>{r().task ?? ""}</Mono>
+              </View>
+            )}
+          </Each>
+        </View>
       </If>
     </Scroll>
   );

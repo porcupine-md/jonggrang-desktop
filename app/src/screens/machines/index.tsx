@@ -2,3 +2,4 @@
 export { MachinesScreen } from "./MachinesScreen";
 export { MachinePage } from "./MachinePage";
 export { Pairing, type PairingProps } from "./Pairing";
+export { canManageSessions, createSessionSpec, killSessionSpec, renameSessionSpec } from "./sessions";

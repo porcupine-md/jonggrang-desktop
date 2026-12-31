@@ -30,6 +30,13 @@ test("machine page: projects, sessions, disconnect", async () => {
   expect(joined(app, "id:harness-current")).toBe("machine:devbox");
   await app.waitFor("id:machine-page-sessions");
   expect(joined(app, "id:machine-page-projects")).toContain("app");
+  await app.waitFor("id:machine-host-jonggrang");
+  expect(joined(app, "id:machine-host-host")).toContain("devbox");
+  expect(joined(app, "id:machine-host-jonggrang")).toContain("0.48.0");
+  expect(joined(app, "id:machine-host-os")).toContain("linux x86_64");
+  expect(joined(app, "id:machine-host-uptime")).toContain("3d 4h");
+  expect(joined(app, "id:machine-host-grant")).toContain("full · session main");
+  expect(app.shows("id:machine-page-old-host")).toBe(false);
   expect(joined(app, "id:machine-page-pairing")).toContain("mode full");
   await app.press("id:machine-page-disconnect");
   await app.waitFor("id:machine-page-connect");
@@ -46,7 +53,8 @@ test("pairs by ticket and code, waiting for approval, then lists it", async () =
   await app.type("id:pair-code", "ABCD2345");
   await app.type("id:pair-name", "mbp");
   await app.press("id:pair-submit");
-  await app.waitFor("id:pair-waiting");
+  await app.waitFor("id:pair-step-waiting_for_approval");
+  expect(app.shows("id:pair-stop")).toBe(true);
   await app.waitFor("id:machine-mbp");
   expect(app.shows("id:pairing")).toBe(false);
 });
@@ -62,15 +70,87 @@ test("pairs from a jonggrang://pair link and shows a refusal", async () => {
   await app.type("id:pair-name", "phone-host");
   await app.press("id:pair-submit");
   await app.waitFor("id:machine-phone-host");
-  // A refused code shows the host's text.
-  await app.press("id:harness-fail-pair");
+  // A declined code shows the host's reason.
+  await app.press("id:harness-deny-pair");
   await app.press("id:machines-pair");
   await app.press("text:Ticket + code");
   await app.type("id:pair-ticket", "jgt1zz");
   await app.type("id:pair-code", "BAD00000");
   await app.press("id:pair-submit");
-  await app.waitFor("id:pair-error");
-  expect(joined(app, "id:pair-error")).toContain("pairing code expired");
+  await app.waitFor("id:pair-step-denied");
+  expect(joined(app, "id:pair-progress")).toContain("Declined on the host");
+  expect(joined(app, "id:pair-progress")).toContain("wrong or used code");
+  expect(app.shows("id:pair-error")).toBe(false);
+});
+
+test("pairing progress: expired code, and Cancel while waiting", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 900, platform: "linux" });
+  await app.waitFor("id:machines-pair");
+  await app.press("id:harness-expire-pair");
+  await app.press("id:machines-pair");
+  await app.press("text:Ticket + code");
+  await app.type("id:pair-ticket", "jgt1abcdef");
+  await app.type("id:pair-code", "OLD00000");
+  await app.press("id:pair-submit");
+  await app.waitFor("id:pair-step-expired");
+  expect(joined(app, "id:pair-progress")).toContain("Code expired");
+  // Try again and give up while the host has not answered.
+  await app.press("id:pair-submit");
+  await app.waitFor("id:pair-step-waiting_for_approval");
+  await app.press("id:pair-stop");
+  await app.waitFor("id:pair-cancelled");
+  expect(app.shows("id:pair-progress")).toBe(false);
+  expect(app.shows("id:pair-error")).toBe(false);
+  expect(app.shows("id:pairing")).toBe(true);
+});
+
+test("sessions: create, rename and kill (confirmed) on the machine page", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 900, platform: "linux" });
+  await app.waitFor("id:machine-devbox-connect");
+  await app.press("id:machine-devbox-connect");
+  await app.waitFor("id:machine-devbox-open");
+  await app.press("id:machine-devbox-open");
+  await app.waitFor("id:session-new");
+  await app.press("id:session-new");
+  await app.waitFor("id:session-dialog");
+  await app.type("id:session-dialog-field-name", "work");
+  await app.press("id:session-dialog-confirm");
+  await app.waitFor("id:session-work");
+  expect(joined(app, "id:session-work")).toContain("running");
+  // Rename work → ops.
+  await app.press("id:session-work-rename");
+  await app.waitFor("id:session-dialog-field-name");
+  expect(app.value("id:session-dialog-field-name")).toBe("work");
+  await app.clear("id:session-dialog-field-name");
+  await app.type("id:session-dialog-field-name", "ops");
+  await app.press("id:session-dialog-confirm");
+  await app.waitFor("id:session-ops");
+  expect(app.shows("id:session-work")).toBe(false);
+  // Kill asks first; Cancel keeps it running.
+  await app.press("id:session-ops-kill");
+  await app.waitFor("id:session-dialog-title");
+  expect(joined(app, "id:session-dialog-title")).toContain("Kill session ops?");
+  await app.press("id:session-dialog-cancel");
+  expect(joined(app, "id:session-ops")).toContain("running");
+  await app.press("id:session-ops-kill");
+  await app.waitFor("id:session-dialog-confirm");
+  await app.press("id:session-dialog-confirm");
+  await app.waitUntil(() => joined(app, "id:session-ops").includes("stopped"));
+  expect(app.shows("id:session-ops-kill")).toBe(false);
+});
+
+test("an older host: update hint, no host info, no session actions", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 900, platform: "linux" });
+  await app.waitFor("id:harness-old-host");
+  await app.press("id:harness-old-host");
+  await app.press("id:machine-devbox-connect");
+  await app.waitFor("id:machine-devbox-open");
+  await app.press("id:machine-devbox-open");
+  await app.waitFor("id:machine-page-old-host");
+  expect(joined(app, "id:machine-page-old-host")).toContain("host is on 0.47, update for live panes");
+  await app.waitFor("id:machine-page-sessions");
+  expect(app.shows("id:machine-page-host")).toBe(false);
+  expect(app.shows("id:session-new")).toBe(false);
 });
 
 test("forget asks first, then removes the machine; no machines shows pairing", async () => {

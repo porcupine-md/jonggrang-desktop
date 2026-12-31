@@ -3,7 +3,7 @@
 // leases, the log, filtering and read-only mode. Plus the pure model.
 import { expect, open, test } from "nsh/test";
 import type { Board } from "../../store";
-import { counts, diffBoards, groupTasks, progress, taskStatus } from "./model";
+import { counts, diffBoards, groupTasks, laneLine, progress, reviewRows, taskStatus } from "./model";
 
 const ENTRY = "./board.entry.tsx";
 const DESKTOP = { width: 1400, height: 900, platform: "linux" as const };
@@ -35,6 +35,17 @@ test("model: statuses, groups in spec order, progress, counts, filter", () => {
   expect(counts(b.tasks).find((c) => c.status === "approval")!.n).toBe(1);
   expect(groupTasks(b, "src/d").flatMap((x) => x.items.map((i) => i.task.id))).toEqual(["d"]);
   expect(groupTasks(b, "w1").flatMap((x) => x.items.map((i) => i.task.id))).toEqual(["d"]);
+});
+
+test("model: review rows from review_list, else the approval tasks; lane lines", () => {
+  const queue = {
+    approvals: [{ task: "a", title: "A", assignee: "w1", lanes: [{ lane: "code", approved: true, reviewer: "rev" }, { lane: "security", approved: false }] }],
+    reviewers: [],
+  };
+  const rows = reviewRows(queue, [{ id: "x", title: "X", status: "approval" }]);
+  expect(rows.map((r) => r.id)).toEqual(["a"]);
+  expect(rows[0].lanes.map(laneLine)).toEqual(["✔ code · rev", "◇ security · unclaimed"]);
+  expect(reviewRows(null, [{ id: "x", title: "X", status: "approval" }])).toEqual([{ id: "x", title: "X", assignee: null, lanes: [] }]);
 });
 
 test("model: board diffs become log lines", () => {
@@ -150,6 +161,10 @@ test("desktop: add task, filter, agents and reviews sections", async () => {
 
   await app.press("id:board-section-reviews");
   expect(app.shows("id:board-review-api-auth")).toBe(true);
+  // The queue comes from review_list: each approval shows its lanes (no reviewer on this team).
+  await app.waitFor("id:board-review-api-auth-lane-code");
+  expect(app.texts("id:board-review-api-auth-lane-code").join(" ")).toContain("◇ code · unclaimed");
+  expect(app.shows("id:board-reviewers")).toBe(false);
   await app.press("id:board-section-leases");
   expect(app.texts("id:board-leases").join(" ")).toContain("src/login/**");
 });
@@ -175,4 +190,13 @@ test("read-only: every action is hidden", async () => {
   await app.waitFor("id:task-detail");
   expect(app.shows("id:detail-approve")).toBe(false);
   expect(app.shows("id:detail-cancel")).toBe(false);
+});
+
+test("reviews: an older host without review_list falls back to the approval tasks", async () => {
+  const app = await open("./board.oldhost.entry.tsx", DESKTOP);
+  await app.waitFor("id:board-task-api-auth");
+  await app.press("id:board-section-reviews");
+  await app.waitFor("id:board-review-api-auth");
+  expect(app.shows("id:board-review-api-auth-lane-code")).toBe(false);
+  expect(app.shows("id:board-reviewers")).toBe(false);
 });

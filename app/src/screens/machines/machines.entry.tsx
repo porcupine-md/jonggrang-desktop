@@ -2,14 +2,30 @@
 // shell that records navigation (machines.test.tsx).
 import { mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { MockBackend, mockData, setStore } from "../../store";
+import { MOCK_TOOLS, MockBackend, mockData, setStore, type PairRequest } from "../../store";
 import { itemKey, type LayoutClass, type NavItem, type ShellApi } from "../types";
 import { MachinePage, MachinesScreen } from "./index";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 50, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 50 };
 const backend = new MockBackend(mockData());
-backend.latency = 150; // long enough for the test to see "waiting for approval"
+backend.latency = 150;
+backend.pairStepMs = 400; // long enough for the test to see "waiting for approval" and press Cancel
 const store = setStore(backend, FAST);
+
+// The mock declines code "bad" and expires "old"; a typed code is 8 upper-case
+// characters, so the harness picks the outcome of the next pairing instead.
+const outcome = signal<"approve" | "deny" | "expire">("approve");
+const pairWithProgress = backend.pairWithProgress.bind(backend);
+backend.pairWithProgress = (how: PairRequest, onStep) => {
+  const o = outcome();
+  const code = o === "deny" ? "bad" : o === "expire" ? "old" : null;
+  return pairWithProgress(code && "code" in how ? { ...how, code } : how, onStep);
+};
+/** Acts like a 0.47 host: no grant at initialize, no 0.48 tools. */
+const oldHost = () => {
+  backend.grantValue = null;
+  backend.tools = MOCK_TOOLS.filter((t) => !["host_info", "layout_get", "mark_seen", "split_resize", "review_list", "session_create", "session_rename", "session_kill"].includes(t));
+};
 
 const current = signal<NavItem>({ kind: "view", view: "machines" });
 const layout = signal<LayoutClass>("desktop");
@@ -29,8 +45,14 @@ function Harness() {
         <View testID="harness-mobile" role="button" onPress={() => layout.set(layout() === "mobile" ? "desktop" : "mobile")}>
           <Text class="text-foreground">{layout()}</Text>
         </View>
-        <View testID="harness-fail-pair" role="button" onPress={() => (backend.failures.pair = "pairing code expired")}>
-          <Text class="text-foreground">fail</Text>
+        <View testID="harness-deny-pair" role="button" onPress={() => outcome.set("deny")}>
+          <Text class="text-foreground">deny</Text>
+        </View>
+        <View testID="harness-expire-pair" role="button" onPress={() => outcome.set("expire")}>
+          <Text class="text-foreground">expire</Text>
+        </View>
+        <View testID="harness-old-host" role="button" onPress={oldHost}>
+          <Text class="text-foreground">old host</Text>
         </View>
         <View testID="harness-home" role="button" onPress={() => shell.back()}>
           <Text class="text-foreground">home</Text>
