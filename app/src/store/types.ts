@@ -176,6 +176,33 @@ export interface Pane {
   kind?: string | null;
   project?: string | null;
   agent?: PaneAgent | null;
+  /** 0.48: what the pane's program says (OSC 7501, agent status or foreground process). */
+  program_status?: ProgramStatus | null;
+  /** 0.48: finished or done/error and nobody looked yet; `markSeen` clears it. */
+  unseen?: boolean;
+  /** 0.48: the foreground program other than the shell. */
+  process?: PaneProcess | null;
+}
+
+/** `pane_list`'s program_status (0.48). */
+export interface ProgramStatus {
+  /** idle, working, blocked, done, error or unknown. */
+  state: string;
+  seen: boolean;
+  /** osc7501, agent or process. */
+  source: string;
+  /** permission, question or auth (blocked). */
+  kind?: string | null;
+  msg?: string | null;
+  /** 0..100 */
+  progress?: number | null;
+  app?: string | null;
+}
+
+export interface PaneProcess {
+  pid: number;
+  name: string;
+  cmdline: string;
 }
 
 export type CandiAction = "created" | "closed" | "focused" | "renamed" | (string & {});
@@ -203,6 +230,23 @@ export type JgEvent =
     }
   | { type: "output_matched"; pane?: string | null; workspace?: string | null; project?: string | null }
   | {
+      /** 0.48: pane.program_status_changed, pane.title, pane.cwd, pane.process, pane.output. */
+      type: "pane_change";
+      what: "program_status_changed" | "title" | "cwd" | "process" | "output" | (string & {});
+      pane?: string | null;
+      tab?: string | null;
+      workspace?: string | null;
+      project?: string | null;
+      raw?: Record<string, unknown>;
+    }
+  | { type: "layout"; tab?: string | null; workspace?: string | null; project?: string | null; raw?: Record<string, unknown> }
+  | {
+      /** 0.48: host.notify, host.seen, host.confirm_pending, host.confirm_resolved. */
+      type: "host";
+      what: "notify" | "seen" | "confirm_pending" | "confirm_resolved" | (string & {});
+      raw?: Record<string, unknown>;
+    }
+  | {
       type: "ledger";
       family: "task" | "review" | "agent" | "lease" | "operator";
       action: string;
@@ -213,6 +257,8 @@ export type JgEvent =
       task?: string | null;
       agent?: string | null;
       data?: unknown;
+      /** 0.48: data.delta, the state the write left behind. */
+      delta?: LedgerDelta | null;
     }
   | { type: "unknown"; kind: string; raw?: unknown };
 
@@ -249,3 +295,305 @@ export interface AgentAddInput {
 export type ZoomMode = "toggle" | "on" | "off";
 export type LayoutPreset = "rows" | "columns" | "grid" | "main-top" | "main-left";
 export type BoardPlacement = "right" | "bottom" | "none";
+
+/** 0.48 ledger delta (`data.delta`): `task: null` means deleted. */
+export interface LedgerDelta {
+  task?: { id: string; title: string; status?: string | null; assignee?: string | null; role?: string | null; paths: string[]; deps: string[]; updated_at?: string | null } | null;
+  leases?: { glob: string; holder?: string | null; acquired_at?: string | null }[] | null;
+  agent?: { id: string; name: string; role?: string | null; kind?: string | null; status?: string | null; pane_id?: string | null; context_used?: number | null; last_seen?: number | null } | null;
+}
+
+// --- 0.48: pane stream ---
+
+export interface PaneCursor {
+  x: number;
+  y: number;
+  visible: boolean;
+  shape?: number;
+}
+
+/** One event of a live pane watch (`Backend.paneStream`). */
+export type PaneStreamEvent =
+  | {
+      /** First: render at this size. `screen` and `scrollback` are ANSI rows joined by `\n`. */
+      type: "snapshot";
+      cols: number;
+      rows: number;
+      alternate_screen?: boolean;
+      cursor?: PaneCursor | null;
+      scrollback: string;
+      screen: string;
+      title?: string | null;
+    }
+  /** Raw output (VT sequences) right after the snapshot. */
+  | { type: "data"; text: string }
+  | { type: "resize"; cols: number; rows: number }
+  /** Last events: the pane is gone / this viewer fell behind (watch again) / the stream ended. */
+  | { type: "exit" }
+  | { type: "lagged" }
+  | { type: "end" }
+  /** Last event; `unsupported: …` from a host before 0.48 (poll paneReadAnsi). */
+  | { type: "error"; message: string };
+
+export interface PaneReadOptions {
+  lines?: number;
+  /** Lines back from the end: pages through history. */
+  offset?: number;
+  screen?: boolean;
+  /** Keep colours as ANSI escapes. */
+  ansi?: boolean;
+}
+
+/** `pane_keys` names (`Jg.keyNames()`). */
+export interface KeyNames {
+  names: string[];
+  modifiers: string[];
+}
+
+export interface MarkSeenInput {
+  pane?: string;
+  workspace?: string;
+  all?: boolean;
+  notifications?: boolean;
+}
+
+// --- 0.48: layout ---
+
+export interface LayoutNode {
+  /** split or pane */
+  type: "split" | "pane" | (string & {});
+  pane?: string | null;
+  /** right (side by side) or down (stacked). */
+  direction?: "right" | "down" | (string & {}) | null;
+  /** First child's share, 0.1..0.9. */
+  ratio?: number | null;
+  children?: LayoutNode[];
+}
+
+export interface LayoutInfo {
+  tab: string;
+  workspace?: string | null;
+  label?: string | null;
+  focused_pane?: string | null;
+  zoomed?: string | null;
+  panes: string[];
+  root: LayoutNode;
+  preset?: { preset?: string | null; board?: string | null; [extra: string]: unknown } | null;
+}
+
+// --- 0.48: files and git ---
+
+export interface FileEntry {
+  path: string;
+  name: string;
+  type: "file" | "dir" | "symlink" | (string & {});
+  size?: number | null;
+  mtime?: number | null;
+  /** git's two-letter status (" M", "??"). */
+  git?: string | null;
+  git_changed?: boolean;
+}
+
+export interface FileList {
+  path: string;
+  depth: number;
+  total: number;
+  offset: number;
+  entries: FileEntry[];
+  next_offset?: number | null;
+  capped?: boolean;
+}
+
+export interface FilesListOptions {
+  path?: string;
+  depth?: number;
+  offset?: number;
+  limit?: number;
+  includeHidden?: boolean;
+}
+
+export interface GrepMatch {
+  path: string;
+  line: number;
+  text: string;
+}
+
+export interface GrepResult {
+  pattern: string;
+  path: string;
+  matches: GrepMatch[];
+  truncated: boolean;
+}
+
+export interface GrepOptions {
+  path?: string;
+  fixed?: boolean;
+  ignoreCase?: boolean;
+  max?: number;
+}
+
+export interface GitChange {
+  path: string;
+  /** modified, added, deleted, renamed, copied, typechange */
+  status: string;
+  from?: string | null;
+}
+
+export interface GitStatus {
+  branch?: string | null;
+  detached: boolean;
+  commit?: string | null;
+  upstream?: string | null;
+  ahead: number;
+  behind: number;
+  staged: GitChange[];
+  unstaged: GitChange[];
+  untracked: string[];
+  conflicted: string[];
+}
+
+export interface GitCommit {
+  commit: string;
+  short: string;
+  author: string;
+  date: string;
+  parents: string[];
+  subject: string;
+}
+
+export interface GitLog {
+  offset: number;
+  commits: GitCommit[];
+  next_offset?: number | null;
+}
+
+export interface GitBranch {
+  name: string;
+  remote: boolean;
+  current: boolean;
+  commit?: string | null;
+  upstream?: string | null;
+  upstream_gone?: boolean;
+  ahead: number;
+  behind: number;
+  date?: string | null;
+  subject?: string | null;
+}
+
+export interface GitBranches {
+  current?: string | null;
+  branches: GitBranch[];
+}
+
+export interface GitHunk {
+  header: string;
+  old_start: number;
+  old_lines: number;
+  new_start: number;
+  new_lines: number;
+  /** Each keeps its " "/"+"/"-" prefix. */
+  lines: string[];
+}
+
+export interface GitDiffFile {
+  path: string;
+  from?: string | null;
+  status: string;
+  binary: boolean;
+  additions: number;
+  deletions: number;
+  hunks: GitHunk[];
+  truncated: boolean;
+}
+
+export interface GitDiff {
+  against?: string | null;
+  total_files: number;
+  offset: number;
+  files: GitDiffFile[];
+  next_offset?: number | null;
+}
+
+export type DiffAgainst = "head" | "staged" | "unstaged";
+
+export interface GitDiffOptions {
+  against?: DiffAgainst;
+  path?: string;
+  offset?: number;
+  maxBytes?: number;
+}
+
+// --- 0.48: reviews, host, grant, pairing ---
+
+export interface LaneStatus {
+  lane: string;
+  approved: boolean;
+  reviewer?: string | null;
+  since?: number | null;
+}
+
+export interface Approval {
+  task: string;
+  title: string;
+  assignee?: string | null;
+  commit?: string | null;
+  lanes: LaneStatus[];
+}
+
+export interface ReviewerInfo {
+  id: string;
+  name: string;
+  lane: string;
+  harness?: string | null;
+  status?: string | null;
+  task?: string | null;
+}
+
+/** `review_list`. */
+export interface ReviewQueue {
+  project?: string | null;
+  approvals: Approval[];
+  reviewers: ReviewerInfo[];
+}
+
+/** `host_info`. */
+export interface HostInfo {
+  host: string;
+  version: string;
+  os: string;
+  arch: string;
+  uptime_secs?: number | null;
+  mode?: Mode | null;
+  device?: string | null;
+  paired_devices: string[];
+}
+
+/** What a 0.48 host granted at initialize (`null` from older hosts). */
+export interface Grant {
+  mode: Mode;
+  session?: string;
+  projects?: string[];
+  sessions?: string[];
+  candi_call?: boolean;
+  [extra: string]: unknown;
+}
+
+/** A pairing step (`Backend.pairWithProgress`). */
+export type PairStep =
+  | { step: "connecting" }
+  | { step: "waiting_for_approval" }
+  | { step: "approved" }
+  | { step: "denied"; reason: string }
+  | { step: "expired"; reason: string };
+
+/** How to pair: a scanned URI, a ticket + code, or a lite address. */
+export type PairRequest =
+  | { uri: string; name?: string }
+  | { ticket: string; code: string; name?: string }
+  | { addr: string; host_id: string; code: string; name?: string };
+
+/** A pairing in progress: `done` resolves with the saved machine; `cancel` rejects it with "cancelled". */
+export interface PairHandle {
+  done: Promise<Machine>;
+  cancel(): void;
+}

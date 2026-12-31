@@ -213,3 +213,37 @@ test("void mock calls resolve instead of throwing in clone()", async () => {
   expect((await mock.machines()).length).toBe(before - 1);
   expect(mock.callsOf("forget")[0]).toEqual(["devbox"]);
 });
+
+test("0.48: layout, unseen, host info, git, pane stream and pairing progress on the mock", async () => {
+  const { mock, store } = await connected();
+  await until(() => store.hostInfo() !== null && store.tools().length > 0);
+  expect(store.hostInfo()?.version).toBe("0.48.0");
+  expect(store.grant()?.mode).toBe("full");
+  const l = await store.loadLayout("w1:t1");
+  expect(l?.root.children?.[1].children?.map((c) => c.pane)).toEqual(["w1:p2", "w1:p3"]);
+  const r = await store.splitResize("w1:p1", 0.7);
+  expect(r.root.ratio).toBe(0.7);
+  mock.setAgentStatus("w1:p2", "done");
+  await until(() => store.unseenPanes().includes("w1:p2"));
+  await until(() => store.panes().find((p) => p.id === "w1:p2")?.unseen === true);
+  store.markSeen("w1:p2");
+  await until(() => mock.callsOf("markSeen").length === 1);
+  const g = await store.refreshGit();
+  expect(g.unstaged.map((c) => c.path)).toContain("src/login/Form.tsx");
+  expect((await store.gitDiff({ against: "unstaged" })).files[0].hunks[0].lines.length).toBeGreaterThan(3);
+  const events: string[] = [];
+  const stop = store.streamPane("w1:p2", (e) => events.push(e.type === "data" ? `data:${e.text}` : e.type));
+  await until(() => events[0] === "snapshot");
+  mock.appendPane("w1:p2", "⏺ Bash(ls)\n");
+  await until(() => events.length === 2);
+  expect(events[1]).toContain("\x1b[32m⏺");
+  stop();
+  expect(mock.streamCount("w1:p2")).toBe(0);
+  const steps: string[] = [];
+  const m = await store.pairWithProgress({ ticket: "jgt1x", code: "123456", name: "lab" }, (s) => steps.push(s.step)).done;
+  expect(m.name).toBe("lab");
+  expect(steps).toEqual(["connecting", "waiting_for_approval", "approved"]);
+  mock.tools = mock.tools.filter((t) => t !== "git_status");
+  await expect(store.refreshGit()).rejects.toThrow("unsupported:");
+  store.stop();
+});

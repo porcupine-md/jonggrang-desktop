@@ -15,6 +15,20 @@ import type {
   Board,
   BoardPlacement,
   ConnState,
+  FilesListOptions,
+  GitDiffOptions,
+  GitStatus,
+  Grant,
+  GrepOptions,
+  HostInfo,
+  LayoutInfo,
+  PairHandle,
+  PairRequest,
+  PairStep,
+  PaneReadOptions,
+  PaneStreamEvent,
+  ProgramStatus,
+  ReviewQueue,
   JgEvent,
   LayoutPreset,
   Machine,
@@ -73,7 +87,10 @@ export interface OnEventsOptions {
 }
 
 /** Event kinds the store follows. */
-export const EVENT_KINDS = ["task", "review", "agent", "lease", "workspace", "tab", "pane"];
+export const EVENT_KINDS = ["task", "review", "agent", "lease", "workspace", "tab", "pane", "layout", "host"];
+
+/** True for a host before 0.48 refusing a 0.48 tool (hide the feature, do not show the error). */
+export const isUnsupported = (e: unknown) => message(e).startsWith("unsupported:");
 
 /** Agent statuses that mark a pane unread when it is not visible. */
 export const UNREAD_STATUSES = ["done", "error", "blocked"];
@@ -106,6 +123,15 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   const pending = signal<string[]>([]);
   const lastError = signal<string | null>(null);
   const loading = signal(false);
+  // 0.48
+  /** Tools the host lists for this device (empty until online, or on a host that cannot say). */
+  const tools = signal<string[]>([]);
+  const grant = signal<Grant | null>(null);
+  const hostInfo = signal<HostInfo | null>(null);
+  /** Split trees by tab id, loaded with `loadLayout` (kept current by layout events). */
+  const layouts = signal<Record<string, LayoutInfo>>({});
+  const reviewQueue = signal<ReviewQueue | null>(null);
+  const gitStatus = signal<GitStatus | null>(null);
 
   // --- derived ---
   const online = computed(() => conn().state === "online");
@@ -114,6 +140,11 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   const canAct = computed(() => online() && mode() !== "read-only");
   const agents = computed(() => board()?.agents ?? []);
   const tasks = computed(() => board()?.tasks ?? []);
+  /** Panes the host marks unseen (0.48), plus the app-side unread set. */
+  const unseenPanes = computed(() => {
+    const set = new Set(unread());
+    return panes().filter((p) => p.unseen || set.has(p.id)).map((p) => p.id);
+  });
   const focusedWorkspace = computed(() => workspaces().find((w) => w.focused) ?? null);
   const unreadByWorkspace = computed(() => {
     const out: Record<string, number> = {};
@@ -159,8 +190,51 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       board.set(b);
       reviews.set(r);
     });
+    if (supports("review_list")) backend.reviewList().then((q) => reviewQueue.set(q), quiet);
     const open = taskDetail();
     if (open) taskDetail.set(await backend.task(open.id));
+  }
+
+  /** Whether the host lists `tool` (assume yes before the list arrives or when it cannot say). */
+  function supports(tool: string): boolean {
+    const t = tools();
+    return t.length === 0 || t.includes(tool);
+  }
+
+  /** Ignores `unsupported:` (an older host); reports anything else. */
+  function quiet(e: unknown): void {
+    if (!isUnsupported(e)) fail(e);
+  }
+
+  async function refreshHost(): Promise<void> {
+    grant.set(backend.grant());
+    try {
+      tools.set(await backend.toolNames());
+    } catch (e) {
+      quiet(e);
+    }
+    if (supports("host_info")) backend.hostInfo().then((h) => hostInfo.set(h), quiet);
+  }
+
+  async function loadLayout(tab: string): Promise<LayoutInfo | null> {
+    if (!supports("layout_get")) return null;
+    try {
+      const l = await backend.layoutGet(tab);
+      layouts.set({ ...layouts(), [l.tab]: l });
+      return l;
+    } catch (e) {
+      quiet(e);
+      return null;
+    }
+  }
+
+  function reloadLayouts(tab?: string | null): void {
+    const known = Object.keys(layouts());
+    for (const t of tab ? known.filter((x) => x === tab) : known) void loadLayout(t);
+  }
+
+  function patchPane(pane: string, patch: (p: Pane) => Pane): void {
+    panes.set(panes().map((p) => (p.id === pane ? patch(p) : p)));
   }
 
   async function refreshWorkspaces(): Promise<void> {
@@ -170,6 +244,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     tabs.set(await backend.tabs());
   }
   async function refreshPanes(): Promise<void> {
+    reloadLayouts();
     const list = await backend.panes();
     const ids = new Set(list.map((p) => p.id));
     batch(() => {
@@ -187,6 +262,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       refreshWorkspaces(),
       refreshTabs(),
       refreshPanes(),
+      refreshHost(),
     ]);
     loading.set(false);
     const bad = results.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
@@ -203,7 +279,11 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
 
   function setPaneStatus(pane: string, status: string | null | undefined): void {
     panes.set(
-      panes().map((p) => (p.id === pane && p.agent ? { ...p, agent: { ...p.agent, status: status ?? undefined } } : p)),
+      panes().map((p) =>
+        p.id === pane && p.agent
+          ? { ...p, agent: { ...p.agent, status: status ?? undefined }, unseen: p.unseen || status === "done" || status === "error" }
+          : p,
+      ),
     );
   }
 
@@ -233,6 +313,33 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         case "pane":
           pn = true;
           if (e.action === "created" || e.action === "closed") tb = true;
+          break;
+        case "pane_change": {
+          const raw = e.raw ?? {};
+          if (e.pane && e.what === "program_status_changed" && raw.program_status) {
+            const ps = raw.program_status as ProgramStatus;
+            patchPane(e.pane, (p) => ({ ...p, program_status: ps, unseen: p.unseen || ps.seen === false }));
+          } else if (e.pane && e.what === "title" && typeof raw.title === "string") {
+            patchPane(e.pane, (p) => ({ ...p, title: raw.title as string }));
+          } else if (e.pane && e.what === "cwd" && typeof raw.cwd === "string") {
+            patchPane(e.pane, (p) => ({ ...p, cwd: raw.cwd as string }));
+          } else if (e.what === "process") {
+            pn = true;
+          }
+          break;
+        }
+        case "layout":
+          if (e.tab) reloadLayouts(e.tab);
+          tb = true;
+          break;
+        case "host":
+          if (e.what === "seen") {
+            const seen = new Set((e.raw?.panes as string[] | undefined) ?? []);
+            if (seen.size > 0) {
+              panes.set(panes().map((p) => (seen.has(p.id) ? { ...p, unseen: false, program_status: p.program_status ? { ...p.program_status, seen: true } : p.program_status } : p)));
+              unread.set(unread().filter((id) => !seen.has(id)));
+            }
+          }
           break;
         case "agent_status":
           if (e.pane) {
@@ -389,7 +496,14 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     pending,
     lastError,
     loading,
+    tools,
+    grant,
+    hostInfo,
+    layouts,
+    reviewQueue,
+    gitStatus,
     // derived
+    unseenPanes,
     online,
     mode,
     canAct,
@@ -478,6 +592,12 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         panes.set([]);
         paneText.set({});
         unread.set([]);
+        tools.set([]);
+        grant.set(null);
+        hostInfo.set(null);
+        layouts.set({});
+        reviewQueue.set(null);
+        gitStatus.set(null);
       });
     },
     reconnect: () => backend.reconnect(),
@@ -519,8 +639,14 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         if (unread().some((id) => ids.includes(id))) unread.set(unread().filter((id) => !ids.includes(id)));
       });
     },
+    /** Clears `pane` from the unread set and, on a 0.48 host, its `unseen` flag (mark_seen). */
     markSeen(pane: string): void {
       unread.set(unread().filter((id) => id !== pane));
+      const p = panes().find((x) => x.id === pane);
+      if (p?.unseen && online() && supports("mark_seen")) {
+        patchPane(pane, (x) => ({ ...x, unseen: false }));
+        backend.markSeen({ pane }).catch(quiet);
+      }
     },
     isUnread: (pane: string) => unread().includes(pane),
 
@@ -543,5 +669,65 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     workspaceFocus: (w: string) => act(`workspaceFocus:${w}`, () => backend.workspaceFocus(w)),
     layoutApply: (tab: string, preset?: LayoutPreset, boardAt?: BoardPlacement) =>
       act(`layoutApply:${tab}`, () => backend.layoutApply(tab, preset, boardAt)),
+
+    // --- 0.48 (an older host rejects with `unsupported:`; see isUnsupported / supports) ---
+    supports,
+    refreshHost,
+    /** Loads a tab's split tree into `layouts` (null on an older host). */
+    loadLayout,
+    /**
+     * Watches a pane live (snapshot, then data / resize, last exit | lagged |
+     * end | error). Returns stop. On `error` starting `unsupported:` fall back
+     * to `watchPane` / `paneReadAnsi`.
+     */
+    streamPane: (pane: string, onEvent: (e: PaneStreamEvent) => void, scrollback?: number) =>
+      backend.paneStream(pane, onEvent, scrollback),
+    paneReadAnsi: (pane: string, options?: PaneReadOptions) => backend.paneReadAnsi(pane, options),
+    keyNames: () => backend.keyNames(),
+    isValidKey: (key: string) => backend.isValidKey(key),
+    /** mark_seen for a workspace or everything (`markSeen(pane)` does one pane). */
+    markSeenHost: async (input: { workspace?: string; all?: boolean; notifications?: boolean }) => {
+      await backend.markSeen(input);
+    },
+    filesList: (o?: FilesListOptions) => backend.filesList(o),
+    grep: (pattern: string, o?: GrepOptions) => backend.grep(pattern, o),
+    async refreshGit(): Promise<GitStatus> {
+      const g = await backend.gitStatus();
+      gitStatus.set(g);
+      return g;
+    },
+    gitLog: (n?: number, offset?: number, path?: string) => backend.gitLog(n, offset, path),
+    gitBranches: (remotes?: boolean) => backend.gitBranches(remotes),
+    gitDiff: (o?: GitDiffOptions) => backend.gitDiff(o),
+    async refreshReviewQueue(): Promise<ReviewQueue> {
+      const q = await backend.reviewList();
+      reviewQueue.set(q);
+      return q;
+    },
+    /** Pairs with progress; refreshes machines when it succeeds. */
+    pairWithProgress(how: PairRequest, onStep: (s: PairStep) => void): PairHandle {
+      const h = backend.pairWithProgress(how, onStep);
+      return {
+        done: h.done.then(async (m) => {
+          await refreshMachines();
+          return m;
+        }),
+        cancel: h.cancel,
+      };
+    },
+    async splitResize(pane: string, ratio?: number, delta?: number): Promise<LayoutInfo> {
+      const l = await act(`splitResize:${pane}`, () => backend.splitResize(pane, ratio, delta));
+      layouts.set({ ...layouts(), [l.tab]: l });
+      return l;
+    },
+    tabRename: (tab: string, label: string) => act(`tabRename:${tab}`, () => backend.tabRename(tab, label)),
+    tabMove: (tab: string, position: number) => act(`tabMove:${tab}`, () => backend.tabMove(tab, position)),
+    gitStage: (paths: string[]) => act("gitStage", () => backend.gitStage(paths)),
+    gitUnstage: (paths: string[]) => act("gitUnstage", () => backend.gitUnstage(paths)),
+    gitCommit: (msg: string) => act("gitCommit", () => backend.gitCommit(msg)),
+    gitBranchSwitch: (branch: string, create?: boolean) => act(`gitBranchSwitch:${branch}`, () => backend.gitBranchSwitch(branch, create)),
+    sessionCreate: (name: string) => act("sessionCreate", () => backend.sessionCreate(name)),
+    sessionRename: (session: string, name: string) => act(`sessionRename:${session}`, () => backend.sessionRename(session, name)),
+    sessionKill: (session: string, deleteState?: boolean) => act(`sessionKill:${session}`, () => backend.sessionKill(session, deleteState)),
   };
 }

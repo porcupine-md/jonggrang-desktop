@@ -4,6 +4,26 @@
 import { Jg } from "jonggrang-native";
 import type {
   AgentAddInput,
+  FileList,
+  FilesListOptions,
+  GitBranches,
+  GitDiff,
+  GitDiffOptions,
+  GitLog,
+  GitStatus,
+  Grant,
+  GrepOptions,
+  GrepResult,
+  HostInfo,
+  KeyNames,
+  LayoutInfo,
+  MarkSeenInput,
+  PairHandle,
+  PairRequest,
+  PairStep,
+  PaneReadOptions,
+  PaneStreamEvent,
+  ReviewQueue,
   Board,
   BoardPlacement,
   ConnState,
@@ -78,12 +98,118 @@ export interface Backend {
   workspaceFocus(workspace: string): Promise<unknown>;
   layoutApply(tab: string, preset?: LayoutPreset, board?: BoardPlacement): Promise<unknown>;
 
+  // 0.48 (hosts before 0.48 reject with a message starting `unsupported:`)
+  /** The tools the host lists for this device. */
+  toolNames(): Promise<string[]>;
+  /** What the host granted at initialize; null from older hosts. */
+  grant(): Grant | null;
+  /** Watches a pane live: `onEvent` gets a snapshot, then data / resize, and one
+   * last exit | lagged | end | error. Returns stop (no more events after it). */
+  paneStream(pane: string, onEvent: (e: PaneStreamEvent) => void, scrollback?: number): () => void;
+  paneReadAnsi(pane: string, options?: PaneReadOptions): Promise<string>;
+  keyNames(): KeyNames;
+  isValidKey(key: string): boolean;
+  markSeen(input: MarkSeenInput): Promise<unknown>;
+  layoutGet(tab: string): Promise<LayoutInfo>;
+  splitResize(pane: string, ratio?: number, delta?: number): Promise<LayoutInfo>;
+  tabRename(tab: string, label: string): Promise<unknown>;
+  tabMove(tab: string, position: number): Promise<unknown>;
+  filesList(options?: FilesListOptions): Promise<FileList>;
+  grep(pattern: string, options?: GrepOptions): Promise<GrepResult>;
+  gitStatus(): Promise<GitStatus>;
+  gitLog(n?: number, offset?: number, path?: string): Promise<GitLog>;
+  gitBranches(remotes?: boolean): Promise<GitBranches>;
+  gitDiff(options?: GitDiffOptions): Promise<GitDiff>;
+  gitStage(paths: string[]): Promise<unknown>;
+  gitUnstage(paths: string[]): Promise<unknown>;
+  gitCommit(message: string): Promise<unknown>;
+  gitBranchSwitch(branch: string, create?: boolean): Promise<unknown>;
+  reviewList(): Promise<ReviewQueue>;
+  hostInfo(): Promise<HostInfo>;
+  sessionCreate(name: string): Promise<unknown>;
+  sessionRename(session: string, name: string): Promise<unknown>;
+  sessionKill(session: string, deleteState?: boolean): Promise<unknown>;
+  /** Pairs, reporting each step; `cancel()` gives up. */
+  pairWithProgress(how: PairRequest, onStep: (s: PairStep) => void): PairHandle;
+
   // events
   /** One long-poll from `cursor` (null: from now); `kinds` are kind prefixes. */
   nextEvents(cursor: string | null, kinds: string[], timeoutSec?: number): Promise<EventBatch>;
 }
 
 const parse = <T>(text: string): T => JSON.parse(text) as T;
+/** A tool reply: JSON when it parses, else the text (`(ok)`). */
+const reply = (text: string): unknown => {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return text;
+  }
+};
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const ENDS = new Set(["exit", "lagged", "end", "error"]);
+
+/** The native pane stream: watch, then poll `paneNext` until a last event or stop. */
+function nativePaneStream(pane: string, onEvent: (e: PaneStreamEvent) => void, scrollback?: number): () => void {
+  let stopped = false;
+  let id: number | null = null;
+  const emit = (e: PaneStreamEvent) => {
+    if (!stopped) onEvent(e);
+  };
+  void (async () => {
+    try {
+      id = await Jg.paneWatch(pane, opt(scrollback));
+      if (stopped) return Jg.paneUnwatch(id);
+      for (;;) {
+        const evs = parse<PaneStreamEvent[]>(await Jg.paneNext(id, 25000));
+        if (stopped) return;
+        for (const e of evs) {
+          emit(e);
+          if (ENDS.has(e.type)) {
+            stopped = true;
+            return;
+          }
+        }
+      }
+    } catch (e) {
+      emit({ type: "error", message: message(e) });
+      stopped = true;
+    }
+  })();
+  return () => {
+    stopped = true;
+    if (id !== null) Jg.paneUnwatch(id);
+  };
+}
+
+/** The native pairing: begin, then poll steps until done. */
+function nativePair(how: PairRequest, onStep: (s: PairStep) => void): PairHandle {
+  let id: number | null = null;
+  let cancelled = false;
+  const done = (async () => {
+    id = Jg.pairBegin(JSON.stringify(how));
+    if (cancelled) Jg.pairCancel(id);
+    let seen = 0;
+    for (;;) {
+      const r = parse<{ steps: PairStep[]; done: boolean; machine?: Machine; error?: string; cancelled: boolean }>(
+        await Jg.pairPoll(id, seen, 25000),
+      );
+      seen += r.steps.length;
+      for (const s of r.steps) onStep(s);
+      if (r.done) {
+        if (r.machine) return r.machine;
+        throw new Error(r.cancelled ? "cancelled" : (r.error ?? "pairing failed"));
+      }
+    }
+  })();
+  return {
+    done,
+    cancel: () => {
+      cancelled = true;
+      if (id !== null) Jg.pairCancel(id);
+    },
+  };
+}
 const opt = <T>(v: T | undefined): T | null => (v === undefined ? null : v);
 
 /** The real backend: the native `Jg` module. */
@@ -138,6 +264,35 @@ export function nativeBackend(): Backend {
     tabFocus: async (t) => parse(await Jg.tabFocus(t)),
     workspaceFocus: async (w) => parse(await Jg.workspaceFocus(w)),
     layoutApply: async (t, p, b) => parse(await Jg.layoutApply(t, opt(p), opt(b))),
+
+    toolNames: async () => parse<string[]>(await Jg.toolNames()),
+    grant: () => parse<Grant | null>(Jg.grant()),
+    paneStream: nativePaneStream,
+    paneReadAnsi: (p, o = {}) => Jg.paneReadAnsi(p, opt(o.lines), opt(o.offset), opt(o.screen), opt(o.ansi)),
+    keyNames: () => parse<KeyNames>(Jg.keyNames()),
+    isValidKey: (k) => Jg.isValidKey(k),
+    markSeen: async (i) => reply(await Jg.markSeen(opt(i.pane), opt(i.workspace), opt(i.all), opt(i.notifications))),
+    layoutGet: async (t) => parse<LayoutInfo>(await Jg.layoutGet(t)),
+    splitResize: async (p, r, d) => parse<LayoutInfo>(await Jg.splitResize(p, opt(r), opt(d))),
+    tabRename: async (t, l) => reply(await Jg.tabRename(t, l)),
+    tabMove: async (t, n) => reply(await Jg.tabMove(t, n)),
+    filesList: async (o = {}) =>
+      parse<FileList>(await Jg.filesList(opt(o.path), opt(o.depth), opt(o.offset), opt(o.limit), opt(o.includeHidden))),
+    grep: async (pat, o = {}) => parse<GrepResult>(await Jg.grep(pat, opt(o.path), opt(o.fixed), opt(o.ignoreCase), opt(o.max))),
+    gitStatus: async () => parse<GitStatus>(await Jg.gitStatus()),
+    gitLog: async (n, off, p) => parse<GitLog>(await Jg.gitLog(opt(n), opt(off), opt(p))),
+    gitBranches: async (r) => parse<GitBranches>(await Jg.gitBranches(opt(r))),
+    gitDiff: async (o = {}) => parse<GitDiff>(await Jg.gitDiff(opt(o.against), opt(o.path), opt(o.offset), opt(o.maxBytes))),
+    gitStage: async (p) => reply(await Jg.gitStage(p)),
+    gitUnstage: async (p) => reply(await Jg.gitUnstage(p)),
+    gitCommit: async (m) => reply(await Jg.gitCommit(m)),
+    gitBranchSwitch: async (b, c) => reply(await Jg.gitBranchSwitch(b, opt(c))),
+    reviewList: async () => parse<ReviewQueue>(await Jg.reviewList()),
+    hostInfo: async () => parse<HostInfo>(await Jg.hostInfo()),
+    sessionCreate: async (n) => reply(await Jg.sessionCreate(n)),
+    sessionRename: async (s, n) => reply(await Jg.sessionRename(s, n)),
+    sessionKill: async (s, d) => reply(await Jg.sessionKill(s, opt(d))),
+    pairWithProgress: nativePair,
 
     nextEvents: async (c, k, t) => parse<EventBatch>(await Jg.nextEvents(c, k, opt(t))),
   };

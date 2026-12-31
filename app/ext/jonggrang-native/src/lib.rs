@@ -579,6 +579,516 @@ impl Jg {
         };
         json_call(move |r| async move { r.poll_events(&filter, cursor.as_deref()).await }).await
     }
+
+    // --- 0.48: pane stream (an event feed: watch, then poll `pane_next`) ---
+
+    /// Starts watching `pane` live (`scrollback` lines of history in the
+    /// snapshot). Returns a watch id for `pane_next` / `pane_unwatch`. A host
+    /// before 0.48 rejects with an `unsupported:` error: poll `pane_read_ansi`.
+    pub async fn pane_watch(pane: String, scrollback: Option<u32>) -> Result<u64, String> {
+        with_remote(move |r| async move {
+            let w = r.pane_stream(&pane, scrollback).await.map_err(tool_err)?;
+            Ok(watches::add(w))
+        })
+        .await
+    }
+
+    /// The next events of a watch (waits up to `timeout_ms`, default 25000,
+    /// for the first; then takes what is queued). JSON array of
+    /// `{type: snapshot|data|resize|exit|lagged|error|end, ...}`; `[]` is a
+    /// timeout. After `exit`, `lagged`, `error` or `end` the watch is gone.
+    pub async fn pane_next(id: u64, timeout_ms: Option<u64>) -> Result<String, String> {
+        let deadline = Duration::from_millis(timeout_ms.unwrap_or(25_000));
+        on_rt(async move { watches::next(id, deadline).await }).await
+    }
+
+    /// Stops a watch (unknown ids are ignored).
+    pub fn pane_unwatch(id: u64) {
+        watches::remove(id);
+    }
+
+    /// `pane_read` with paging and ANSI (0.48): `offset` lines back from the
+    /// end, `ansi` keeps colours. Plain text.
+    pub async fn pane_read_ansi(
+        pane: String,
+        lines: Option<u64>,
+        offset: Option<u64>,
+        screen: Option<bool>,
+        ansi: Option<bool>,
+    ) -> Result<String, String> {
+        with_remote(move |r| async move {
+            let how = jg_bridge::PaneRead {
+                lines,
+                offset,
+                screen: screen.unwrap_or(false),
+                ansi: ansi.unwrap_or(false),
+            };
+            r.pane_read_with(&pane, &how).await.map_err(tool_err)
+        })
+        .await
+    }
+
+    /// The key names `pane_keys` accepts: JSON `{names, modifiers}`.
+    pub fn key_names() -> String {
+        json!({"names": jg_bridge::KEY_NAMES, "modifiers": jg_bridge::KEY_MODIFIERS}).to_string()
+    }
+
+    /// Whether `pane_keys` accepts `key` (`ctrl+c`, `f5`, `x`).
+    pub fn is_valid_key(key: String) -> bool {
+        jg_bridge::is_valid_key(&key)
+    }
+
+    /// `mark_seen`: one pane, a workspace, or `all`; `notifications` too.
+    pub async fn mark_seen(
+        pane: Option<String>,
+        workspace: Option<String>,
+        all: Option<bool>,
+        notifications: Option<bool>,
+    ) -> Result<String, String> {
+        tool_call(move |r| async move {
+            r.mark_seen(pane.as_deref(), workspace.as_deref(), all.unwrap_or(false), notifications.unwrap_or(false))
+                .await
+        })
+        .await
+    }
+
+    // --- 0.48: layout ---
+
+    /// `layout_get`: JSON `{tab, label, focused_pane, zoomed, panes, root, preset}`.
+    pub async fn layout_get(tab: String) -> Result<String, String> {
+        tool_call(move |r| async move { r.layout_get(&tab).await }).await
+    }
+
+    /// `split_resize`: `ratio` (0.1..0.9) or `delta`. JSON: the new layout.
+    pub async fn split_resize(pane: String, ratio: Option<f64>, delta: Option<f64>) -> Result<String, String> {
+        tool_call(move |r| async move { r.split_resize(&pane, ratio, delta).await }).await
+    }
+
+    /// `tab_rename`.
+    pub async fn tab_rename(tab: String, label: String) -> Result<String, String> {
+        tool_call(move |r| async move { r.tab_rename(&tab, &label).await }).await
+    }
+
+    /// `tab_move` to `position` (1 = first).
+    pub async fn tab_move(tab: String, position: u64) -> Result<String, String> {
+        tool_call(move |r| async move { r.tab_move(&tab, position).await }).await
+    }
+
+    // --- 0.48: files and git ---
+
+    /// `files_list`. JSON `FileList`.
+    pub async fn files_list(
+        path: Option<String>,
+        depth: Option<u64>,
+        offset: Option<u64>,
+        limit: Option<u64>,
+        include_hidden: Option<bool>,
+    ) -> Result<String, String> {
+        tool_call(move |r| async move {
+            r.files_list(path.as_deref(), depth, offset, limit, include_hidden.unwrap_or(false)).await
+        })
+        .await
+    }
+
+    /// `grep`. JSON `{pattern, path, matches:[{path,line,text}], truncated}`.
+    pub async fn grep(
+        pattern: String,
+        path: Option<String>,
+        fixed: Option<bool>,
+        ignore_case: Option<bool>,
+        max: Option<u64>,
+    ) -> Result<String, String> {
+        tool_call(move |r| async move {
+            r.grep(&pattern, path.as_deref(), fixed.unwrap_or(false), ignore_case.unwrap_or(false), max).await
+        })
+        .await
+    }
+
+    /// `git_status`. JSON `GitStatus`.
+    pub async fn git_status() -> Result<String, String> {
+        tool_call(move |r| async move { r.git_status().await }).await
+    }
+
+    /// `git_log`. JSON `{offset, commits, next_offset}`.
+    pub async fn git_log(n: Option<u64>, offset: Option<u64>, path: Option<String>) -> Result<String, String> {
+        tool_call(move |r| async move { r.git_log(n, offset, path.as_deref()).await }).await
+    }
+
+    /// `git_branches`. JSON `{current, branches}`.
+    pub async fn git_branches(remotes: Option<bool>) -> Result<String, String> {
+        tool_call(move |r| async move { r.git_branches(remotes.unwrap_or(false)).await }).await
+    }
+
+    /// `git_diff`: `against` is `head` (default), `staged` or `unstaged`. JSON `GitDiff`.
+    pub async fn git_diff(
+        against: Option<String>,
+        path: Option<String>,
+        offset: Option<u64>,
+        max_bytes: Option<u64>,
+    ) -> Result<String, String> {
+        let against = match against {
+            Some(a) => Some(args::<jg_bridge::api::DiffAgainst>(json!(a))?),
+            None => None,
+        };
+        tool_call(move |r| async move { r.git_diff(against, path.as_deref(), offset, max_bytes).await }).await
+    }
+
+    /// `git_stage` (control mode).
+    pub async fn git_stage(paths: Vec<String>) -> Result<String, String> {
+        tool_call(move |r| async move {
+            let p: Vec<&str> = paths.iter().map(String::as_str).collect();
+            r.git_stage(&p).await
+        })
+        .await
+    }
+
+    /// `git_unstage` (control mode).
+    pub async fn git_unstage(paths: Vec<String>) -> Result<String, String> {
+        tool_call(move |r| async move {
+            let p: Vec<&str> = paths.iter().map(String::as_str).collect();
+            r.git_unstage(&p).await
+        })
+        .await
+    }
+
+    /// `git_commit` (control mode; the host user confirms).
+    pub async fn git_commit(message: String) -> Result<String, String> {
+        tool_call(move |r| async move { r.git_commit(&message).await }).await
+    }
+
+    /// `git_branch_switch` (`create`: a new branch).
+    pub async fn git_branch_switch(branch: String, create: Option<bool>) -> Result<String, String> {
+        tool_call(move |r| async move { r.git_branch_switch(&branch, create.unwrap_or(false)).await }).await
+    }
+
+    // --- 0.48: board, host, sessions ---
+
+    /// `review_list`: JSON `{project, approvals:[{task,title,assignee,commit,lanes}], reviewers}`.
+    pub async fn review_list() -> Result<String, String> {
+        tool_call(move |r| async move { r.review_list().await }).await
+    }
+
+    /// `host_info`: JSON `{host, version, os, arch, uptime_secs, mode, device, paired_devices}`.
+    pub async fn host_info() -> Result<String, String> {
+        tool_call(move |r| async move { r.host_info().await }).await
+    }
+
+    /// `session_create`.
+    pub async fn session_create(name: String) -> Result<String, String> {
+        tool_call(move |r| async move { r.session_create(&name).await }).await
+    }
+
+    /// `session_rename`.
+    pub async fn session_rename(session: String, name: String) -> Result<String, String> {
+        tool_call(move |r| async move { r.session_rename(&session, &name).await }).await
+    }
+
+    /// `session_kill` (`delete`: its saved state too).
+    pub async fn session_kill(session: String, delete_state: Option<bool>) -> Result<String, String> {
+        tool_call(move |r| async move { r.session_kill(&session, delete_state.unwrap_or(false)).await }).await
+    }
+
+    /// The tools the host lists for this device: JSON array of names.
+    pub async fn tool_names() -> Result<String, String> {
+        json_call(move |r| async move { r.tool_names().await }).await
+    }
+
+    /// What the host granted at `initialize` (0.48): JSON `{mode, session,
+    /// projects, sessions, ...}`, or `null` (older host, or not online).
+    pub fn grant() -> String {
+        remote()
+            .ok()
+            .and_then(|r| r.transport().grant())
+            .and_then(|g| serde_json::to_value(g).ok())
+            .unwrap_or(Value::Null)
+            .to_string()
+    }
+
+    // --- 0.48: pairing with progress and cancel ---
+
+    /// Starts a pairing. `how` is JSON: `{uri, name?}`, `{ticket, code,
+    /// name?}` or `{addr, host_id, code, name?}`. Returns a pairing id for
+    /// `pair_poll` / `pair_cancel`.
+    pub fn pair_begin(how: String) -> Result<u64, String> {
+        let v: Value = serde_json::from_str(&how).map_err(|e| format!("invalid pairing: {e}"))?;
+        let b = bridge()?;
+        pairings::begin(b, v)
+    }
+
+    /// The pairing's steps after the first `seen`, waiting up to `timeout_ms`
+    /// (default 25000) for a new one. JSON `{steps:[{step, reason?}], done,
+    /// machine?, error?, cancelled}`; once `done` the id is gone.
+    pub async fn pair_poll(id: u64, seen: Option<u32>, timeout_ms: Option<u64>) -> Result<String, String> {
+        let deadline = Duration::from_millis(timeout_ms.unwrap_or(25_000));
+        on_rt(async move { pairings::poll(id, seen.unwrap_or(0) as usize, deadline).await }).await
+    }
+
+    /// Cancels a pairing (it ends with `cancelled: true`).
+    pub fn pair_cancel(id: u64) {
+        pairings::cancel(id);
+    }
+}
+
+/// A tool error; a host before 0.48 gives `unsupported: …` so the UI can
+/// hide the feature.
+fn tool_err(e: jg_bridge::Error) -> String {
+    if jg_bridge::is_unsupported(&e) {
+        format!("unsupported: {e}")
+    } else {
+        e.to_string()
+    }
+}
+
+/// [`json_call`] with [`tool_err`] errors (the 0.48 tools).
+async fn tool_call<T, F, Fut>(f: F) -> Result<String, String>
+where
+    T: Serialize + Send + 'static,
+    F: FnOnce(Remote) -> Fut + Send + 'static,
+    Fut: Future<Output = jg_bridge::Result<T>> + Send + 'static,
+{
+    with_remote(move |r| async move { to_json(&f(r).await.map_err(tool_err)?) }).await
+}
+
+/// Live pane watches by id.
+mod watches {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Duration;
+
+    use jg_bridge::{PaneEvent, PaneWatch};
+    use serde_json::{Value, json};
+
+    struct W {
+        watch: PaneWatch,
+        /// Bytes of a UTF-8 character split across chunks.
+        carry: Vec<u8>,
+    }
+
+    type Slot = Arc<tokio::sync::Mutex<W>>;
+
+    fn all() -> &'static Mutex<(u64, HashMap<u64, Slot>)> {
+        static M: OnceLock<Mutex<(u64, HashMap<u64, Slot>)>> = OnceLock::new();
+        M.get_or_init(|| Mutex::new((0, HashMap::new())))
+    }
+
+    pub fn add(watch: PaneWatch) -> u64 {
+        let mut g = all().lock().unwrap_or_else(|p| p.into_inner());
+        g.0 += 1;
+        let id = g.0;
+        g.1.insert(id, Arc::new(tokio::sync::Mutex::new(W { watch, carry: Vec::new() })));
+        id
+    }
+
+    pub fn remove(id: u64) {
+        all().lock().unwrap_or_else(|p| p.into_inner()).1.remove(&id);
+    }
+
+    fn get(id: u64) -> Option<Slot> {
+        all().lock().unwrap_or_else(|p| p.into_inner()).1.get(&id).cloned()
+    }
+
+    /// Decodes `bytes` after `carry`, keeping an incomplete trailing character.
+    pub fn utf8(carry: &mut Vec<u8>, bytes: &[u8]) -> String {
+        carry.extend_from_slice(bytes);
+        let cut = match std::str::from_utf8(carry) {
+            Ok(_) => carry.len(),
+            Err(e) if e.error_len().is_none() => e.valid_up_to(),
+            Err(_) => carry.len(),
+        };
+        let rest = carry.split_off(cut);
+        let text = String::from_utf8_lossy(carry).into_owned();
+        *carry = rest;
+        text
+    }
+
+    /// One event as JSON; `true` when it ends the watch.
+    pub fn encode(e: Result<PaneEvent, jg_bridge::Error>, carry: &mut Vec<u8>) -> (Value, bool) {
+        match e {
+            Ok(PaneEvent::Snapshot(s)) => {
+                let mut v = serde_json::to_value(&s).unwrap_or_else(|_| json!({}));
+                if let Value::Object(m) = &mut v {
+                    m.insert("type".into(), json!("snapshot"));
+                }
+                (v, false)
+            }
+            Ok(PaneEvent::Data(b)) => (json!({"type": "data", "text": utf8(carry, &b)}), false),
+            Ok(PaneEvent::Resize { cols, rows }) => (json!({"type": "resize", "cols": cols, "rows": rows}), false),
+            Ok(PaneEvent::Exit) => (json!({"type": "exit"}), true),
+            Ok(PaneEvent::Lagged) => (json!({"type": "lagged"}), true),
+            #[allow(unreachable_patterns)]
+            Ok(_) => (json!({"type": "unknown"}), false),
+            Err(e) => (json!({"type": "error", "message": super::tool_err(e)}), true),
+        }
+    }
+
+    pub async fn next(id: u64, deadline: Duration) -> Result<String, String> {
+        let Some(slot) = get(id) else {
+            return Ok(json!([{"type": "end"}]).to_string());
+        };
+        let mut w = slot.lock().await;
+        let W { watch, carry } = &mut *w;
+        let mut out = Vec::new();
+        let mut ended;
+        match tokio::time::timeout(deadline, watch.next()).await {
+            Err(_) => return Ok("[]".into()),
+            Ok(None) => {
+                out.push(json!({"type": "end"}));
+                ended = true;
+            }
+            Ok(Some(e)) => {
+                let (v, end) = encode(e, carry);
+                out.push(v);
+                ended = end;
+            }
+        }
+        // Take what is already queued, without waiting.
+        while !ended && out.len() < 256 {
+            match tokio::time::timeout(Duration::ZERO, watch.next()).await {
+                Ok(Some(e)) => {
+                    let (v, end) = encode(e, carry);
+                    out.push(v);
+                    ended = end;
+                }
+                Ok(None) => {
+                    out.push(json!({"type": "end"}));
+                    ended = true;
+                }
+                Err(_) => break,
+            }
+        }
+        drop(w);
+        if ended {
+            remove(id);
+        }
+        Ok(Value::Array(out).to_string())
+    }
+}
+
+/// Pairings in progress by id.
+mod pairings {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::Duration;
+
+    use jg_bridge::{Bridge, PairCancel, PairStep};
+    use serde_json::{Value, json};
+
+    #[derive(Default)]
+    struct P {
+        steps: Vec<Value>,
+        result: Option<Result<Value, String>>,
+        cancel: PairCancel,
+        cancelled: bool,
+    }
+
+    struct Entry {
+        p: Mutex<P>,
+        notify: tokio::sync::Notify,
+    }
+
+    fn all() -> &'static Mutex<(u64, HashMap<u64, Arc<Entry>>)> {
+        static M: OnceLock<Mutex<(u64, HashMap<u64, Arc<Entry>>)>> = OnceLock::new();
+        M.get_or_init(|| Mutex::new((0, HashMap::new())))
+    }
+
+    fn get(id: u64) -> Option<Arc<Entry>> {
+        all().lock().unwrap_or_else(|p| p.into_inner()).1.get(&id).cloned()
+    }
+
+    fn s(v: &Value, k: &str) -> Option<String> {
+        v.get(k).and_then(Value::as_str).map(str::to_owned)
+    }
+
+    pub fn begin(b: Bridge, how: Value) -> Result<u64, String> {
+        let name = s(&how, "name");
+        enum How {
+            Uri(String),
+            Ticket(String, String),
+            Lite(String, String, String),
+        }
+        let h = if let Some(u) = s(&how, "uri") {
+            How::Uri(u)
+        } else if let (Some(t), Some(c)) = (s(&how, "ticket"), s(&how, "code")) {
+            How::Ticket(t, c)
+        } else if let (Some(a), Some(h), Some(c)) = (s(&how, "addr"), s(&how, "host_id"), s(&how, "code")) {
+            How::Lite(a, h, c)
+        } else {
+            return Err("invalid pairing: give {uri}, {ticket, code} or {addr, host_id, code}".into());
+        };
+        let entry = Arc::new(Entry { p: Mutex::new(P::default()), notify: tokio::sync::Notify::new() });
+        let id = {
+            let mut g = all().lock().unwrap_or_else(|p| p.into_inner());
+            g.0 += 1;
+            let id = g.0;
+            g.1.insert(id, entry.clone());
+            id
+        };
+        let cancel = entry.p.lock().unwrap().cancel.clone();
+        super::rt().spawn(async move {
+            let e2 = entry.clone();
+            let progress = move |st: PairStep| {
+                let v = serde_json::to_value(&st).unwrap_or(Value::Null);
+                e2.p.lock().unwrap_or_else(|p| p.into_inner()).steps.push(v);
+                e2.notify.notify_waiters();
+            };
+            let dev = super::device_name();
+            let r = match &h {
+                How::Uri(u) => b.pair_uri_with(u, &dev, name.as_deref(), &progress, &cancel).await,
+                How::Ticket(t, c) => b.pair_ticket_with(t, c, &dev, name.as_deref(), &progress, &cancel).await,
+                How::Lite(a, hid, c) => {
+                    b.pair_lite_with(a, hid, c, &dev, name.as_deref(), &progress, &cancel).await
+                }
+            };
+            let mut p = entry.p.lock().unwrap_or_else(|p| p.into_inner());
+            p.result = Some(r.map(|m| serde_json::to_value(&m).unwrap_or(Value::Null)).map_err(|e| e.to_string()));
+            drop(p);
+            entry.notify.notify_waiters();
+        });
+        Ok(id)
+    }
+
+    fn view(p: &P, seen: usize) -> Value {
+        let steps: Vec<Value> = p.steps.iter().skip(seen).cloned().collect();
+        let mut v = json!({"steps": steps, "done": p.result.is_some(), "cancelled": p.cancelled});
+        match &p.result {
+            Some(Ok(m)) => v["machine"] = m.clone(),
+            Some(Err(e)) => v["error"] = json!(e),
+            None => {}
+        }
+        v
+    }
+
+    pub async fn poll(id: u64, seen: usize, deadline: Duration) -> Result<String, String> {
+        let Some(e) = get(id) else {
+            return Err(format!("no pairing {id}"));
+        };
+        let end = tokio::time::Instant::now() + deadline;
+        loop {
+            let notified = e.notify.notified();
+            {
+                let p = e.p.lock().unwrap_or_else(|p| p.into_inner());
+                if p.result.is_some() || p.steps.len() > seen {
+                    let v = view(&p, seen);
+                    if p.result.is_some() {
+                        all().lock().unwrap_or_else(|p| p.into_inner()).1.remove(&id);
+                    }
+                    return Ok(v.to_string());
+                }
+            }
+            if tokio::time::timeout_at(end, notified).await.is_err() {
+                let p = e.p.lock().unwrap_or_else(|p| p.into_inner());
+                return Ok(view(&p, seen).to_string());
+            }
+        }
+    }
+
+    pub fn cancel(id: u64) {
+        if let Some(e) = get(id) {
+            let mut p = e.p.lock().unwrap_or_else(|p| p.into_inner());
+            p.cancelled = true;
+            p.cancel.cancel();
+        }
+    }
 }
 
 fn device_name() -> String {
@@ -673,6 +1183,46 @@ mod tests {
         let call = &mock.calls_of("events_wait")[0];
         assert_eq!(call["cursor"], "c1");
         assert_eq!(call["kinds"], json!(["task"]));
+
+        // 0.48 tools.
+        mock.reply_json(
+            "layout_get",
+            json!({"tab": "w1:t1", "panes": ["w1:p1", "w1:p2"], "root": {"type": "split",
+                   "direction": "right", "ratio": 0.5, "children": [
+                   {"type": "pane", "pane": "w1:p1"}, {"type": "pane", "pane": "w1:p2"}]}}),
+        )
+        .reply_json("git_status", json!({"branch": "main", "ahead": 1, "unstaged": [{"path": "a.rs", "status": "modified"}]}))
+        .pane_events("w1:p1", vec![
+            Ok(jg_bridge::PaneEvent::Data("h\u{e9}".as_bytes()[..2].to_vec())),
+            Ok(jg_bridge::PaneEvent::Data(vec![0xa9, b'!'])),
+            Ok(jg_bridge::PaneEvent::Exit),
+        ]);
+        let l: Value = serde_json::from_str(&block(Jg::layout_get("w1:t1".into())).unwrap()).unwrap();
+        assert_eq!(l["root"]["children"][1]["pane"], "w1:p2");
+        let g: Value = serde_json::from_str(&block(Jg::git_status()).unwrap()).unwrap();
+        assert_eq!(g["unstaged"][0]["path"], "a.rs");
+        assert!(block(Jg::git_diff(Some("sideways".into()), None, None, None)).is_err());
+        let id = block(Jg::pane_watch("w1:p1".into(), Some(10))).unwrap();
+        let mut text = String::new();
+        let mut kinds = Vec::new();
+        for _ in 0..5 {
+            let evs: Value = serde_json::from_str(&block(Jg::pane_next(id, Some(500))).unwrap()).unwrap();
+            for e in evs.as_array().unwrap() {
+                kinds.push(e["type"].as_str().unwrap().to_owned());
+                if let Some(t) = e["text"].as_str() {
+                    text.push_str(t);
+                }
+            }
+            if kinds.iter().any(|k| k == "exit") {
+                break;
+            }
+        }
+        assert_eq!(text, "h\u{e9}!", "a split UTF-8 character survives");
+        assert!(kinds.contains(&"exit".to_owned()));
+        let gone: Value = serde_json::from_str(&block(Jg::pane_next(id, Some(10))).unwrap()).unwrap();
+        assert_eq!(gone[0]["type"], "end");
+        assert!(Jg::is_valid_key("ctrl+c".into()));
+        assert!(!Jg::is_valid_key("hyperspace".into()));
 
         Jg::disconnect();
         let st: Value = serde_json::from_str(&Jg::conn_state()).unwrap();

@@ -15,10 +15,12 @@ import { createStore, type Store, type StoreOptions } from "./store";
 export * from "./types";
 export type { Backend } from "./backend";
 export { nativeBackend, mockRequested } from "./backend";
+export { MOCK_TOOLS } from "./mock";
 export { MockBackend, mockData, demoData, kindOf, type MockData, type MockExtras } from "./mock";
 export {
   createStore,
   EVENT_KINDS,
+  isUnsupported,
   UNREAD_STATUSES,
   type StoreEventListener,
   type OnEventsOptions,

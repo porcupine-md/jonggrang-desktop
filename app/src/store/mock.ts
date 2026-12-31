@@ -12,7 +12,18 @@ import type {
   Board,
   ConnState,
   EventBatch,
+  FilesListOptions,
+  GitDiffOptions,
+  Grant,
+  GrepOptions,
   JgEvent,
+  LayoutInfo,
+  MarkSeenInput,
+  PairHandle,
+  PairRequest,
+  PairStep,
+  PaneReadOptions,
+  PaneStreamEvent,
   Machine,
   Pane,
   ProjectList,
@@ -23,6 +34,7 @@ import type {
 } from "./types";
 import { demoData, type MockExtras } from "./mock-data/demo";
 import { runLive } from "./mock-data/live";
+import * as v48 from "./mock-data/v048";
 
 /** Pane scrollback the mock keeps (older lines are dropped). */
 const MAX_PANE_LINES = 3000;
@@ -161,8 +173,19 @@ export class MockBackend implements Backend {
   private resetNext = false;
   private stopLive: (() => void) | null = null;
 
+  /** 0.48 state: split trees per tab, the git repo, tools the host lists. */
+  layouts: Record<string, LayoutInfo> = {};
+  git = v48.mockGit();
+  /** Tools this host lists; drop names to act like an older host (calls then reject `unsupported:`). */
+  tools: string[] = [...MOCK_TOOLS];
+  /** Grant at initialize; set null to act like a 0.47 host. */
+  grantValue: Grant | null = { mode: "full", session: "main", projects: [], sessions: [] };
+  /** Live pane watchers: pane → callbacks. */
+  private streams = new Map<string, Set<(e: PaneStreamEvent) => void>>();
+
   constructor(data: MockData = mockData()) {
     this.data = data;
+    v48.withProgramStatus(this.data.panes);
   }
 
   /** The demo host (`JG_MOCK=1`): demo data plus the live clock. */
@@ -204,6 +227,19 @@ export class MockBackend implements Backend {
   appendPane(pane: string, text: string): void {
     const next = (this.data.paneText[pane] ?? "") + text;
     this.data.paneText[pane] = tail(next, MAX_PANE_LINES);
+    const raw = v48.colorize(text).replace(/\n/g, "\r\n");
+    for (const fn of [...(this.streams.get(pane) ?? [])]) fn({ type: "data", text: raw });
+  }
+
+  /** Ends every watch of `pane` with `exit` (the pane closed). */
+  closePaneStream(pane: string): void {
+    for (const fn of [...(this.streams.get(pane) ?? [])]) fn({ type: "exit" });
+    this.streams.delete(pane);
+  }
+
+  /** Number of live watches of `pane` (tests). */
+  streamCount(pane: string): number {
+    return this.streams.get(pane)?.size ?? 0;
   }
 
   /**
@@ -217,6 +253,10 @@ export class MockBackend implements Backend {
     const prev = pane?.agent?.status ?? a?.status ?? null;
     if (pane?.agent) pane.agent.status = status;
     if (a) a.status = status;
+    if (pane) {
+      pane.program_status = v48.programStatusOf(pane);
+      pane.unseen = !pane.program_status.seen;
+    }
     if (pane) {
       this.emit({ type: "agent_status", pane: pane.id, tab: pane.tab, workspace: pane.workspace, project: pane.project, status, from: from ?? prev });
     }
@@ -394,7 +434,7 @@ export class MockBackend implements Backend {
     return this.call("projects", [], () => (this.online(), this.data.projects));
   }
   sessions() {
-    return this.call("sessions", [], () => (this.online(), { scope: "main", sessions: [{ name: "main", running: true, default: true }] }));
+    return this.call("sessions", [], () => (this.online(), { scope: "main", sessions: this.sessionList }));
   }
   teamStatus() {
     return this.call("teamStatus", [], () => (this.online(), this.data.board));
@@ -587,6 +627,348 @@ export class MockBackend implements Backend {
     return this.call("layoutApply", [tab, preset, board], () => ({ tab, preset }) as unknown);
   }
 
+  // --- 0.48 ---
+
+  private needs(tool: string): void {
+    if (!this.tools.includes(tool)) throw new Error(`unsupported: unknown tool: ${tool}`);
+  }
+  private layout(tab: string): LayoutInfo {
+    if (!this.layouts[tab]) {
+      const t = this.data.tabs.find((x) => x.id === tab || x.label === tab);
+      if (!t) throw new Error(`no tab ${tab} in this operator's scope (see tab_list)`);
+      this.layouts[t.id] = v48.layoutOf(t, this.data.panes);
+      return this.layouts[t.id];
+    }
+    return this.layouts[tab];
+  }
+  toolNames() {
+    return this.call("toolNames", [], () => (this.online(), this.tools));
+  }
+  grant() {
+    return this.state.state === "online" ? clone(this.grantValue) : null;
+  }
+  paneStream(pane: string, onEvent: (e: PaneStreamEvent) => void, scrollback = 1000): () => void {
+    this.calls.push(["paneStream", [pane, scrollback]]);
+    let live = true;
+    const fn = (e: PaneStreamEvent) => {
+      if (!live) return;
+      onEvent(e);
+      if (e.type === "exit" || e.type === "lagged" || e.type === "end" || e.type === "error") stop();
+    };
+    const stop = () => {
+      live = false;
+      this.streams.get(pane)?.delete(fn);
+    };
+    setTimeout(() => {
+      if (!live) return;
+      try {
+        this.online();
+        this.needs("pane_read");
+        const text = this.data.paneText[pane];
+        if (text === undefined) throw new Error(`no pane ${pane} in this operator's scope (see pane_list)`);
+        const rows = 40;
+        const all = v48.colorize(text.replace(/\n$/, "")).split("\n");
+        const screen = all.slice(-rows);
+        const history = all.slice(0, -rows).slice(-scrollback);
+        if (!this.streams.has(pane)) this.streams.set(pane, new Set());
+        this.streams.get(pane)!.add(fn);
+        fn({
+          type: "snapshot",
+          cols: 120,
+          rows,
+          alternate_screen: false,
+          cursor: { x: 2, y: Math.min(screen.length, rows - 1), visible: true, shape: 0 },
+          scrollback: history.join("\n"),
+          screen: screen.join("\n"),
+          title: this.data.panes.find((p) => p.id === pane)?.title ?? null,
+        });
+      } catch (e) {
+        fn({ type: "error", message: e instanceof Error ? e.message : String(e) });
+      }
+    }, this.latency);
+    return stop;
+  }
+  paneReadAnsi(pane: string, o: PaneReadOptions = {}) {
+    return this.call("paneReadAnsi", [pane, o], () => {
+      const t = this.data.paneText[pane];
+      if (t === undefined) throw new Error(`no pane ${pane} in this operator's scope (see pane_list)`);
+      const lines = t.replace(/\n$/, "").split("\n");
+      const end = lines.length - (o.offset ?? 0);
+      const n = o.screen ? 40 : (o.lines ?? 200);
+      const page = lines.slice(Math.max(0, end - n), Math.max(0, end)).join("\n");
+      return o.ansi ? v48.colorize(page) : page;
+    });
+  }
+  keyNames() {
+    return { names: [...MOCK_KEY_NAMES], modifiers: ["ctrl", "shift", "alt", "cmd", "hyper"] };
+  }
+  isValidKey(key: string) {
+    const parts = key.split("+");
+    const base = parts.pop() ?? "";
+    if (!base || !parts.every((m) => ["ctrl", "shift", "alt", "cmd", "hyper"].includes(m))) return false;
+    return MOCK_KEY_NAMES.includes(base) || /^f([1-9]|1[0-2])$/.test(base) || [...base].length === 1;
+  }
+  markSeen(i: MarkSeenInput) {
+    return this.call("markSeen", [i], () => {
+      this.needs("mark_seen");
+      const hit = this.data.panes.filter((p) => i.all || p.id === i.pane || (i.workspace && p.workspace === i.workspace));
+      for (const p of hit) {
+        p.unseen = false;
+        if (p.program_status) p.program_status.seen = true;
+      }
+      this.emit({ type: "host", what: "seen", raw: { panes: hit.map((p) => p.id), notifications: !!i.notifications, client: "jonggrang-desktop", at_ms: Date.now() } });
+      return { panes: hit.map((p) => p.id) } as unknown;
+    });
+  }
+  layoutGet(tab: string) {
+    return this.call("layoutGet", [tab], () => (this.needs("layout_get"), this.layout(tab)));
+  }
+  splitResize(pane: string, ratio?: number, delta?: number) {
+    return this.call("splitResize", [pane, ratio, delta], () => {
+      this.needs("split_resize");
+      const p = this.data.panes.find((x) => x.id === pane);
+      if (!p?.tab) throw new Error(`no pane ${pane} in this operator's scope (see pane_list)`);
+      const l = this.layout(p.tab);
+      const split = v48.parentSplit(l.root, pane);
+      if (!split) throw new Error(`${pane} is not in a split`);
+      split.ratio = v48.clampRatio(ratio ?? (split.ratio ?? 0.5) + (delta ?? 0));
+      this.emit({ type: "layout", tab: l.tab, workspace: l.workspace, raw: { kind: "layout.changed" } });
+      return l;
+    });
+  }
+  tabRename(tab: string, label: string) {
+    return this.call("tabRename", [tab, label], () => {
+      this.needs("tab_rename");
+      const t = this.data.tabs.find((x) => x.id === tab);
+      if (!t) throw new Error(`no tab ${tab}`);
+      t.label = label;
+      if (this.layouts[tab]) this.layouts[tab].label = label;
+      this.emit({ type: "tab", action: "renamed", tab, workspace: t.workspace });
+      return "(ok)" as unknown;
+    });
+  }
+  tabMove(tab: string, position: number) {
+    return this.call("tabMove", [tab, position], () => {
+      this.needs("tab_move");
+      const t = this.data.tabs.find((x) => x.id === tab);
+      if (!t) throw new Error(`no tab ${tab}`);
+      const same = this.data.tabs.filter((x) => x.workspace === t.workspace && x !== t);
+      same.splice(Math.max(0, Math.min(same.length, position - 1)), 0, t);
+      this.data.tabs = [...this.data.tabs.filter((x) => x.workspace !== t.workspace), ...same];
+      this.emit({ type: "layout", tab, workspace: t.workspace, raw: { kind: "tab.moved", position } });
+      return "(ok)" as unknown;
+    });
+  }
+  filesList(o: FilesListOptions = {}) {
+    return this.call("filesList", [o], () => {
+      this.needs("files_list");
+      const base = (o.path ?? "").replace(/^\.?\/?/, "").replace(/\/$/, "");
+      const depth = o.depth ?? 1;
+      const under = this.git.files.filter((f) => {
+        if (base && !f.path.startsWith(base + "/")) return false;
+        const rel = base ? f.path.slice(base.length + 1) : f.path;
+        return rel.split("/").length <= depth && (o.includeHidden || !rel.split("/").some((s) => s.startsWith(".")));
+      });
+      const offset = o.offset ?? 0;
+      const limit = o.limit ?? 500;
+      const entries = under.slice(offset, offset + limit);
+      return { path: base || ".", depth, total: under.length, offset, entries, next_offset: offset + entries.length < under.length ? offset + entries.length : null, capped: false };
+    });
+  }
+  grep(pattern: string, o: GrepOptions = {}) {
+    return this.call("grep", [pattern, o], () => {
+      this.needs("grep");
+      const flags = o.ignoreCase ? "i" : "";
+      const re = o.fixed ? null : new RegExp(pattern, flags);
+      const hit = (l: string) => (re ? re.test(l) : o.ignoreCase ? l.toLowerCase().includes(pattern.toLowerCase()) : l.includes(pattern));
+      const matches: { path: string; line: number; text: string }[] = [];
+      for (const [path, text] of Object.entries(this.git.contents)) {
+        if (o.path && !path.startsWith(o.path)) continue;
+        text.split("\n").forEach((l, i) => {
+          if (hit(l)) matches.push({ path, line: i + 1, text: l });
+        });
+      }
+      const max = o.max ?? 200;
+      return { pattern, path: o.path ?? ".", matches: matches.slice(0, max), truncated: matches.length > max };
+    });
+  }
+  gitStatus() {
+    return this.call("gitStatus", [], () => (this.needs("git_status"), this.git.status));
+  }
+  gitLog(n = 20, offset = 0, path?: string) {
+    return this.call("gitLog", [n, offset, path], () => {
+      this.needs("git_log");
+      const commits = this.git.log.slice(offset, offset + n);
+      return { offset, commits, next_offset: offset + commits.length < this.git.log.length ? offset + commits.length : null };
+    });
+  }
+  gitBranches(remotes?: boolean) {
+    return this.call("gitBranches", [remotes], () => {
+      this.needs("git_branches");
+      const b = this.git.branches;
+      return { current: b.current, branches: b.branches.filter((x) => remotes || !x.remote) };
+    });
+  }
+  gitDiff(o: GitDiffOptions = {}) {
+    return this.call("gitDiff", [o], () => {
+      this.needs("git_diff");
+      const against = o.against ?? "head";
+      const files = this.git.diffs[against].filter((f) => !o.path || f.path.startsWith(o.path));
+      return v48.diffPage(files, against, o.offset ?? 0);
+    });
+  }
+  private gitChanged(): void {
+    const st = this.git.status;
+    const staged = new Set(st.staged.map((c) => c.path));
+    const all = this.git.diffs.head;
+    this.git.diffs.staged = all.filter((f) => staged.has(f.path));
+    this.git.diffs.unstaged = all.filter((f) => !staged.has(f.path) && st.unstaged.some((c) => c.path === f.path));
+  }
+  gitStage(paths: string[]) {
+    return this.call("gitStage", [paths], () => {
+      this.needs("git_stage");
+      const st = this.git.status;
+      for (const p of paths) {
+        const c = st.unstaged.find((x) => x.path === p);
+        if (c) {
+          st.unstaged = st.unstaged.filter((x) => x !== c);
+          st.staged.push(c);
+        } else if (st.untracked.includes(p)) {
+          st.untracked = st.untracked.filter((x) => x !== p);
+          st.staged.push({ path: p, status: "added" });
+        }
+      }
+      this.gitChanged();
+      return { staged: paths } as unknown;
+    });
+  }
+  gitUnstage(paths: string[]) {
+    return this.call("gitUnstage", [paths], () => {
+      this.needs("git_unstage");
+      const st = this.git.status;
+      for (const p of paths) {
+        const c = st.staged.find((x) => x.path === p);
+        if (!c) continue;
+        st.staged = st.staged.filter((x) => x !== c);
+        if (c.status === "added") st.untracked.push(p);
+        else st.unstaged.push(c);
+      }
+      this.gitChanged();
+      return { unstaged: paths } as unknown;
+    });
+  }
+  gitCommit(message: string) {
+    return this.call("gitCommit", [message], () => {
+      this.needs("git_commit");
+      const st = this.git.status;
+      if (st.staged.length === 0) throw new Error("nothing to commit (stage changes first)");
+      const short = (0x1000000 + this.git.log.length * 7919).toString(16).slice(-7);
+      const commit = short + "0".repeat(33);
+      this.git.log.unshift({ commit, short, author: "me", date: new Date().toISOString(), parents: [this.git.log[0]?.commit ?? ""], subject: message.split("\n")[0] });
+      const done = new Set(st.staged.map((c) => c.path));
+      st.staged = [];
+      st.commit = commit;
+      st.ahead += 1;
+      this.git.diffs.head = this.git.diffs.head.filter((f) => !done.has(f.path));
+      this.gitChanged();
+      return { commit, short } as unknown;
+    });
+  }
+  gitBranchSwitch(branch: string, create?: boolean) {
+    return this.call("gitBranchSwitch", [branch, create], () => {
+      this.needs("git_branch_switch");
+      const st = this.git.status;
+      if (st.staged.length + st.unstaged.length > 0) throw new Error("the working tree has changes: commit or stash them first");
+      const b = this.git.branches;
+      let target = b.branches.find((x) => x.name === branch && !x.remote);
+      if (!target) {
+        if (!create) throw new Error(`no branch ${branch}`);
+        target = { name: branch, remote: false, current: false, commit: st.commit?.slice(0, 7) ?? null, ahead: 0, behind: 0 };
+        b.branches.push(target);
+      }
+      for (const x of b.branches) x.current = x === target;
+      b.current = branch;
+      st.branch = branch;
+      return { branch } as unknown;
+    });
+  }
+  reviewList() {
+    return this.call("reviewList", [], () => (this.needs("review_list"), v48.reviewQueueOf(this.data.board)));
+  }
+  hostInfo() {
+    return this.call("hostInfo", [], () => (this.online(), this.needs("host_info"), v48.hostInfoOf(this.state.machine ?? "devbox", this.state.mode)));
+  }
+  private sessionList = [{ name: "main", running: true, default: true }];
+  sessionCreate(name: string) {
+    return this.call("sessionCreate", [name], () => {
+      this.needs("session_create");
+      if (this.sessionList.some((x) => x.name === name)) throw new Error(`session ${name} exists`);
+      this.sessionList.push({ name, running: true, default: false });
+      return { session: name } as unknown;
+    });
+  }
+  sessionRename(session: string, name: string) {
+    return this.call("sessionRename", [session, name], () => {
+      this.needs("session_rename");
+      const x = this.sessionList.find((s) => s.name === session);
+      if (!x) throw new Error(`no session ${session}`);
+      x.name = name;
+      return "(ok)" as unknown;
+    });
+  }
+  sessionKill(session: string, deleteState?: boolean) {
+    return this.call("sessionKill", [session, deleteState], () => {
+      this.needs("session_kill");
+      const x = this.sessionList.find((s) => s.name === session);
+      if (!x) throw new Error(`no session ${session}`);
+      if (deleteState) this.sessionList = this.sessionList.filter((s) => s !== x);
+      else x.running = false;
+      return "(ok)" as unknown;
+    });
+  }
+  /** Mock pairing: connecting → waiting_for_approval → approved, a step every `pairStepMs`.
+   * Code `bad` is denied, `old` expires. */
+  pairStepMs = 5;
+  pairWithProgress(how: PairRequest, onStep: (s: PairStep) => void): PairHandle {
+    this.calls.push(["pairWithProgress", [how]]);
+    let cancelled = false;
+    let wake: (() => void) | null = null;
+    const wait = () =>
+      new Promise<void>((r) => {
+        wake = r;
+        setTimeout(r, this.pairStepMs);
+      });
+    const done = (async () => {
+      const code = "code" in how ? how.code : "";
+      const steps: PairStep[] = [{ step: "connecting" }, { step: "waiting_for_approval" }];
+      for (const s of steps) {
+        if (cancelled) throw new Error("cancelled");
+        onStep(s);
+        await wait();
+      }
+      if (cancelled) throw new Error("cancelled");
+      if (code === "bad") {
+        onStep({ step: "denied", reason: "wrong or used code" });
+        throw new Error("pairing refused: wrong or used code");
+      }
+      if (code === "old") {
+        onStep({ step: "expired", reason: "the code expired" });
+        throw new Error("pairing expired: the code expired");
+      }
+      onStep({ step: "approved" });
+      const transport = "addr" in how ? "lite" : "iroh";
+      const name = how.name ?? ("uri" in how ? (this.inspectUri(how.uri).name ?? undefined) : undefined);
+      return clone(this.addMachine(name, transport));
+    })();
+    return {
+      done,
+      cancel: () => {
+        cancelled = true;
+        wake?.();
+      },
+    };
+  }
+
   // --- events ---
 
   async nextEvents(cursor: string | null, kinds: string[], timeoutSec = 25): Promise<EventBatch> {
@@ -633,6 +1015,22 @@ export class MockBackend implements Backend {
   }
 }
 
+/** Tools the mock host lists (a 0.48 host in full mode). */
+export const MOCK_TOOLS = [
+  "team_status", "task_list", "task_get", "task_add", "task_cancel", "task_retry", "agent_add", "agent_stop",
+  "agent_restart", "agent_prompt", "review_approve", "review_reject", "review_list", "workspace_list", "tab_list",
+  "pane_list", "pane_read", "pane_send", "pane_keys", "pane_zoom", "pane_focus", "tab_focus", "workspace_focus",
+  "layout_apply", "layout_get", "split_resize", "tab_rename", "tab_move", "mark_seen", "files_read", "files_list",
+  "grep", "diff", "git_status", "git_log", "git_branches", "git_diff", "git_stage", "git_unstage", "git_commit",
+  "git_branch_switch", "host_info", "session_list", "session_create", "session_rename", "session_kill",
+  "memory_search", "memory_get", "report", "events_wait",
+];
+
+const MOCK_KEY_NAMES = [
+  "enter", "esc", "tab", "backspace", "space", "up", "down", "left", "right", "menu", "plus", "minus", "comma",
+  "period", "slash", "backslash", "quote", "double_quote", "semicolon", "colon", "percent", "ampersand", "backtick",
+];
+
 /** The host's kind string of a decoded event (`task.done`, `pane.focused`, ...). */
 export function kindOf(e: JgEvent): string {
   switch (e.type) {
@@ -643,6 +1041,12 @@ export function kindOf(e: JgEvent): string {
       return "pane.agent_status_changed";
     case "output_matched":
       return "pane.output_matched";
+    case "pane_change":
+      return `pane.${e.what}`;
+    case "layout":
+      return String(e.raw?.kind ?? "layout.changed");
+    case "host":
+      return `host.${e.what}`;
     default:
       return `${e.type}.${e.action}`;
   }
