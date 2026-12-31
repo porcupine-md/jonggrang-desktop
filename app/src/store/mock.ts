@@ -19,7 +19,9 @@ import type {
   Workspace,
 } from "./types";
 
-const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+// JSON.stringify(undefined) is undefined, which JSON.parse rejects: void calls
+// (forget, ...) return undefined and must pass through untouched.
+const clone = <T>(v: T): T => (v === undefined ? v : (JSON.parse(JSON.stringify(v)) as T));
 
 /** Data the mock starts with. */
 export interface MockData {

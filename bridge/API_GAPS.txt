@@ -98,3 +98,9 @@ FILES
 22. No directory listing / file tree and no git status: only files_read of
     a known path. diff is plain unified text (no structured hunks or file
     list), size-limited by max_bytes with no way to page.
+
+NSH (not jonggrang)
+-------------------
+23. NSH 0.12 has no camera / QR scanner widget, so mobile pairing pastes
+    the jonggrang://pair link instead of scanning it (spec §6.6). The gap
+    is on the NSH side, not in jonggrang; closes when NSH ships a scanner.

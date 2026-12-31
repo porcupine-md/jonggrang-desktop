@@ -148,3 +148,11 @@ test("native Jg: not connected until connect, state JSON is readable", async () 
   await expect(Jg.teamStatus()).rejects.toThrow("not connected");
   expect(() => Jg.inspectUri("nope")).toThrow();
 });
+
+test("void mock calls resolve instead of throwing in clone()", async () => {
+  const mock = new MockBackend();
+  const before = (await mock.machines()).length;
+  expect(await mock.forget("devbox")).toBe(undefined);
+  expect((await mock.machines()).length).toBe(before - 1);
+  expect(mock.callsOf("forget")[0]).toEqual(["devbox"]);
+});
