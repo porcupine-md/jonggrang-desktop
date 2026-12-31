@@ -97,3 +97,37 @@ Notes for later tasks
 - Agent rows that show a pill are too wide for a 256 sidebar: the sidebar is 288 and the age is hidden
   on pill rows (Needs you / Failed).
 - The Tab "inactive" variant has no Tab Status; for a tab with a status use the needs-you variant.
+
+Page 12 v3 Mobile (task pencil-v3-mobile)
+-----------------------------------------
+yqHpr "12 v3 Mobile". Four 390x844 frames at y 0, 440 apart, radius 40, theme {mode:"dark"}, fill $v3-bg.
+Each has a "Frame Note" under it (y 884) that names the ANALYSIS.md rules it applies. Data: the same demo
+mock as the desktop (devbox full · iroh, mac-mini control · lite; app: worker-2 Session store needs you,
+worker-1 Login form, reviewer, worker-4 failed, worker-3 done, lead idle; api: api-worker).
+
+iuwCF  v3 Mobile · Machines         (x 0)     Rex-style home: large title + settings button, search field,
+                                              machine header > project header (avatar, + and ⌄) > inset
+                                              Agent Card of 56pt rows (harness icon, bold agent + task,
+                                              activity · age, Status ref, ›). Floating pill tab bar
+                                              tVnhJ (Inbox with red count badge, Machines active).
+GEl1u  v3 Mobile · Agent terminal   (x 440)   worker-1 / Login form: Agent Header iHsRZ (‹ back, centred
+                                              title + agent · project · machine + page dots, pane-map
+                                              button), full-bleed Terminal gtrfn, Composer DgCfC (pill
+                                              field + blue send), Key Bar ref OMh7I (↑ ↓ hidden to fit).
+tTvEI  v3 Mobile · Needs you        (x 880)   worker-2 / Session store: amber Needs You Banner Q8WE8G
+                                              under the header, terminal with the Claude prompt box
+                                              outlined in amber, Confirm Sheet UrEdh (command block,
+                                              Yes = attention, Always allow rm / No = secondary).
+Rtte3  v3 Mobile · Files changes    (x 1320)  app changes: Segmented Control (Changes · 4 / By task /
+                                              Browse), Changed Files Card IroGs (M/A badges, mono paths,
+                                              owner, +/−), Diff View ZghDi (unified, soft-wrapped hunks of
+                                              Form.tsx and validate.ts), floating Prev / 1 of 4 / Next.
+Previews: design/previews/v3/mobile-01-machines.png, mobile-02-agent-terminal.png, mobile-03-needs-you.png,
+mobile-04-files-changes.png (TakeScreenshot "detail", 390x844).
+
+Notes for later tasks
+- The v3 Key Bar (UdCGQ) is 446 wide; on a 390 phone hide Key ↑/↓ (asxZn, laz5J) and set the key
+  padding to [0,8] (362 wide).
+- The secondary Button fill is $v3-raised, the same as a sheet: inside a sheet override it to #33353A.
+- At 390 a terminal or diff fits ~44 mono chars at 11-12pt; soft-wrap long lines with an empty gutter.
+- Not drawn yet: Inbox tab, pane map, compose sheet, light-mode mobile.
