@@ -1,0 +1,413 @@
+// Activity feed model (docs/design/README.md §5.2, screens.md §2 "Activity view").
+//
+// The feed is what the app saw since it connected (agent status changes,
+// task.*, review.*, lease.*, agent.*) plus `report` task history (⛔ G8: no
+// history call for candi events). One feed per store, kept for the app's
+// life, so leaving and re-opening the view keeps its items.
+//
+// Source of live events: the store's own event loop. The store exposes no
+// event hook, so the feed taps `store.backend.nextEvents` (the very call the
+// loop awaits) and records every batch the loop receives. No second
+// long-poll, no extra traffic.
+
+import { signal } from "nsh";
+import type { EventBatch, JgEvent, Store } from "../../store";
+import { BOARD_STATUS, TASK_STATUS, type AgentStatus, type TaskStatus, type Tone } from "../../ui";
+
+/** The feed's filter kinds (the header chips). */
+export type FeedKind = "agent" | "task" | "review" | "lease";
+
+export const FEED_KINDS: { id: FeedKind; label: string }[] = [
+  { id: "agent", label: "Agents" },
+  { id: "task", label: "Tasks" },
+  { id: "review", label: "Reviews" },
+  { id: "lease", label: "Leases" },
+];
+
+/** One row of the feed. */
+export interface FeedItem {
+  id: string;
+  /** Epoch ms. */
+  at: number;
+  kind: FeedKind;
+  glyph: string;
+  tone: Tone;
+  text: string;
+  agent: string | null;
+  project: string | null;
+  task: string | null;
+  pane: string | null;
+  /** live: seen since connect; report: from `report` history. */
+  source: "live" | "report";
+}
+
+/** Most items kept (oldest dropped). */
+export const FEED_MAX = 500;
+
+// ---------------------------------------------------------------- helpers
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const str = (v: unknown): string | null => (typeof v === "string" && v.length > 0 ? v : null);
+
+/** A project path or name → its name (ledger events may carry the path). */
+export function projectName(p: string | null | undefined): string | null {
+  if (!p) return null;
+  const parts = p.split("/").filter((x) => x.length > 0);
+  return parts.length > 0 ? parts[parts.length - 1] : p;
+}
+
+/** An ISO time (or epoch s / ms) → epoch ms; null when unreadable. */
+export function parseTime(v: unknown): number | null {
+  if (typeof v === "number" && Number.isFinite(v)) return v < 1e12 ? v * 1000 : v;
+  if (typeof v === "string" && v.length > 0) {
+    const t = Date.parse(v);
+    return Number.isNaN(t) ? null : t;
+  }
+  return null;
+}
+
+/** A host status string → the agent status table key. */
+export function agentStatus(status?: string | null): AgentStatus {
+  switch ((status ?? "").toLowerCase()) {
+    case "working":
+    case "running":
+    case "busy":
+      return "working";
+    case "blocked":
+    case "permission":
+    case "question":
+    case "waiting":
+      return "blocked";
+    case "needs-you":
+    case "needs_you":
+      return "needs-you";
+    case "done":
+    case "finished":
+      return "done";
+    case "error":
+    case "failed":
+      return "error";
+    case "idle":
+    case "stopped":
+      return "idle";
+    default:
+      return "unknown";
+  }
+}
+
+const AGENT_PHRASE: Record<AgentStatus, string> = {
+  working: "is working",
+  blocked: "needs you",
+  "needs-you": "needs you",
+  done: "finished",
+  error: "failed",
+  idle: "is idle",
+  unknown: "changed status",
+};
+
+/** Task ledger action → the task status it means (for glyph and phrase). */
+const TASK_ACTION: Record<string, TaskStatus> = {
+  added: "queued",
+  created: "queued",
+  queued: "queued",
+  retried: "queued",
+  claimed: "claimed",
+  started: "running",
+  running: "running",
+  waiting: "waiting",
+  resumed: "running",
+  approval: "approval",
+  review: "review",
+  gate_failed: "review",
+  failed: "review",
+  blocked: "blocked",
+  done: "done",
+  completed: "done",
+  cancelled: "cancelled",
+};
+
+const TASK_PHRASE: Partial<Record<TaskStatus, string>> = {
+  queued: "queued",
+  claimed: "claimed",
+  running: "running",
+  waiting: "waiting",
+  approval: "awaiting approval",
+  review: "gate failed",
+  blocked: "blocked",
+  done: "done",
+  cancelled: "cancelled",
+};
+
+/** What the feed needs to name things: the store's current snapshots. */
+export interface FeedContext {
+  paneAgent(pane: string): { name: string; project: string | null } | null;
+  task(id: string): { title: string; assignee: string | null } | null;
+  project(): string | null;
+}
+
+export function storeContext(store: Store): FeedContext {
+  return {
+    paneAgent(pane) {
+      const p = store.panes().find((x) => x.id === pane);
+      const name = p?.agent?.name ?? null;
+      return name ? { name, project: p?.agent?.project ?? p?.project ?? null } : null;
+    },
+    task(id) {
+      const t = store.tasks().find((x) => x.id === id);
+      return t ? { title: t.title, assignee: t.assignee ?? null } : null;
+    },
+    project: () => store.currentProject() ?? store.conn().project ?? null,
+  };
+}
+
+let nextId = 0;
+const newId = (prefix: string) => `${prefix}${++nextId}`;
+
+/** One decoded event → a feed row, or null for events the feed does not show. */
+export function describeEvent(e: JgEvent, ctx: FeedContext, now = Date.now()): FeedItem | null {
+  if (e.type === "agent_status") {
+    if (!e.pane) return null;
+    const who = ctx.paneAgent(e.pane);
+    if (!who) return null; // a plain shell: not an agent event
+    const s = agentStatus(e.status);
+    const spec = BOARD_STATUS[s];
+    return {
+      id: newId("live-"),
+      at: now,
+      kind: "agent",
+      glyph: spec.glyph,
+      tone: spec.tone,
+      text: `${who.name} ${AGENT_PHRASE[s]}`,
+      agent: who.name,
+      project: projectName(e.project) ?? projectName(who.project),
+      task: null,
+      pane: e.pane,
+      source: "live",
+    };
+  }
+  if (e.type !== "ledger" || e.family === "operator") return null;
+
+  const at = parseTime(e.at) ?? now;
+  const project = projectName(e.project) ?? projectName(ctx.project());
+  const data = isObj(e.data) ? e.data : {};
+  const taskId = e.task ?? str(data.task);
+  const t = taskId ? ctx.task(taskId) : null;
+  const taskLabel = taskId ? (t ? `${taskId} ${t.title}` : taskId) : "";
+  const agent = e.agent ?? str(data.agent) ?? str(data.holder) ?? t?.assignee ?? null;
+  const action = e.action.toLowerCase();
+  const base = { id: newId("live-"), at, project, task: taskId, pane: null, source: "live" as const };
+
+  switch (e.family) {
+    case "task": {
+      const status = TASK_ACTION[action];
+      const spec = status ? TASK_STATUS[status] : { glyph: "·", tone: "muted" as Tone };
+      let text: string;
+      if (status === "claimed" && agent) text = `${agent} claimed ${taskLabel}`;
+      else if (status === "done" && agent) text = `${agent} finished ${taskLabel}`;
+      else if (status === "review") text = `gate failed: ${taskLabel}`;
+      else text = `${taskLabel} ${status ? TASK_PHRASE[status] : action}`;
+      return { ...base, kind: "task", glyph: spec.glyph, tone: spec.tone, text: text.trim(), agent };
+    }
+    case "review": {
+      const lane = str(data.lane) ?? str(data.focus);
+      if (action.startsWith("approve")) return { ...base, kind: "review", glyph: "✔", tone: "ok", text: `${taskLabel} approved${lane ? ` (${lane})` : ""}`, agent };
+      if (action.startsWith("reject")) return { ...base, kind: "review", glyph: "✖", tone: "error", text: `${taskLabel} rejected${lane ? ` (${lane})` : ""}`, agent };
+      return { ...base, kind: "review", glyph: "◇", tone: "review", text: `${taskLabel} awaiting approval${lane ? ` (${lane})` : ""}`, agent };
+    }
+    case "lease": {
+      const glob = str(data.glob) ?? str(data.path);
+      const what = glob ?? (taskId ? `for ${taskId}` : "");
+      const released = action.startsWith("releas") || action.startsWith("expir");
+      const verb = released ? "released" : action.startsWith("request") ? "requested" : "leased";
+      const text = `${agent ?? "lease"} ${verb} ${what}`.trim();
+      return { ...base, kind: "lease", glyph: released ? "□" : "▣", tone: released ? "muted" : "accent", text, agent };
+    }
+    case "agent": {
+      const name = agent ?? "agent";
+      const left = action.includes("left") || action.includes("stop") || action.includes("gone");
+      const joined = action.includes("join") || action.includes("add") || action.includes("start");
+      const text = left ? `${name} left` : joined ? `${name} joined` : `${name} ${action}`;
+      return { ...base, kind: "agent", glyph: left ? "○" : "◆", tone: left ? "muted" : "agent", text, agent };
+    }
+  }
+  return null;
+}
+
+/** `report` → one row per task (its latest known outcome), times when the report has them. */
+export function fromReport(v: unknown, now = Date.now()): FeedItem[] {
+  if (!isObj(v) || !Array.isArray(v.tasks)) return [];
+  const fallback = parseTime(v.since) ?? now;
+  const out: FeedItem[] = [];
+  for (const t of v.tasks) {
+    if (!isObj(t)) continue;
+    const id = str(t.id);
+    if (!id) continue;
+    const status = (str(t.status) ?? "done") as TaskStatus;
+    const spec = TASK_STATUS[status] ?? TASK_STATUS.done;
+    const agent = str(t.agent) ?? str(t.assignee);
+    const at =
+      parseTime(t.done_at) ?? parseTime(t.finished_at) ?? parseTime(t.updated_at) ?? parseTime(t.at) ?? parseTime(t.claimed_at) ?? fallback;
+    const commit = str(t.commit);
+    const label = `${id} ${str(t.title) ?? ""}`.trim();
+    const phrase = status === "done" && agent ? `${agent} finished ${label}` : `${label} ${TASK_PHRASE[status] ?? status}`;
+    out.push({
+      id: `report-${id}`,
+      at,
+      kind: status === "approval" ? "review" : "task",
+      glyph: spec.glyph,
+      tone: spec.tone,
+      text: commit ? `${phrase} · commit ${commit.slice(0, 7)}` : phrase,
+      agent,
+      project: projectName(str(t.project)),
+      task: id,
+      pane: null,
+      source: "report",
+    });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------- filtering and grouping
+
+export interface FeedFilter {
+  kinds: FeedKind[];
+  agent: string | null;
+  project: string | null;
+}
+
+export function filterItems(items: readonly FeedItem[], f: FeedFilter): FeedItem[] {
+  return items.filter(
+    (i) => f.kinds.includes(i.kind) && (!f.agent || i.agent === f.agent) && (!f.project || !i.project || i.project === f.project),
+  );
+}
+
+/** Newest first. */
+export function sortItems(items: readonly FeedItem[]): FeedItem[] {
+  return [...items].sort((a, b) => b.at - a.at);
+}
+
+const startOfDay = (ms: number) => {
+  const d = new Date(ms);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+};
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+/** The day header of `at`: TODAY, YESTERDAY or e.g. 29 DEC. */
+export function dayLabel(at: number, now = Date.now()): string {
+  const days = Math.round((startOfDay(now) - startOfDay(at)) / 86400000);
+  if (days <= 0) return "TODAY";
+  if (days === 1) return "YESTERDAY";
+  const d = new Date(at);
+  return `${d.getDate()} ${MONTHS[d.getMonth()].toUpperCase()}`;
+}
+
+/** HH:MM, local time. */
+export function clock(at: number): string {
+  const d = new Date(at);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+}
+
+export interface FeedGroup {
+  label: string;
+  items: FeedItem[];
+}
+
+/** Items (newest first) grouped by day, in order. */
+export function groupByDay(items: readonly FeedItem[], now = Date.now()): FeedGroup[] {
+  const out: FeedGroup[] = [];
+  for (const i of sortItems(items)) {
+    const label = dayLabel(i.at, now);
+    const last = out[out.length - 1];
+    if (last && last.label === label) last.items.push(i);
+    else out.push({ label, items: [i] });
+  }
+  return out;
+}
+
+/** Distinct agents / projects in the feed, for the filter menus. */
+export function distinct(items: readonly FeedItem[], key: "agent" | "project"): string[] {
+  const set = new Set<string>();
+  for (const i of items) {
+    const v = i[key];
+    if (v) set.add(v);
+  }
+  return [...set].sort();
+}
+
+// ---------------------------------------------------------------- the feed
+
+export type Feed = ReturnType<typeof createFeed>;
+
+/** A feed over `store`: taps its event loop and loads `report` history on demand. */
+export function createFeed(store: Store, max = FEED_MAX) {
+  const items = signal<FeedItem[]>([]);
+  const history = signal<"none" | "loading" | "loaded" | "error">("none");
+  const historyError = signal<string | null>(null);
+  const ctx = storeContext(store);
+
+  function add(list: FeedItem[]): void {
+    if (list.length === 0) return;
+    const next = [...items(), ...list];
+    items.set(next.length > max ? next.slice(next.length - max) : next);
+  }
+
+  function record(events: JgEvent[]): void {
+    const now = Date.now();
+    const out: FeedItem[] = [];
+    for (const e of events) {
+      const item = describeEvent(e, ctx, now);
+      if (item) out.push(item);
+    }
+    add(out);
+  }
+
+  // Tap the store's loop: it awaits `store.backend.nextEvents`, the same object.
+  const backend = store.backend as { nextEvents: (...a: Parameters<Store["backend"]["nextEvents"]>) => Promise<EventBatch> };
+  const original = backend.nextEvents.bind(store.backend);
+  backend.nextEvents = async (...args) => {
+    const b = await original(...args);
+    // Name agents from the panes as they are when the event arrives (before the store patches them).
+    if (!b.reset && b.events.length > 0) record(b.events);
+    return b;
+  };
+
+  /** Loads `report` task history once (again after an error). */
+  async function loadHistory(): Promise<void> {
+    if (history() === "loading" || history() === "loaded") return;
+    history.set("loading");
+    try {
+      const rows = fromReport(await store.report());
+      const seen = new Set(items().map((i) => i.id));
+      add(rows.filter((r) => !seen.has(r.id)));
+      history.set("loaded");
+      historyError.set(null);
+    } catch (e) {
+      historyError.set(e instanceof Error ? e.message : String(e));
+      history.set("error");
+    }
+  }
+
+  return {
+    items,
+    history,
+    historyError,
+    loadHistory,
+    /** Records events as the loop would (tests, replays). */
+    record,
+    clear: () => items.set([]),
+  };
+}
+
+const feeds = new WeakMap<Store, Feed>();
+
+/** The feed of `store`, created (and its tap installed) on first use. */
+export function activityFeed(store: Store): Feed {
+  let f = feeds.get(store);
+  if (!f) {
+    f = createFeed(store);
+    feeds.set(store, f);
+  }
+  return f;
+}
