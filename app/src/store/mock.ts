@@ -7,6 +7,7 @@
 // and `setConn`.
 
 import type { Backend } from "./backend";
+import { handled } from "./promise";
 import type {
   Agent,
   Board,
@@ -18,6 +19,7 @@ import type {
   GrepOptions,
   JgEvent,
   LayoutInfo,
+  LedgerDelta,
   MarkSeenInput,
   PairHandle,
   PairRequest,
@@ -295,10 +297,58 @@ export class MockBackend implements Backend {
     if (this.state.state !== "online") throw new Error("not connected");
   }
 
-  /** Emits a ledger event, as the host does on every board change. */
+  /** Whether ledger events carry `data.delta` (a 0.48 host); false acts like an older host. */
+  deltas = true;
+
+  /** Emits a ledger event, as the host does on every board change, with the
+   * delta a 0.48 host attaches (unless `deltas` is false). */
   ledger(family: "task" | "review" | "agent" | "lease", action: string, task?: string, agent?: string): void {
     this.seq += 1;
-    this.emit({ type: "ledger", family, action, kind: `${family}.${action}`, seq: this.seq, task, agent, project: this.state.project ?? "app" });
+    const delta = this.deltas ? this.deltaOf(task, agent) : null;
+    this.emit({
+      type: "ledger",
+      family,
+      action,
+      kind: `${family}.${action}`,
+      seq: this.seq,
+      task,
+      agent,
+      project: this.state.project ?? "app",
+      ...(delta ? { delta, data: { delta } } : {}),
+    });
+  }
+
+  /** The state a write left behind, as jg-core's delta.rs builds it: the task
+   * (null when gone) and its leases, and the agent. The mock's agent row also
+   * carries its team_status extras (harness, model, usage), which a real delta
+   * does not. */
+  private deltaOf(task?: string, agent?: string): LedgerDelta | null {
+    const d: LedgerDelta = {};
+    const b = this.data.board;
+    if (task) {
+      const t = b.tasks.find((x) => x.id === task);
+      const detail = this.data.tasks[task];
+      d.task = t
+        ? { id: t.id, title: t.title, status: t.status ?? null, assignee: t.assignee ?? null, role: detail?.role ?? null, paths: detail?.paths ?? [], deps: t.deps ?? [] }
+        : null;
+      d.leases = b.leases.filter((l) => l.task === task).map((l) => ({ glob: l.glob, holder: l.holder ?? null }));
+    }
+    if (agent) {
+      const a = b.agents.find((x) => x.id === agent || x.name === agent);
+      if (a) d.agent = { ...clone(a), pane_id: typeof a.pane === "string" ? a.pane : null } as LedgerDelta["agent"];
+    }
+    return Object.keys(d).length > 0 ? d : null;
+  }
+
+  /** Emits a CI event (`ci.run` etc.), as a host with CI hooks does. */
+  ci(action: string, data: Record<string, unknown>): void {
+    const kind = `ci.${action}`;
+    this.emit({ type: "unknown", kind, raw: { kind, project: this.data.board.project ?? null, at_ms: Date.now(), data } });
+  }
+
+  /** Emits `notify.sent` (a notification the host pushed). */
+  notify(title: string, body?: string): void {
+    this.emit({ type: "unknown", kind: "notify.sent", raw: { kind: "notify.sent", project: this.data.board.project ?? null, at_ms: Date.now(), data: { title, body } } });
   }
 
   /** Demo: shows another project's board (boards are kept per project in extras). */
@@ -961,7 +1011,7 @@ export class MockBackend implements Backend {
       return clone(this.addMachine(name, transport));
     })();
     return {
-      done,
+      done: handled(done),
       cancel: () => {
         cancelled = true;
         wake?.();

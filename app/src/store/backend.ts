@@ -2,6 +2,7 @@
 // jonggrang-native, over jg-bridge) or the in-memory mock (mock.ts).
 
 import { Jg } from "jonggrang-native";
+import { handled } from "./promise";
 import type {
   AgentAddInput,
   FileList,
@@ -149,64 +150,95 @@ const reply = (text: string): unknown => {
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const ENDS = new Set(["exit", "lagged", "end", "error"]);
 
-/** The native pane stream: watch, then poll `paneNext` until a last event or stop. */
-function nativePaneStream(pane: string, onEvent: (e: PaneStreamEvent) => void, scrollback?: number): () => void {
+/** The native calls a pane stream uses (injectable for tests). */
+export interface PaneWatchApi {
+  paneWatch(pane: string, scrollback: number | null): Promise<number>;
+  paneNext(id: number, timeoutMs: number): Promise<string>;
+  paneUnwatch(id: number): void;
+}
+
+/** The native pane stream: watch, then poll `paneNext` until a last event or stop.
+ * The watch slot is released (`paneUnwatch`) exactly once on every exit path:
+ * stop(), a last event (exit/lagged/end/error), a thrown poll, or stop() before
+ * `paneWatch` resolved. */
+export function nativePaneStream(
+  pane: string,
+  onEvent: (e: PaneStreamEvent) => void,
+  scrollback?: number,
+  jg: PaneWatchApi = Jg as unknown as PaneWatchApi,
+): () => void {
   let stopped = false;
   let id: number | null = null;
+  let released = false;
+  const release = () => {
+    if (id === null || released) return;
+    released = true;
+    try {
+      jg.paneUnwatch(id);
+    } catch {
+      // The slot is gone already (connection closed): nothing to release.
+    }
+  };
   const emit = (e: PaneStreamEvent) => {
     if (!stopped) onEvent(e);
   };
   void (async () => {
     try {
-      id = await Jg.paneWatch(pane, opt(scrollback));
-      if (stopped) return Jg.paneUnwatch(id);
-      for (;;) {
-        const evs = parse<PaneStreamEvent[]>(await Jg.paneNext(id, 25000));
-        if (stopped) return;
+      id = await jg.paneWatch(pane, opt(scrollback));
+      while (!stopped) {
+        const evs = parse<PaneStreamEvent[]>(await jg.paneNext(id, 25000));
         for (const e of evs) {
+          if (stopped) break;
           emit(e);
-          if (ENDS.has(e.type)) {
-            stopped = true;
-            return;
-          }
+          if (ENDS.has(e.type)) stopped = true;
         }
       }
     } catch (e) {
       emit({ type: "error", message: message(e) });
       stopped = true;
+    } finally {
+      release();
     }
   })();
   return () => {
     stopped = true;
-    if (id !== null) Jg.paneUnwatch(id);
+    release();
   };
 }
 
-/** The native pairing: begin, then poll steps until done. */
-function nativePair(how: PairRequest, onStep: (s: PairStep) => void): PairHandle {
+/** The native calls a pairing uses (injectable for tests). */
+export interface PairApi {
+  pairBegin(how: string): number;
+  pairPoll(id: number, seen: number, timeoutMs: number): Promise<string>;
+  pairCancel(id: number): void;
+}
+
+/** The native pairing: begin, then poll steps until done. See `PairHandle` for the contract. */
+export function nativePair(how: PairRequest, onStep: (s: PairStep) => void, jg: PairApi = Jg as unknown as PairApi): PairHandle {
   let id: number | null = null;
   let cancelled = false;
   const done = (async () => {
-    id = Jg.pairBegin(JSON.stringify(how));
-    if (cancelled) Jg.pairCancel(id);
+    id = jg.pairBegin(JSON.stringify(how));
+    if (cancelled) jg.pairCancel(id);
     let seen = 0;
     for (;;) {
       const r = parse<{ steps: PairStep[]; done: boolean; machine?: Machine; error?: string; cancelled: boolean }>(
-        await Jg.pairPoll(id, seen, 25000),
+        await jg.pairPoll(id, seen, 25000),
       );
       seen += r.steps.length;
-      for (const s of r.steps) onStep(s);
+      if (!cancelled) for (const s of r.steps) onStep(s);
       if (r.done) {
-        if (r.machine) return r.machine;
-        throw new Error(r.cancelled ? "cancelled" : (r.error ?? "pairing failed"));
+        if (r.machine && !cancelled) return r.machine;
+        throw new Error(r.cancelled || cancelled ? "cancelled" : (r.error ?? "pairing failed"));
       }
     }
   })();
   return {
-    done,
+    done: handled(done),
     cancel: () => {
+      if (cancelled) return;
       cancelled = true;
-      if (id !== null) Jg.pairCancel(id);
+      if (id !== null) jg.pairCancel(id);
     },
   };
 }

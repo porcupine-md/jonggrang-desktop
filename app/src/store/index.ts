@@ -15,6 +15,8 @@ import { createStore, type Store, type StoreOptions } from "./store";
 export * from "./types";
 export type { Backend } from "./backend";
 export { nativeBackend, mockRequested } from "./backend";
+export { isPairCancelled } from "./promise";
+export { applyDelta } from "./delta";
 export { MOCK_TOOLS } from "./mock";
 export { MockBackend, mockData, demoData, kindOf, type MockData, type MockExtras } from "./mock";
 export {

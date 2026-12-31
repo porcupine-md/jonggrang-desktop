@@ -78,6 +78,9 @@ const STEPS: Step[] = [
       m.setAgentStatus("w1:p2", "blocked", "working");
     },
   },
+  { at: 18, run: (m) => m.ci("run", { workflow: "test", branch: "main", sha: "4f2a9c1e", conclusion: "success" }) },
+  { at: 30, run: (m) => m.notify("worker-1 needs you", "allow rm -rf build/?") },
+  { at: 46, run: (m) => m.ci("run", { workflow: "lint", branch: "login-form", sha: "b81d07aa", conclusion: "failure" }) },
   { at: 40, run: (m) => (m.setAgentStatus("w1:p1", "working", "idle"), m.appendPane("w1:p1", sb.leadChunks[2])) },
   { at: 44, run: (m) => m.setAgentStatus("w1:p1", "idle", "working") },
   {

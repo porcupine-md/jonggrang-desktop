@@ -4,7 +4,9 @@
 // surface the store relies on.
 import { Jg } from "jonggrang-native";
 import { expect, test } from "nsh/test";
-import { createStore, MockBackend, kindOf } from "./index";
+import { nativePaneStream, nativePair, type PaneWatchApi, type PairApi } from "./backend";
+import { applyDelta } from "./delta";
+import { createStore, EVENT_KINDS, isPairCancelled, MockBackend, kindOf, type AgentSummary, type AgentUsage, type Board, type JgEvent, type PaneStreamEvent } from "./index";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 20, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 20 };
 
@@ -46,8 +48,9 @@ test("connects and loads every snapshot", async () => {
   store.stop();
 });
 
-test("ledger events re-fetch the board; actions update it", async () => {
+test("ledger events without a delta (pre-0.48 host) re-fetch the board; actions update it", async () => {
   const { mock, store } = await connected();
+  mock.deltas = false;
   const before = mock.callsOf("teamStatus").length;
   await store.reviewApprove("api-auth");
   await until(() => store.tasks().find((t) => t.id === "api-auth")?.status === "done");
@@ -246,4 +249,160 @@ test("0.48: layout, unseen, host info, git, pane stream and pairing progress on 
   mock.tools = mock.tools.filter((t) => t !== "git_status");
   await expect(store.refreshGit()).rejects.toThrow("unsupported:");
   store.stop();
+});
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+test("(a) ledger deltas patch tasks, leases, agents and approvals without re-fetching team_status", async () => {
+  const { mock, store } = await connected();
+  await sleep(50);
+  const before = mock.callsOf("teamStatus").length;
+
+  // A task status change (mock events carry data.delta).
+  await store.reviewApprove("api-auth");
+  await until(() => store.tasks().find((t) => t.id === "api-auth")?.status === "done");
+  expect(store.reviews()).toHaveLength(0);
+  await store.taskAdd({ id: "new-one", title: "New one" });
+  await until(() => store.tasks().some((t) => t.id === "new-one"));
+
+  // Leases replace the task's old ones; the agent's current task follows the task.
+  mock.data.board.leases = [{ glob: "src/login/form.tsx", holder: "worker-1", task: "login-form" }];
+  mock.ledger("lease", "acquired", "login-form", "worker-1");
+  await until(() => store.board()!.leases.some((l) => l.glob === "src/login/form.tsx"));
+  expect(store.board()!.leases.filter((l) => l.task === "login-form").map((l) => l.glob)).toEqual(["src/login/form.tsx"]);
+  expect((store.agents().find((a) => a.name === "worker-1") as AgentSummary).task).toBe("login-form");
+
+  // Back to approval: into the approval list, and no longer worker-1's current task.
+  mock.setTaskStatus("login-form", "approval", "task", "submitted");
+  await until(() => store.reviews().some((t) => t.id === "login-form"));
+  expect((store.agents().find((a) => a.name === "worker-1") as AgentSummary).task).toBe(null);
+
+  // Agent deltas merge: name/status always, other fields when present, extras kept.
+  const w1 = mock.data.board.agents.find((a) => a.name === "worker-1")!;
+  Object.assign(w1, { status: "blocked", usage: { tokens: 42 } });
+  mock.ledger("agent", "updated", undefined, "worker-1");
+  await until(() => store.agents().find((a) => a.name === "worker-1")?.status === "blocked");
+  expect((store.agents().find((a) => a.name === "worker-1") as AgentSummary).usage?.tokens).toBe(42);
+
+  await sleep(80);
+  expect(mock.callsOf("teamStatus").length).toBe(before);
+
+  // A reset still re-fetches everything.
+  mock.reset();
+  await until(() => mock.callsOf("teamStatus").length > before);
+  store.stop();
+});
+
+test("(a) applyDelta: deletion drops the task and its leases; no delta means re-fetch", () => {
+  const board: Board = {
+    tasks: [{ id: "t1", title: "One", status: "running", assignee: "w1" }, { id: "t2", title: "Two", status: "queued" }],
+    agents: [{ id: "a1", name: "w1", status: "working", task: "t1", model: "m" }],
+    leases: [{ glob: "a/**", holder: "w1", task: "t1" }, { glob: "b/**", holder: null, task: "t2" }],
+    approvals: [],
+  };
+  const ev = (x: Partial<Extract<JgEvent, { type: "ledger" }>>): Extract<JgEvent, { type: "ledger" }> => ({ type: "ledger", family: "task", action: "x", kind: "task.x", ...x });
+  expect(applyDelta(board, ev({ task: "t1" }))).toBeNull();
+  expect(applyDelta(board, ev({ family: "operator", kind: "operator.call", delta: { task: null } }))).toBeNull();
+
+  const gone = applyDelta(board, ev({ task: "t1", delta: { task: null, leases: [] } }))!;
+  expect(gone.tasks.map((t) => t.id)).toEqual(["t2"]);
+  expect(gone.leases.map((l) => l.glob)).toEqual(["b/**"]);
+  expect(gone.agents[0].task).toBe(null);
+  expect(board.tasks).toHaveLength(2); // not mutated
+
+  // The raw data.delta works too (an event decoded without `delta`).
+  const agent = applyDelta(board, ev({ family: "agent", kind: "agent.stop", agent: "a1", data: { delta: { agent: { id: "a1", name: "w1", status: "stopped", pane_id: "w1:p2", context_used: null } } } }))!;
+  expect(agent.agents[0]).toMatchObject({ status: "stopped", pane: "w1:p2", model: "m", task: "t1" });
+  const added = applyDelta(board, ev({ family: "agent", agent: "a9", delta: { agent: { id: "a9", name: "w9", role: "worker" } } }))!;
+  expect(added.agents.map((a) => a.id)).toEqual(["a1", "a9"]);
+});
+
+test("(b) native pane stream releases its watch slot on every exit path", async () => {
+  const fake = (next: (id: number) => Promise<string>, watchMs = 0) => {
+    const unwatched: number[] = [];
+    const api: PaneWatchApi = {
+      paneWatch: async () => (await sleep(watchMs), 7),
+      paneNext: (id) => next(id),
+      paneUnwatch: (id) => void unwatched.push(id),
+    };
+    return { api, unwatched };
+  };
+  const events: PaneStreamEvent["type"][] = [];
+  const on = (e: PaneStreamEvent) => void events.push(e.type);
+
+  // A thrown poll: error event, then unwatch.
+  const a = fake(async () => {
+    throw new Error("connection closed");
+  });
+  const stopA = nativePaneStream("w1:p1", on, undefined, a.api);
+  await until(() => a.unwatched.length === 1);
+  expect(events).toEqual(["error"]);
+  stopA();
+  expect(a.unwatched).toEqual([7]); // once
+
+  // A last event (end) unwatches too.
+  const b = fake(async () => JSON.stringify([{ type: "data", text: "x" }, { type: "end" }]));
+  nativePaneStream("w1:p1", on, undefined, b.api);
+  await until(() => b.unwatched.length === 1);
+
+  // stop() while paneWatch is pending, and stop() mid-poll.
+  const c = fake(() => new Promise<string>(() => {}), 30);
+  nativePaneStream("w1:p1", on, undefined, c.api)();
+  await until(() => c.unwatched.length === 1);
+  const d = fake(() => new Promise<string>(() => {}));
+  const stopD = nativePaneStream("w1:p1", on, undefined, d.api);
+  await sleep(20);
+  stopD();
+  stopD();
+  expect(d.unwatched).toEqual([7]);
+});
+
+test("(c) a cancelled pairing that nobody awaits does not reject unhandled; awaiting sees 'cancelled'", async () => {
+  // Native: cancel before the host answers.
+  const cancelled: number[] = [];
+  let answer: ((s: string) => void) | null = null;
+  const api: PairApi = {
+    pairBegin: () => 3,
+    pairPoll: () => new Promise<string>((r) => (answer = r)),
+    pairCancel: (id) => void cancelled.push(id),
+  };
+  const steps: string[] = [];
+  const h = nativePair({ ticket: "jgt1x", code: "123456" }, (s) => steps.push(s.step), api);
+  await until(() => answer !== null);
+  h.cancel();
+  h.cancel();
+  expect(cancelled).toEqual([3]);
+  answer!(JSON.stringify({ steps: [{ step: "connecting" }], done: true, cancelled: true }));
+  await sleep(20); // an unhandled rejection would surface here
+  expect(steps).toEqual([]);
+  let err: unknown = null;
+  await h.done.catch((e) => (err = e));
+  expect(isPairCancelled(err)).toBe(true);
+
+  // Mock and store: same contract.
+  const { store } = await connected();
+  const s = store.pairWithProgress({ ticket: "jgt1x", code: "123456" }, () => {});
+  s.cancel();
+  await sleep(30);
+  await expect(s.done).rejects.toThrow("cancelled");
+  store.stop();
+});
+
+test("(d) the store follows ci.* and notify.* events; the mock emits them", async () => {
+  expect(EVENT_KINDS).toContain("ci");
+  expect(EVENT_KINDS).toContain("notify");
+  const { mock, store } = await connected();
+  const kinds: string[] = [];
+  store.onEvents((evs) => kinds.push(...evs.map(kindOf)), { replay: false });
+  mock.ci("run", { workflow: "test", branch: "main", sha: "abcdef123", conclusion: "failure" });
+  mock.notify("worker-1 needs you", "allow?");
+  await until(() => kinds.includes("ci.run") && kinds.includes("notify.sent"));
+  expect(mock.callsOf("nextEvents").at(-1)![1]).toContain("ci");
+  store.stop();
+});
+
+test("(e) AgentSummary is exported from the store with the inbox shape", () => {
+  const usage: AgentUsage = { input: 1, output: 2, cache_read: 3, cache_write: 4, tokens: 10, cost_usd: null };
+  const a: AgentSummary = { id: "a1", name: "w1", pane: "w1:p2", harness: "claude", model: "m", effort: "high", profile: null, focus: null, task: "t1", last_seen: 5, usage };
+  expect(a.usage?.tokens).toBe(10);
 });

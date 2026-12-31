@@ -124,6 +124,32 @@ export interface Agent {
   [extra: string]: unknown;
 }
 
+/** Tokens and cost an agent used (`AgentSummary.usage`, 0.48). */
+export interface AgentUsage {
+  input?: number;
+  output?: number;
+  cache_read?: number;
+  cache_write?: number;
+  tokens?: number;
+  /** US dollars; absent when the harness gives no cost. */
+  cost_usd?: number | null;
+}
+
+/** team_status agent as the 0.48 SDK types it (`AgentSummary`): `Agent` plus
+ * the fields it passes through untyped. Same shape as screens/inbox/model.ts. */
+export interface AgentSummary extends Agent {
+  pane?: string | null;
+  harness?: string | null;
+  model?: string | null;
+  effort?: string | null;
+  profile?: string | null;
+  focus?: string | null;
+  /** Its current (claimed, running or waiting) task id. */
+  task?: string | null;
+  last_seen?: number | null;
+  usage?: AgentUsage | null;
+}
+
 export interface Lease {
   glob: string;
   holder?: string | null;
@@ -592,7 +618,15 @@ export type PairRequest =
   | { ticket: string; code: string; name?: string }
   | { addr: string; host_id: string; code: string; name?: string };
 
-/** A pairing in progress: `done` resolves with the saved machine; `cancel` rejects it with "cancelled". */
+/** A pairing in progress.
+ *
+ * - `done` resolves with the saved machine, or rejects with the host's error
+ *   ("pairing refused: …", "pairing expired: …") or, after `cancel()`, with
+ *   `Error("cancelled")` (`isPairCancelled`).
+ * - `done` is always marked handled: a caller that cancels and never awaits
+ *   it gets no unhandled rejection. A caller that awaits it still sees the
+ *   rejection and should treat "cancelled" as a quiet outcome, not an error.
+ * - After `cancel()`, `onStep` is not called again. `cancel()` is idempotent. */
 export interface PairHandle {
   done: Promise<Machine>;
   cancel(): void;

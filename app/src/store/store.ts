@@ -4,12 +4,15 @@
 //
 // Rules (AGENTS.md, screens.md section 0):
 // - Snapshots on connect and on `reset: true`.
-// - Ledger events carry only ids: re-fetch team_status (debounced).
+// - Ledger events with data.delta (0.48) patch the board (tasks, leases,
+//   agents) and the approval list; without one, re-fetch team_status (debounced).
 // - candi events re-fetch their own slice (workspaces / tabs / panes).
 // - `pane.agent_status_changed` patches the pane in place and may mark it unread.
 
 import { batch, computed, signal } from "nsh";
 import type { Backend } from "./backend";
+import { applyDelta, deltaOf } from "./delta";
+import { handled } from "./promise";
 import type {
   AgentAddInput,
   Board,
@@ -87,7 +90,7 @@ export interface OnEventsOptions {
 }
 
 /** Event kinds the store follows. */
-export const EVENT_KINDS = ["task", "review", "agent", "lease", "workspace", "tab", "pane", "layout", "host"];
+export const EVENT_KINDS = ["task", "review", "agent", "lease", "workspace", "tab", "pane", "layout", "host", "ci", "notify"];
 
 /** True for a host before 0.48 refusing a 0.48 tool (hide the feature, do not show the error). */
 export const isUnsupported = (e: unknown) => message(e).startsWith("unsupported:");
@@ -157,6 +160,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   let running = false;
   let gen = 0; // bumps when the connection goes away: stale loops stop
   let teamTimer: number | undefined;
+  let queueTimer: number | undefined;
   let paneTimer: number | undefined;
   let tick = 0;
   const watched = new Map<string, number>(); // pane → watchers
@@ -277,6 +281,37 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     }, opt.teamDebounceMs);
   }
 
+  function scheduleQueue(): void {
+    if (queueTimer !== undefined || !supports("review_list")) return;
+    queueTimer = setTimeout(() => {
+      queueTimer = undefined;
+      backend.reviewList().then((q) => reviewQueue.set(q), quiet);
+    }, opt.teamDebounceMs);
+  }
+
+  /** A task/review/agent/lease event: patch from its delta, else re-fetch the board. */
+  function applyLedger(e: Extract<JgEvent, { type: "ledger" }>): void {
+    const b = board();
+    const next = b ? applyDelta(b, e) : null;
+    if (!next) {
+      scheduleTeam();
+      return;
+    }
+    board.set(next);
+    const d = deltaOf(e)!;
+    const id = d.task ? d.task.id : (e.task ?? null);
+    if (!id || d.task === undefined) return;
+    const t = next.tasks.find((x) => x.id === id);
+    const rest = reviews().filter((x) => x.id !== id);
+    reviews.set(t && t.status === "approval" ? [...rest, t] : rest);
+    if (e.family === "task" || e.family === "review") scheduleQueue();
+    if (taskDetail()?.id === id) {
+      backend.task(id).then((x) => {
+        if (taskDetail()?.id === id) taskDetail.set(x);
+      }, quiet);
+    }
+  }
+
   function setPaneStatus(pane: string, status: string | null | undefined): void {
     panes.set(
       panes().map((p) =>
@@ -301,7 +336,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     for (const e of events) {
       switch (e.type) {
         case "ledger":
-          if (e.family !== "operator") scheduleTeam();
+          if (e.family !== "operator") applyLedger(e);
           break;
         case "workspace":
           ws = true;
@@ -526,8 +561,10 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       gen += 1;
       if (paneTimer !== undefined) clearTimeout(paneTimer);
       if (teamTimer !== undefined) clearTimeout(teamTimer);
+      if (queueTimer !== undefined) clearTimeout(queueTimer);
       paneTimer = undefined;
       teamTimer = undefined;
+      queueTimer = undefined;
     },
     refreshAll,
     refreshTeam,
@@ -708,10 +745,12 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     pairWithProgress(how: PairRequest, onStep: (s: PairStep) => void): PairHandle {
       const h = backend.pairWithProgress(how, onStep);
       return {
-        done: h.done.then(async (m) => {
-          await refreshMachines();
-          return m;
-        }),
+        done: handled(
+          h.done.then(async (m) => {
+            await refreshMachines();
+            return m;
+          }),
+        ),
         cancel: h.cancel,
       };
     },
