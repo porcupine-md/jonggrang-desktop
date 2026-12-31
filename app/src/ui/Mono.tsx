@@ -39,7 +39,7 @@ export function Mono(props: MonoProps) {
 
 export interface StatusGlyphProps {
   status: AgentStatus;
-  /** Which §6 table: candi chrome (default), tab badge or board/Inbox. */
+  /** Which §6 table: the one agent table (default; "chrome" is the same) or the tab badge. */
   variant?: StatusVariant;
   size?: TextSize;
   bold?: boolean;
@@ -48,7 +48,7 @@ export interface StatusGlyphProps {
 
 /** A status glyph in its colour (never colour alone). */
 export function StatusGlyph(props: StatusGlyphProps) {
-  const spec = () => STATUS_TABLES[props.variant ?? "chrome"][props.status];
+  const spec = () => STATUS_TABLES[props.variant ?? "board"][props.status];
   return (
     <Text
       testID={props.testID}
@@ -68,7 +68,7 @@ export interface StatusDotProps extends StatusGlyphProps {
 
 /** Glyph plus label, e.g. `◐ working`. */
 export function StatusDot(props: StatusDotProps) {
-  const spec = () => STATUS_TABLES[props.variant ?? "chrome"][props.status];
+  const spec = () => STATUS_TABLES[props.variant ?? "board"][props.status];
   return (
     <View testID={props.testID} class="flex-row items-center gap-1">
       <StatusGlyph status={props.status} variant={props.variant} size={props.size} bold={props.bold} />

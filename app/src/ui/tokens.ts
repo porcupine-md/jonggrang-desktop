@@ -86,23 +86,12 @@ export interface StatusSpec {
   bold?: boolean;
 }
 
-/** Shell chrome table (candi colours: working is yellow). */
-export const CHROME_STATUS: Record<AgentStatus, StatusSpec> = {
-  blocked: { glyph: "●", tone: "error", label: "blocked" },
-  "needs-you": { glyph: "●", tone: "error", label: "needs you" },
-  error: { glyph: "●", tone: "error", label: "error" },
-  working: { glyph: "◐", tone: "warn", label: "working" },
-  done: { glyph: "✔", tone: "ok", label: "done" },
-  idle: { glyph: "○", tone: "muted", label: "idle" },
-  unknown: { glyph: "·", tone: "muted", label: "unknown" },
-};
-
 /** Tab badge table. `unknown` has no badge (empty glyph). */
 export const TAB_STATUS: Record<AgentStatus, StatusSpec> = {
   blocked: { glyph: "!", tone: "error", label: "blocked", bold: true },
   "needs-you": { glyph: "!", tone: "error", label: "needs you", bold: true },
   error: { glyph: "!", tone: "error", label: "error", bold: true },
-  working: { glyph: "●", tone: "warn", label: "working" },
+  working: { glyph: "●", tone: "info", label: "working" },
   done: { glyph: "✓", tone: "ok", label: "done" },
   idle: { glyph: "○", tone: "muted", label: "idle" },
   unknown: { glyph: "", tone: "muted", label: "unknown" },
@@ -118,6 +107,13 @@ export const BOARD_STATUS: Record<AgentStatus, StatusSpec> = {
   idle: { glyph: "○", tone: "muted", label: "idle" },
   unknown: { glyph: "·", tone: "muted", label: "unknown" },
 };
+
+/**
+ * Kept for older callers: tokens.md §6 has one agent-status table for every
+ * surface (candi's chrome colours, working in yellow, are not used), so the
+ * "chrome" variant is the board table.
+ */
+export const CHROME_STATUS: Record<AgentStatus, StatusSpec> = BOARD_STATUS;
 
 /** A host status string (team_status agent, pane agent or event) → the UI tables' status.
  * The one mapping for every screen: index BOARD_STATUS / TAB_STATUS / CHROME_STATUS with it. */
@@ -344,4 +340,91 @@ export function harnessTone(harness: string): Tone {
     for (const c of harness) i = (i * 31 + c.charCodeAt(0)) >>> 0;
   }
   return HARNESS_HUES[i % HARNESS_HUES.length];
+}
+
+// ================================================================ v3 (design/pencil-v3.txt)
+// Neutral greys + a few accents; Inter for chrome, JetBrains Mono only for
+// terminal, diff, code/paths and keys. 8pt grid, radius 4/6/12/full, no shadows.
+
+/** v3 type scale (tokens.md §4 v3): Inter unless noted. Full literals for `nsh build`. */
+export type V3TextSize = "xs" | "sm" | "md" | "lg" | "xl" | "title";
+
+export const V3_TEXT: Record<V3TextSize, string> = {
+  xs: "text-[11px] leading-[14px] font-semibold",
+  sm: "text-[12px] leading-[16px]",
+  md: "text-[13px] leading-[18px]",
+  lg: "text-[15px] leading-[20px] font-semibold",
+  xl: "text-[20px] leading-[26px] font-semibold",
+  title: "text-[34px] leading-[40px] font-bold",
+};
+
+/** v3 radius: sm keys/badges, row rows/pills/buttons, card cards/sheets, pill tab bar/capsules. */
+export const V3_RADIUS = {
+  sm: "rounded-[4px]",
+  row: "rounded-[6px]",
+  card: "rounded-[12px]",
+  pill: "rounded-full",
+} as const;
+
+/** v3 colour roles as text classes (theme.json v3 names). */
+export type V3Tone = "strong" | "text" | "muted" | "faint" | "blue" | "amber" | "red" | "green" | "teal" | "on";
+
+export const V3_TEXT_TONE: Record<V3Tone, string> = {
+  strong: "text-strong",
+  text: "text-foreground",
+  muted: "text-muted-foreground",
+  faint: "text-faint",
+  blue: "text-tone-blue",
+  amber: "text-tone-amber",
+  red: "text-tone-red",
+  green: "text-tone-green",
+  teal: "text-tone-teal",
+  on: "text-on-tone",
+};
+
+/**
+ * The five v3 states. One colour per meaning: blue = working (spinner) and
+ * done-unseen (dot), amber = needs you (pill), red = failed (pill, errors only),
+ * idle = nothing drawn and the row dimmed.
+ */
+export type V3Status = "working" | "done" | "needs-you" | "failed" | "idle";
+
+/** The one resolver's AgentStatus (resolveAgentStatus / paneStatus) → the v3 state.
+ * blocked and needs-you are both "needs you" (amber); error is "failed"; unknown draws nothing. */
+export function v3Status(s: AgentStatus): V3Status {
+  switch (s) {
+    case "working":
+      return "working";
+    case "done":
+      return "done";
+    case "blocked":
+    case "needs-you":
+      return "needs-you";
+    case "error":
+      return "failed";
+    default:
+      return "idle";
+  }
+}
+
+/** Accessible / test label of each v3 state. */
+export const V3_STATUS_LABEL: Record<V3Status, string> = {
+  working: "working",
+  done: "done",
+  "needs-you": "Needs you",
+  failed: "Failed",
+  idle: "idle",
+};
+
+/** A row with this status is dimmed (idle shows nothing else). */
+export const v3Dimmed = (s: V3Status): boolean => s === "idle";
+
+/** Project avatar colours (LetterAvatar), as background classes. Never red: red means failed. */
+export const PROJECT_COLORS = ["bg-tone-teal", "bg-tone-amber", "bg-tone-blue", "bg-tone-green"] as const;
+
+/** A stable project colour from its name (same name, same colour on every surface). */
+export function projectColor(name: string): (typeof PROJECT_COLORS)[number] {
+  let h = 0;
+  for (const c of name) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+  return PROJECT_COLORS[h % PROJECT_COLORS.length];
 }

@@ -174,8 +174,8 @@ test("toast and dark scheme", async () => {
   const dark = app.viewStyle("id:gallery")?.backgroundColor;
   await app.press("id:scheme-toggle");
   const light = app.viewStyle("id:gallery")?.backgroundColor;
-  expect(dark).toBe("#1e1e2eff");
-  expect(light).toBe("#e6e9efff");
+  expect(dark).toBe("#121316ff");
+  expect(light).toBe("#f6f6f7ff");
 });
 
 test("context menu: right-click on desktop draws the items", async () => {
@@ -189,8 +189,8 @@ test("context menu: right-click on desktop draws the items", async () => {
 });
 
 // Appearance setting (src/settings): dark by default, persisted, System follows the OS.
-const DARK_BG = "#1e1e2eff";
-const LIGHT_BG = "#e6e9efff";
+const DARK_BG = "#121316ff";
+const LIGHT_BG = "#f6f6f7ff";
 
 test("theme: dark by default even when the system is light", async () => {
   const app = await open("../settings/settings.entry.tsx", { ...desktop, colorScheme: "light" });
@@ -242,4 +242,90 @@ test("errors: parseError splits [code] tool: message; errorText hides the prefix
   expect(errorText("[failed]")).toBe("Failed");
   expect(errorText("no code here")).toBe("no code here");
   expect(errorText(null)).toBe("");
+});
+
+// ---------------------------------------------------------------- v3 kit (kit.entry.tsx)
+
+test("v3Status maps the one resolver onto the five v3 states", async () => {
+  const { v3Status, v3Dimmed, projectColor } = await import("./tokens");
+  expect(v3Status("working")).toBe("working");
+  expect(v3Status("done")).toBe("done");
+  expect(v3Status("blocked")).toBe("needs-you");
+  expect(v3Status("needs-you")).toBe("needs-you");
+  expect(v3Status("error")).toBe("failed");
+  expect(v3Status("idle")).toBe("idle");
+  expect(v3Status("unknown")).toBe("idle");
+  expect(v3Status(resolveAgentStatus("permission", "working"))).toBe("needs-you");
+  expect(v3Dimmed("idle")).toBe(true);
+  expect(v3Dimmed("done")).toBe(false);
+  expect(projectColor("jonggrang-desktop")).toBe(projectColor("jonggrang-desktop"));
+});
+
+test("v3 kit: status marks are shapes, pills say Needs you / Failed", async () => {
+  const app = await open("./kit.entry.tsx", desktop);
+  expect(app.shows("id:kit")).toBe(true);
+  expect(app.shows("id:st-working-spinner")).toBe(true);
+  expect(app.shows("id:st-done-dot")).toBe(true);
+  expect(app.shows("id:st-idle-idle")).toBe(true);
+  // No font glyphs: the spinner, dot and idle marks carry no text.
+  expect(app.texts("id:st-working").join("")).toBe("");
+  expect(app.texts("id:st-done").join("")).toBe("");
+  expect(app.texts("id:st-idle").join("")).toBe("");
+  expect(app.texts("id:st-needs-you").join(" ")).toBe("Needs you");
+  expect(app.texts("id:st-failed").join(" ")).toBe("Failed");
+  expect(app.texts("id:st-res").join(" ")).toBe("Needs you");
+  // Rows: idle shows nothing; needs-you shows the pill; done the dot.
+  expect(app.shows("id:row-lead-status-idle")).toBe(false);
+  expect(app.texts("id:row-worker-2").join(" ")).toContain("Needs you");
+  expect(app.shows("id:row-worker-3-status-dot")).toBe(true);
+  expect(app.shows("id:row-worker-1-status-spinner")).toBe(true);
+  expect(app.texts("id:avatar-j").join("")).toBe("J");
+  expect(app.texts("id:harness-claude").join("")).toBe("c");
+  expect(app.texts("id:nav-inbox-count").join("")).toBe("2");
+  expect(app.texts("id:proj-jd").join(" ")).toContain("main · 3");
+  // Pills use the amber / red tints.
+  expect(app.viewStyle("id:pill-count")?.backgroundColor).toBe("#3a1f21ff");
+});
+
+test("v3 kit: buttons, tabs, rows and keys report presses", async () => {
+  const app = await open("./kit.entry.tsx", desktop);
+  const last = () => app.texts("id:kit-last")[0];
+  await app.press("id:btn-approve");
+  expect(last()).toBe("approve");
+  await app.press("id:btn-yes");
+  expect(last()).toBe("yes");
+  await app.press("id:btn-stop");
+  expect(last()).toBe("stop");
+  expect(app.enabled("id:btn-off")).toBe(false);
+  expect(app.viewStyle("id:btn-approve")?.backgroundColor).toBe("#80a5fcff");
+  expect(app.viewStyle("id:btn-yes")?.backgroundColor).toBe("#e1a24fff");
+  await app.press("id:tab-worker-2");
+  expect(last()).toBe("tab:worker-2");
+  expect(app.texts("id:tab-worker-2").join(" ")).toContain("Needs you");
+  expect(app.texts("id:tab-lead").join(" ")).toContain("lead");
+  expect(app.texts("id:tab-lead").join(" ")).not.toContain("Needs you");
+  await app.press("id:row-worker-2");
+  expect(last()).toBe("row:worker-2");
+  await app.press("id:nav-board");
+  expect(last()).toBe("nav:board");
+  await app.press("id:banner-yes");
+  expect(last()).toBe("banner:yes");
+  await app.press("id:grow-w1");
+  expect(last()).toBe("grow:worker-1");
+  await app.press("id:keys-esc");
+  expect(last()).toBe("key:esc");
+  await app.press("id:keys-ctrl");
+  expect(app.viewStyle("id:keys-ctrl")?.backgroundColor).toBe("#80a5fcff");
+  await app.press("id:keys-compose");
+  await app.waitFor("id:kit-sheet-body");
+  await app.press("id:kit-sheet-send");
+  await app.waitFor("id:kit-sheet-body", { state: "gone" });
+  expect(last()).toBe("send");
+});
+
+test("v3 kit: neutral palette in dark and light", async () => {
+  const app = await open("./kit.entry.tsx", { ...desktop, colorScheme: "dark" });
+  expect(app.viewStyle("id:kit")?.backgroundColor).toBe("#121316ff");
+  await app.press("id:kit-scheme");
+  expect(app.viewStyle("id:kit")?.backgroundColor).toBe("#f6f6f7ff");
 });
