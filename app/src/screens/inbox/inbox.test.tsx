@@ -113,6 +113,28 @@ test("desktop: a confirm pending before the Inbox mounts shows at once, once", a
   expect(app.count("id:inbox-confirm-c9")).toBe(1);
 });
 
+test("desktop: a confirm pending before connect is seeded and shown once", async () => {
+  const app = await open("./inbox-seed.entry.tsx", { width: 1200, height: 800, platform: "linux" });
+  // No event carries it: the store seeds it from pending_confirms on connect.
+  await app.waitFor("id:inbox-confirm-c0");
+  expect(app.count("id:inbox-confirm-c0")).toBe(1);
+  expect(app.texts("id:inbox-confirms").join(" ")).toContain("Waiting for confirm on devbox: pane_send");
+  // Same as a live one: worker-2's row needs you.
+  expect(app.texts("id:inbox-row-worker-2-detail").join("")).toContain("waiting for confirm on host");
+
+  // The host repeats it live: still one row.
+  await app.press("id:hook-repeat");
+  await app.waitUntil(() => Number(app.texts("id:received").join("")) > 0);
+  expect(app.count("id:inbox-confirm-c0")).toBe(1);
+
+  // Resolved live, then a reset re-seeds: it stays gone.
+  await app.press("id:hook-resolve");
+  await app.waitUntil(() => !app.shows("id:inbox-confirms"));
+  await app.press("id:hook-reset");
+  await app.waitFor("id:inbox-row-worker-2");
+  expect(app.shows("id:inbox-confirm-c0")).toBe(false);
+});
+
 test("phone: two-line rows and swipe actions", async () => {
   const app = await open(ENTRY, { width: 390, height: 844 });
   await app.waitFor("id:inbox-row-worker-1");

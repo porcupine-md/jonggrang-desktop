@@ -8,6 +8,8 @@
 //   agents) and the approval list; without one, re-fetch team_status (debounced).
 // - candi events re-fetch their own slice (workspaces / tabs / panes).
 // - `pane.agent_status_changed` patches the pane in place and may mark it unread.
+// - Host confirms: seeded from `pending_confirms` with every snapshot (the event
+//   cursor starts at "now"), then host.confirm_pending / _resolved keep them current.
 
 import { batch, computed, signal } from "nsh";
 import type { Backend } from "./backend";
@@ -23,6 +25,7 @@ import type {
   GitStatus,
   Grant,
   GrepOptions,
+  HostConfirm,
   HostInfo,
   LayoutInfo,
   PairHandle,
@@ -30,6 +33,7 @@ import type {
   PairStep,
   PaneReadOptions,
   PaneStreamEvent,
+  PendingConfirm,
   ProgramStatus,
   ReviewQueue,
   JgEvent,
@@ -98,6 +102,19 @@ export const isUnsupported = (e: unknown) => message(e).startsWith("unsupported:
 /** Agent statuses that mark a pane unread when it is not visible. */
 export const UNREAD_STATUSES = ["done", "error", "blocked"];
 
+const str = (v: unknown): string | null => (typeof v === "string" && v !== "" ? v : null);
+const num = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+
+/** A confirm from `pending_confirms` or the data of a host.confirm_pending event. */
+export function hostConfirmOf(raw: Partial<PendingConfirm> | Record<string, unknown>, receivedAt = Date.now()): HostConfirm | null {
+  const r = raw as Record<string, unknown>;
+  const id = str(r.id);
+  if (!id) return null;
+  const at = num(r.at_ms) ?? receivedAt;
+  const secs = num(r.secs);
+  return { id, tool: str(r.tool) ?? "action", why: str(r.why), pane: str(r.pane), client: str(r.client), until: secs !== null ? at + secs * 1000 : null };
+}
+
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -135,6 +152,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   const layouts = signal<Record<string, LayoutInfo>>({});
   const reviewQueue = signal<ReviewQueue | null>(null);
   const gitStatus = signal<GitStatus | null>(null);
+  /** Actions waiting for the user's confirm on the host, oldest first (seeded, then live). */
+  const confirms = signal<HostConfirm[]>([]);
 
   // --- derived ---
   const online = computed(() => conn().state === "online");
@@ -167,6 +186,10 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   const reading = new Set<string>();
   const listeners = new Set<StoreEventListener>();
   let recent: ReceivedBatch[] = []; // ring buffer of the last `eventBuffer` batches
+  // Confirm ids seen live while a seed is in flight: the seed is older than them.
+  let seeding = 0;
+  const liveAdded = new Set<string>();
+  const liveResolved = new Set<string>();
 
   function fail(e: unknown): void {
     lastError.set(message(e));
@@ -218,6 +241,47 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       quiet(e);
     }
     if (supports("host_info")) backend.hostInfo().then((h) => hostInfo.set(h), quiet);
+    await refreshConfirms();
+  }
+
+  /** Seeds `confirms` from the host's pending list. A confirm that came or went live
+   * while the request was out wins over the (older) list; one the list no longer has
+   * was resolved while events were missed and goes. No-op on a host without the tool. */
+  async function refreshConfirms(): Promise<void> {
+    if (!supports("events_history")) return;
+    if (seeding === 0) {
+      liveAdded.clear();
+      liveResolved.clear();
+    }
+    seeding += 1;
+    try {
+      const now = Date.now();
+      const seeded = (await backend.pendingConfirms())
+        .map((c) => hostConfirmOf(c, now))
+        .filter((c): c is HostConfirm => c !== null && !liveResolved.has(c.id));
+      const ids = new Set(seeded.map((c) => c.id));
+      const live = confirms().filter((c) => liveAdded.has(c.id) && !ids.has(c.id));
+      confirms.set([...seeded, ...live]);
+    } catch (e) {
+      quiet(e);
+    } finally {
+      seeding -= 1;
+    }
+  }
+
+  function applyConfirm(e: Extract<JgEvent, { type: "host" }>, receivedAt: number): void {
+    const raw = e.raw ?? {};
+    if (e.what === "confirm_pending") {
+      const c = hostConfirmOf(raw, receivedAt);
+      if (!c) return;
+      if (seeding > 0) liveAdded.add(c.id);
+      if (!confirms().some((x) => x.id === c.id)) confirms.set([...confirms(), c]);
+    } else if (e.what === "confirm_resolved") {
+      const id = str(raw.id);
+      if (!id) return;
+      if (seeding > 0) liveResolved.add(id);
+      if (confirms().some((x) => x.id === id)) confirms.set(confirms().filter((x) => x.id !== id));
+    }
   }
 
   async function loadLayout(tab: string): Promise<LayoutInfo | null> {
@@ -328,7 +392,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   }
 
   /** Applies one batch of events. Exported for tests through the store. */
-  function apply(events: JgEvent[]): void {
+  function apply(events: JgEvent[], receivedAt = Date.now()): void {
     let ws = false;
     let tb = false;
     let pn = false;
@@ -368,6 +432,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
           tb = true;
           break;
         case "host":
+          if (e.what === "confirm_pending" || e.what === "confirm_resolved") applyConfirm(e, receivedAt);
           if (e.what === "seen") {
             const seen = new Set((e.raw?.panes as string[] | undefined) ?? []);
             if (seen.size > 0) {
@@ -537,6 +602,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     layouts,
     reviewQueue,
     gitStatus,
+    confirms,
     // derived
     unseenPanes,
     online,
@@ -635,6 +701,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         layouts.set({});
         reviewQueue.set(null);
         gitStatus.set(null);
+        confirms.set([]);
       });
     },
     reconnect: () => backend.reconnect(),
@@ -710,6 +777,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     // --- 0.48 (an older host rejects with `unsupported:`; see isUnsupported / supports) ---
     supports,
     refreshHost,
+    /** Re-seeds `confirms` from the host's pending list (done with every snapshot). */
+    refreshConfirms,
     /** Loads a tab's split tree into `layouts` (null on an older host). */
     loadLayout,
     /**

@@ -22,6 +22,7 @@ export { MockBackend, mockData, demoData, kindOf, type MockData, type MockExtras
 export {
   createStore,
   EVENT_KINDS,
+  hostConfirmOf,
   isUnsupported,
   UNREAD_STATUSES,
   type StoreEventListener,

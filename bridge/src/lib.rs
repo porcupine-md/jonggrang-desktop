@@ -18,6 +18,9 @@
 //! - 0.48 tools ([`Remote::pane_stream`], [`Remote::layout_get`],
 //!   files/git, [`Remote::host_info`] …): hosts before 0.48 refuse them
 //!   ([`is_unsupported`]); hide the feature then.
+//! - [`Remote::pending_confirms`]: host confirms already waiting when the
+//!   client connects (from `events_history`), to seed the live
+//!   `host.confirm_*` events.
 //! - [`Transport`]: the seam to the wire; [`MockTransport`] answers from
 //!   canned replies for tests.
 //!
@@ -40,6 +43,7 @@
 //! ```
 
 mod bridge;
+mod confirms;
 mod conn;
 mod events;
 mod remote;
@@ -60,6 +64,7 @@ pub use tools::{
     GitChange, GitCommit, GitDiff, GitDiffFile, GitHunk, GitLog, GitStatus, GrepMatch, GrepResult,
     HostInfo, PaneRead, KEY_MODIFIERS, KEY_NAMES,
 };
+pub use confirms::{pending_confirms, PendingConfirm, CONFIRM_HISTORY};
 pub use remote::{Remote, Snapshot};
 pub use transport::{
     is_long_poll, BoxFut, EventFeed, MockReply, MockTransport, PaneWatch, SdkTransport, Transport,

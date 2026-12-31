@@ -582,6 +582,32 @@ export interface ReviewQueue {
   reviewers: ReviewerInfo[];
 }
 
+/** A host confirm pending now (`pending_confirms`: from `events_history`, so it
+ * includes confirms that started before this app connected). */
+export interface PendingConfirm {
+  id: string;
+  tool: string;
+  why?: string | null;
+  pane?: string | null;
+  client?: string | null;
+  /** The host's timeout, in seconds. */
+  secs?: number | null;
+  /** When it started (epoch ms). */
+  at_ms?: number | null;
+}
+
+/** A control-mode action waiting for the user's confirm on the host: seeded from
+ * `pending_confirms`, then `host.confirm_pending` adds and `host.confirm_resolved` removes. */
+export interface HostConfirm {
+  id: string;
+  tool: string;
+  why: string | null;
+  pane: string | null;
+  client: string | null;
+  /** Epoch ms it times out, when the host said. */
+  until: number | null;
+}
+
 /** `host_info`. */
 export interface HostInfo {
   host: string;

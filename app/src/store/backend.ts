@@ -17,6 +17,7 @@ import type {
   GrepResult,
   HostInfo,
   KeyNames,
+  PendingConfirm,
   LayoutInfo,
   MarkSeenInput,
   PairHandle,
@@ -127,6 +128,8 @@ export interface Backend {
   gitBranchSwitch(branch: string, create?: boolean): Promise<unknown>;
   reviewList(): Promise<ReviewQueue>;
   hostInfo(): Promise<HostInfo>;
+  /** Host confirms pending now, including those from before connect (events_history). */
+  pendingConfirms(): Promise<PendingConfirm[]>;
   sessionCreate(name: string): Promise<unknown>;
   sessionRename(session: string, name: string): Promise<unknown>;
   sessionKill(session: string, deleteState?: boolean): Promise<unknown>;
@@ -321,6 +324,7 @@ export function nativeBackend(): Backend {
     gitBranchSwitch: async (b, c) => reply(await Jg.gitBranchSwitch(b, opt(c))),
     reviewList: async () => parse<ReviewQueue>(await Jg.reviewList()),
     hostInfo: async () => parse<HostInfo>(await Jg.hostInfo()),
+    pendingConfirms: async () => parse<PendingConfirm[]>(await Jg.pendingConfirms()),
     sessionCreate: async (n) => reply(await Jg.sessionCreate(n)),
     sessionRename: async (s, n) => reply(await Jg.sessionRename(s, n)),
     sessionKill: async (s, d) => reply(await Jg.sessionKill(s, opt(d))),

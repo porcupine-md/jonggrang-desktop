@@ -69,9 +69,14 @@ MODES / CONNECTION
 PAIRING / CONFIRMS
 18. Pair progress/cancel. CLOSED: PairProgress, PairCancel. Bridge:
     Bridge::pair_uri_with / pair_ticket_with / pair_lite_with, PairStep.
-19. Confirm pending. CLOSED in the SDK: Operator::confirms() and
-    host.confirm_pending events. OPEN in the bridge: Transport does not
-    expose Operator::confirms yet (use Event::Host from subscribe).
+19. Confirm pending. CLOSED: Remote::pending_confirms reads
+    events_history {kinds: [host.confirm], n: 500} and keeps the
+    confirm_pending events with no confirm_resolved and not timed out, so
+    confirms already waiting when the app connects show too; the store
+    seeds them on connect and on reset and merges the live host.confirm_*
+    events (Jg.pendingConfirms). Operator::confirms() is not used: it is a
+    live broadcast of this connection's own calls, not a pending list.
+    A host without events_history (before 0.48) shows live confirms only.
 
 TYPED RESULTS
 20. Untyped results. CLOSED: memory_search/get, agent_*, task_retry,

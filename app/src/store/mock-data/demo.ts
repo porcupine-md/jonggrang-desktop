@@ -385,6 +385,8 @@ export function demoData(): MockData {
       "w2:p1": sb.shellOpsScrollback(),
       "w3:p1": sb.apiWorkerScrollback(),
     },
+    // One action already waiting on the host when the app connects (API_GAPS #19).
+    confirms: [{ id: "demo-c1", tool: "pane_send", why: "type into a shell pane", pane: "w1:p7", client: "phone", secs: 3600, at_ms: Date.now() }],
     extras: {
       boards: { api: { board: apiBoard(api), tasks: Object.fromEntries(api.map((t) => [t.id, t])) } },
       diffs: { "": WORKING_DIFF, ...TASK_DIFFS },

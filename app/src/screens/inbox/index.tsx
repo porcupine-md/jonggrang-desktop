@@ -44,14 +44,14 @@ function useInboxEffects(store: Store) {
   });
 }
 
-/** Control-mode actions waiting for a confirm in candi on the host (host.confirm_pending). */
+/** Control-mode actions waiting for a confirm in candi on the host: the store seeds
+ * them on connect (pending_confirms) and follows host.confirm_* after that. */
 function HostConfirms(props: { store: Store }) {
-  const st = inboxState(props.store);
   const host = () => props.store.conn().machine ?? "the host";
   return (
-    <If when={st.confirms().length > 0}>
+    <If when={props.store.confirms().length > 0}>
       <View testID="inbox-confirms" class="flex-col border-b border-border bg-status-warn/20 px-4 py-1">
-        <Each of={st.confirms()}>
+        <Each of={props.store.confirms()}>
           {(c) => (
             <View testID={`inbox-confirm-${c().id}`} class="h-7 flex-row items-center gap-2">
               <Mono size="sm" tone="warn">◔</Mono>

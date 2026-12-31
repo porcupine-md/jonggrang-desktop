@@ -3,7 +3,9 @@
 // manual unread marks, when a status change was seen). Nothing here is faked:
 // an age shows only for a change the app saw; the host sends no timestamps.
 import { signal, type Signal } from "nsh";
-import type { Agent, JgEvent, Pane, Store, TaskSummary } from "../../store";
+import type { Agent, HostConfirm, JgEvent, Pane, Store, TaskSummary } from "../../store";
+
+export type { HostConfirm };
 import { resolveAgentStatus, type AgentStatus } from "../../ui";
 
 /** Tokens and cost an agent used (`AgentSummary.usage`, 0.48). */
@@ -125,21 +127,8 @@ export interface InboxState {
   seen: Signal<Record<string, [AgentStatus, number]>>;
   /** The same map, updated at once (the signal follows a microtask later). */
   seenNow: Record<string, [AgentStatus, number]>;
-  /** Control-mode actions waiting for the user's confirm on the host (host.confirm_pending). */
-  confirms: Signal<HostConfirm[]>;
   /** The host's notify toasts since connect, newest first (host.notify). */
   notices: Signal<HostNotice[]>;
-}
-
-/** A pending confirm on the host (`host.confirm_pending`, removed by `host.confirm_resolved`). */
-export interface HostConfirm {
-  id: string;
-  tool: string;
-  why: string | null;
-  pane: string | null;
-  client: string | null;
-  /** Epoch ms it times out, when the host said. */
-  until: number | null;
 }
 
 /** A host notify toast (`host.notify`); `seen` from `host.seen` with notifications. */
@@ -155,32 +144,23 @@ export interface HostNotice {
 /** Most notices kept. */
 export const NOTICE_MAX = 20;
 
-/** Applies host.* events to the Inbox state (pure over the signals; tests call it). */
+/** Applies host notify / seen events to the Inbox state (pure over the signals; tests
+ * call it). Confirms live in the store (`store.confirms`): it seeds them on connect. */
 export function applyHostEvents(st: InboxState, events: JgEvent[], receivedAt = Date.now()): void {
-  let confirms = st.confirms();
   let notices = st.notices();
-  const before = [confirms, notices];
+  const before = notices;
   for (const e of events) {
     if (e.type !== "host") continue;
     const raw = e.raw ?? {};
     const at = optNum(raw.at_ms) ?? receivedAt;
-    if (e.what === "confirm_pending") {
-      const id = optStr(raw.id);
-      if (!id || confirms.some((c) => c.id === id)) continue;
-      const secs = optNum(raw.secs);
-      confirms = [...confirms, { id, tool: optStr(raw.tool) ?? "action", why: optStr(raw.why), pane: optStr(raw.pane), client: optStr(raw.client), until: secs !== null ? at + secs * 1000 : null }];
-    } else if (e.what === "confirm_resolved") {
-      const id = optStr(raw.id);
-      confirms = confirms.filter((c) => c.id !== id);
-    } else if (e.what === "notify") {
+    if (e.what === "notify") {
       const n: HostNotice = { key: `${at}:${notices.length}:${optStr(raw.title) ?? ""}`, title: optStr(raw.title) ?? "Notification", body: optStr(raw.body), client: optStr(raw.client), at, seen: false };
       notices = [n, ...notices].slice(0, NOTICE_MAX);
     } else if (e.what === "seen" && raw.notifications === true) {
       notices = notices.map((n) => (n.at <= at && !n.seen ? { ...n, seen: true } : n));
     }
   }
-  if (confirms !== before[0]) st.confirms.set(confirms);
-  if (notices !== before[1]) st.notices.set(notices);
+  if (notices !== before) st.notices.set(notices);
 }
 
 const states = new WeakMap<Store, InboxState>();
@@ -193,13 +173,12 @@ export function inboxState(store: Store): InboxState {
       forcedUnread: signal<string[]>([]),
       seen: signal<Record<string, [AgentStatus, number]>>({}),
       seenNow: {},
-      confirms: signal<HostConfirm[]>([]),
       notices: signal<HostNotice[]>([]),
     };
     states.set(store, s);
     const st = s;
-    // Follow host.* for the store's life. replay: a confirm or notify the store got
-    // before the Inbox first mounted shows at once (confirms dedupe by id).
+    // Follow host.* for the store's life. replay: a notify the store got before the
+    // Inbox first mounted shows at once.
     store.onEvents((events, at) => applyHostEvents(st, events, at), { replay: true });
   }
   return s;
@@ -315,7 +294,7 @@ export function inboxRows(store: Store): InboxRow[] {
       : tasks.find((t) => t.assignee === a.name && t.status !== "done" && t.status !== "cancelled");
     const taskLabel = task ? (task.title ? `${task.id}: ${task.title}` : task.id) : "";
     const out = previewLine(pane ? texts[pane.id] : undefined);
-    const confirm = pane ? st.confirms().find((c) => c.pane === pane.id) : undefined;
+    const confirm = pane ? store.confirms().find((c) => c.pane === pane.id) : undefined;
     const detail = confirm
       ? `waiting for confirm on host: ${confirm.tool}${confirm.why ? ` (${confirm.why})` : ""}`
       : isNeedsYou(status)

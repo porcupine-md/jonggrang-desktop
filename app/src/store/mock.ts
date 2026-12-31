@@ -28,6 +28,7 @@ import type {
   PaneStreamEvent,
   Machine,
   Pane,
+  PendingConfirm,
   ProjectList,
   Tab,
   TaskDetail,
@@ -64,6 +65,9 @@ export interface MockData {
   paneText: Record<string, string>;
   /** Demo-only state (memory, diffs, files, report, prompts, other projects). */
   extras?: MockExtras;
+  /** Host confirms already pending when the app connects (`pendingConfirms`); kept
+   * current by emitted host.confirm_pending / host.confirm_resolved events. */
+  confirms?: PendingConfirm[];
 }
 
 export { demoData, type MockExtras };
@@ -211,6 +215,18 @@ export class MockBackend implements Backend {
 
   /** Emits events to pollers (as the host would). */
   emit(...events: JgEvent[]): void {
+    for (const e of events) {
+      if (e.type !== "host") continue;
+      const raw = e.raw ?? {};
+      const id = typeof raw.id === "string" ? raw.id : null;
+      if (!id) continue;
+      const list = this.data.confirms ?? [];
+      if (e.what === "confirm_pending" && !list.some((c) => c.id === id)) {
+        this.data.confirms = [...list, { ...(raw as Partial<PendingConfirm>), id, tool: String(raw.tool ?? ""), at_ms: (raw.at_ms as number | undefined) ?? Date.now() }];
+      } else if (e.what === "confirm_resolved") {
+        this.data.confirms = list.filter((c) => c.id !== id);
+      }
+    }
     this.log.push(...events);
     this.wake("events");
   }
@@ -948,6 +964,14 @@ export class MockBackend implements Backend {
   hostInfo() {
     return this.call("hostInfo", [], () => (this.online(), this.needs("host_info"), v48.hostInfoOf(this.state.machine ?? "devbox", this.state.mode)));
   }
+  pendingConfirms() {
+    return this.call("pendingConfirms", [], () => {
+      this.online();
+      this.needs("events_history");
+      const now = Date.now();
+      return (this.data.confirms ?? []).filter((c) => c.secs == null || c.at_ms == null || c.at_ms + c.secs * 1000 > now);
+    });
+  }
   private sessionList = [{ name: "main", running: true, default: true }];
   sessionCreate(name: string) {
     return this.call("sessionCreate", [name], () => {
@@ -1073,7 +1097,7 @@ export const MOCK_TOOLS = [
   "layout_apply", "layout_get", "split_resize", "tab_rename", "tab_move", "mark_seen", "files_read", "files_list",
   "grep", "diff", "git_status", "git_log", "git_branches", "git_diff", "git_stage", "git_unstage", "git_commit",
   "git_branch_switch", "host_info", "session_list", "session_create", "session_rename", "session_kill",
-  "memory_search", "memory_get", "report", "events_wait",
+  "memory_search", "memory_get", "report", "events_wait", "events_history",
 ];
 
 const MOCK_KEY_NAMES = [

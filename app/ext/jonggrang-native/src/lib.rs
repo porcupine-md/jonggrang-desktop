@@ -773,6 +773,13 @@ impl Jg {
         tool_call(move |r| async move { r.host_info().await }).await
     }
 
+    /// Host confirms pending now, including those that started before this
+    /// app connected (`events_history`): JSON `[{id, tool, why, pane, client,
+    /// secs, at_ms}]`. A host before 0.48 rejects with `unsupported: …`.
+    pub async fn pending_confirms() -> Result<String, String> {
+        tool_call(move |r| async move { r.pending_confirms().await }).await
+    }
+
     /// `session_create`.
     pub async fn session_create(name: String) -> Result<String, String> {
         tool_call(move |r| async move { r.session_create(&name).await }).await

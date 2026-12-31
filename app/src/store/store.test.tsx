@@ -6,7 +6,7 @@ import { Jg } from "jonggrang-native";
 import { expect, test } from "nsh/test";
 import { nativePaneStream, nativePair, type PaneWatchApi, type PairApi } from "./backend";
 import { applyDelta } from "./delta";
-import { createStore, EVENT_KINDS, isPairCancelled, MockBackend, kindOf, type AgentSummary, type AgentUsage, type Board, type JgEvent, type PaneStreamEvent } from "./index";
+import { createStore, EVENT_KINDS, isPairCancelled, MockBackend, mockData, kindOf, type PendingConfirm, type AgentSummary, type AgentUsage, type Board, type JgEvent, type PaneStreamEvent } from "./index";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 20, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 20 };
 
@@ -405,4 +405,68 @@ test("(e) AgentSummary is exported from the store with the inbox shape", () => {
   const usage: AgentUsage = { input: 1, output: 2, cache_read: 3, cache_write: 4, tokens: 10, cost_usd: null };
   const a: AgentSummary = { id: "a1", name: "w1", pane: "w1:p2", harness: "claude", model: "m", effort: "high", profile: null, focus: null, task: "t1", last_seen: 5, usage };
   expect(a.usage?.tokens).toBe(10);
+});
+
+test("(f) host confirms pending before connect are seeded and merged with live events, once", async () => {
+  const now = Date.now();
+  const data = mockData();
+  data.confirms = [
+    { id: "c1", tool: "pane_send", why: "shell", pane: "w1:p3", client: "phone", secs: 600, at_ms: now },
+    { id: "gone", tool: "tab_close", secs: 1, at_ms: now - 60_000 }, // timed out already
+  ];
+  const mock = new MockBackend(data);
+  const store = createStore(mock, FAST);
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", "app");
+  await until(() => store.confirms().length > 0);
+  expect(store.confirms().map((c) => c.id)).toEqual(["c1"]);
+  expect(store.confirms()[0]).toEqual({ id: "c1", tool: "pane_send", why: "shell", pane: "w1:p3", client: "phone", until: now + 600_000 });
+
+  // The same confirm live: no duplicate. A new one appends; resolved removes.
+  store.applyEvents([{ type: "host", what: "confirm_pending", raw: { id: "c1", tool: "pane_send", secs: 600, at_ms: now } }]);
+  store.applyEvents([{ type: "host", what: "confirm_pending", raw: { id: "c2", tool: "git_commit", at_ms: now } }]);
+  expect(store.confirms().map((c) => c.id)).toEqual(["c1", "c2"]);
+  store.applyEvents([{ type: "host", what: "confirm_resolved", raw: { id: "c1", outcome: "denied" } }]);
+  expect(store.confirms().map((c) => c.id)).toEqual(["c2"]);
+
+  // A re-seed (reset) whose list is older than live events: a confirm resolved or
+  // added while it was out wins; one the list no longer has (missed resolve) goes.
+  let answer: (v: PendingConfirm[]) => void = () => {};
+  mock.pendingConfirms = () => new Promise<PendingConfirm[]>((r) => (answer = r));
+  const seeding = store.refreshConfirms();
+  store.applyEvents([{ type: "host", what: "confirm_resolved", raw: { id: "c3" } }]);
+  store.applyEvents([{ type: "host", what: "confirm_pending", raw: { id: "c4", tool: "pane_keys" } }]);
+  answer([{ id: "c3", tool: "pane_send" }, { id: "c5", tool: "session_kill" }]);
+  await seeding;
+  expect(store.confirms().map((c) => c.id)).toEqual(["c5", "c4"]);
+
+  store.disconnect();
+  expect(store.confirms()).toEqual([]);
+  store.stop();
+});
+
+test("(f) a host without events_history: no confirms seeded, no error shown", async () => {
+  const data = mockData();
+  data.confirms = [{ id: "c1", tool: "pane_send" }];
+  const mock = new MockBackend(data);
+  mock.tools = mock.tools.filter((t) => t !== "events_history");
+  const store = createStore(mock, FAST);
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", "app");
+  await until(() => store.online() && store.board() !== null && store.tools().length > 0);
+  await store.refreshConfirms();
+  expect(store.confirms()).toEqual([]);
+  // Listed but refused as unsupported (an older host that lists it anyway): quiet too.
+  mock.tools = [...mock.tools, "events_history"];
+  store.tools.set(mock.tools);
+  mock.pendingConfirms = () => Promise.reject(new Error("unsupported: unknown tool: events_history"));
+  await store.refreshConfirms();
+  expect(store.confirms()).toEqual([]);
+  expect(store.lastError()).toBe(null);
+  // Live events still work.
+  store.applyEvents([{ type: "host", what: "confirm_pending", raw: { id: "live", tool: "pane_send" } }]);
+  expect(store.confirms().map((c) => c.id)).toEqual(["live"]);
+  store.stop();
 });

@@ -249,3 +249,38 @@ fn old_lite_fallbacks_migrate_into_machines_json_once() {
     Bridge::open(&tunnel, &app, "test").unwrap();
     assert_eq!(b.machine("work").unwrap().lite.len(), 1);
 }
+
+#[tokio::test]
+async fn pending_confirms_seed_from_events_history_unscoped() {
+    let t = MockTransport::new();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    t.reply_json(
+        "events_history",
+        json!({"events": [
+            {"kind": "host.confirm_pending", "id": "c1", "tool": "pane_send", "why": "shell",
+             "pane": "w1:p3", "client": "phone", "secs": 600, "at_ms": now},
+            {"kind": "host.confirm_pending", "id": "c2", "tool": "git_commit", "secs": 600, "at_ms": now},
+            {"kind": "host.confirm_resolved", "id": "c2", "outcome": "confirmed", "at_ms": now}
+        ]}),
+    );
+    let r = remote(&t);
+    let p = r.pending_confirms().await.unwrap();
+    assert_eq!(p.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(), ["c1"]);
+    let a = &t.calls_of("events_history")[0];
+    assert_eq!(a["kinds"], json!(["host.confirm"]));
+    assert_eq!(a["n"], 500);
+    // Unscoped like the event loop, even on a project-scoped handle.
+    assert!(a.get("project").is_none(), "{a}");
+
+    // A host before 0.48: unknown tool, which the app treats as "none".
+    let old = MockTransport::new();
+    old.fail("events_history", || Error::Tool {
+        tool: "events_history".into(),
+        message: "unknown tool: events_history".into(),
+        code: Some("unknown_tool".into()),
+    });
+    assert!(is_unsupported(&remote(&old).pending_confirms().await.unwrap_err()));
+}
