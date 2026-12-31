@@ -322,11 +322,13 @@ export function inboxRows(store: Store): InboxRow[] {
       detail,
       title: task ? task.title || task.id : a.name,
       unread: isUnread(store, a.name, pane),
-      since: seen[a.name]?.[0] === status ? seen[a.name][1] || null : null,
+      // The status change this client saw, else the host's last_seen (so every row has an age).
+      since: (seen[a.name]?.[0] === status ? seen[a.name][1] || null : null) ?? epochMs(a.last_seen),
       contextUsed: typeof a.context_used === "number" ? a.context_used : null,
     });
   }
   for (const t of reviews) {
+    const assignee = rows.find((r) => r.kind === "agent" && r.name === t.assignee);
     rows.push({
       key: `task:${t.id}`,
       kind: "task",
@@ -343,7 +345,8 @@ export function inboxRows(store: Store): InboxRow[] {
       detail: "gate passed, waiting for approval",
       title: t.title || t.id,
       unread: false,
-      since: null,
+      // The task carries no timestamp: its assignee's age (the gate passed when it went quiet).
+      since: epochMs(t.updated_at) ?? assignee?.since ?? null,
       contextUsed: null,
     });
   }
@@ -408,6 +411,12 @@ export function observeStatuses(store: Store, now = Date.now()): { name: string;
     queueMicrotask(() => st.seen.set(st.seenNow));
   }
   return changed;
+}
+
+/** A host timestamp → epoch ms: Unix seconds (team_status `last_seen`), ms passes through; null when absent. */
+export function epochMs(v: unknown): number | null {
+  if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) return null;
+  return v < 1e12 ? v * 1000 : v;
 }
 
 /** `2m`, `now`, `3h`. */

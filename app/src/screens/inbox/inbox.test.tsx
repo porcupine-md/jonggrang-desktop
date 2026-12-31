@@ -40,27 +40,29 @@ test("desktop: grouped cards, selected pane, hover actions, open, approve", asyn
   const order = app.texts("id:inbox-list").join("|");
   expect(order.indexOf("Needs you")).toBeLessThan(order.indexOf("Done"));
 
-  // Actions only on the selected or hovered row; selecting marks the row read.
+  // Actions only on the selected or hovered row; mark unread / read toggles the dot.
   expect(app.shows("id:inbox-row-lead-actions")).toBe(true);
-  expect(app.shows("id:inbox-row-worker-1-actions")).toBe(false);
+  await app.press("id:inbox-row-lead-read");
+  await app.waitFor("id:inbox-row-lead-unread");
+  await app.press("id:inbox-row-lead-read");
+  await app.waitUntil(() => !app.shows("id:inbox-row-lead-unread"));
+
+  // The expanded card never shows the hover actions or the model meta, hovered or selected
+  // (REPORT.md 10: they squeezed the title); line 2 says how long it waits.
   await app.hover("id:inbox-row-worker-1");
-  expect(app.shows("id:inbox-row-worker-1-actions")).toBe(true);
+  expect(app.shows("id:inbox-row-worker-1-actions")).toBe(false);
   await app.press("id:inbox-row-worker-1");
   await app.waitUntil(() => !app.shows("id:inbox-row-worker-1-unread"));
   expect(app.shows("id:inbox-row-lead-actions")).toBe(false);
+  expect(app.shows("id:inbox-row-worker-1-actions")).toBe(false);
+  expect(app.texts("id:inbox-row-worker-1-detail").join("")).toMatch(/^waiting/);
 
-  // Yes/No appear in the expanded card when the last line asks (y/n); Esc sends the key.
+  // Yes/No appear in the expanded card when the last line asks (y/n).
   await app.press("id:hook-text-w1");
   await app.waitFor("id:inbox-row-worker-1-yes");
   expect(app.texts("id:inbox-row-worker-1-question-text").join("")).toContain("(y/n)");
   expect(app.shows("id:inbox-row-worker-1-open-pane")).toBe(true);
-  await app.press("id:inbox-row-worker-1-esc");
 
-  // Mark unread / read toggles the dot.
-  await app.press("id:inbox-row-worker-1-read");
-  await app.waitFor("id:inbox-row-worker-1-unread");
-  await app.press("id:inbox-row-worker-1-read");
-  await app.waitUntil(() => !app.shows("id:inbox-row-worker-1-unread"));
 
   // Approve the task row.
   await app.hover("id:inbox-row-api-auth");
@@ -83,6 +85,34 @@ test("desktop: grouped cards, selected pane, hover actions, open, approve", asyn
   await app.waitUntil(() => !app.shows("id:inbox-row-worker-2-unread"));
   const after = app.texts("id:inbox-list").join("|");
   expect(after.indexOf("Idle")).toBeLessThan(after.indexOf("worker-2"));
+
+  // A newer needs-you agent takes the expanded card; worker-1 is a plain row again: Esc on hover.
+  await app.press("id:hook-block-w2");
+  await app.waitFor("id:inbox-row-worker-2-question");
+  expect(app.shows("id:inbox-row-worker-1-question")).toBe(false);
+  await app.hover("id:inbox-row-worker-1");
+  await app.press("id:inbox-row-worker-1-esc");
+  expect(app.texts("id:inbox-row-worker-1-detail").join("")).toContain("(y/n)");
+});
+
+test("desktop: every row shows an age (seen status change, else team_status last_seen)", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
+  await app.waitFor("id:inbox-row-worker-1");
+  // A status change this client saw: "now".
+  await app.press("id:hook-block-w1");
+  await app.waitFor("id:inbox-row-worker-1-age");
+  expect(app.texts("id:inbox-row-worker-1-age").join("")).toBe("now");
+  // The host's last_seen (Unix seconds) ages the rest; the task row takes its assignee's.
+  await app.press("id:hook-seen");
+  await app.press("id:inbox-section-idle");
+  await app.waitFor("id:inbox-row-lead-age");
+  expect(app.texts("id:inbox-row-lead-age").join("")).toBe("4m");
+  expect(app.texts("id:inbox-row-api-auth-age").join("")).toBe("4m");
+  expect(app.texts("id:inbox-row-worker-1-age").join("")).toBe("now");
+  // A host confirm row ages from when it showed.
+  await app.press("id:hook-confirm-w2");
+  await app.waitFor("id:inbox-confirm-c1-age");
+  expect(app.texts("id:inbox-confirm-c1-age").join("")).toBe("now");
 });
 
 test("desktop: host confirms, notify toasts and the typed agent summary", async () => {
@@ -95,7 +125,7 @@ test("desktop: host confirms, notify toasts and the typed agent summary", async 
   expect(app.texts("id:inbox-confirms").join(" ")).toContain("Host confirm: pane_send");
   expect(app.texts("id:inbox-confirms").join(" ")).toContain("Waiting for confirm on devbox: pane_send");
   await app.waitFor("id:inbox-section-needs");
-  expect(app.texts("id:inbox-row-worker-2-detail").join("")).toContain("waiting for confirm on host");
+  expect(app.texts("id:inbox-row-worker-2-question-text").join("")).toContain("waiting for confirm on host");
   await app.press("id:hook-resolve-w2");
   await app.waitUntil(() => !app.shows("id:inbox-confirms"));
   expect(app.shows("id:inbox-section-needs")).toBe(false);
@@ -144,7 +174,7 @@ test("desktop: a confirm pending before connect is seeded and shown once", async
   expect(app.count("id:inbox-confirm-c0")).toBe(1);
   expect(app.texts("id:inbox-confirms").join(" ")).toContain("Waiting for confirm on devbox: pane_send");
   // Same as a live one: worker-2's row needs you.
-  expect(app.texts("id:inbox-row-worker-2-detail").join("")).toContain("waiting for confirm on host");
+  expect(app.texts("id:inbox-row-worker-2-question-text").join("")).toContain("waiting for confirm on host");
 
   // The host repeats it live: still one row.
   await app.press("id:hook-repeat");

@@ -15,6 +15,7 @@ import {
   BUCKET_ORDER,
   type Bucket,
   type InboxRow,
+  ageLabel,
   inboxRows,
   inboxState,
   markAllRead,
@@ -23,7 +24,7 @@ import {
 } from "./model";
 
 export * from "./model";
-export { Row, SWIPE_LONG, SWIPE_SHORT, approve, asksYesNo, openRow, rowId, rowMenu, sendEsc } from "./InboxRow";
+export { Row, SWIPE_LONG, SWIPE_SHORT, approve, asksYesNo, openRow, rowId, rowMenu, sendEsc, waitLabel } from "./InboxRow";
 
 /** Keeps the agents' panes polled and the app badge current. Toasts live in the shell (shell/Toasts.tsx). */
 function useInboxEffects(store: Store) {
@@ -61,6 +62,8 @@ function ConfirmRow(props: { store: Store; c: HostConfirm; last: boolean; now: n
   const host = () => props.store.conn().machine ?? "the host";
   const project = () => projectName(props.store);
   const c = () => props.c;
+  // HostConfirm carries no start time: age it from when this row first showed (keyed by id).
+  const shownAt = Date.now();
   const line = () =>
     [`Waiting for confirm on ${host()}: ${c().tool}${c().why ? ` — ${c().why}` : ""}`, c().client ? `from ${c().client}` : "", leftLabel(c().until, props.now)]
       .filter(Boolean)
@@ -82,6 +85,7 @@ function ConfirmRow(props: { store: Store; c: HostConfirm; last: boolean; now: n
         <Label size="sm" tone="muted" truncate>{line()}</Label>
       </View>
       <StatusIndicator status="needs-you" />
+      <Label testID={`inbox-confirm-${c().id}-age`} class="min-w-[28px] text-right" size="sm" tone="faint">{ageLabel(shownAt, props.now)}</Label>
       <Label tone="faint">›</Label>
     </View>
   );

@@ -133,6 +133,12 @@ function Question(props: RowProps) {
   );
 }
 
+/** The expanded row's line 2 tail: `waiting 1m` (`waiting` without an age). */
+export function waitLabel(row: InboxRow, now: number): string {
+  const age = ageLabel(row.since, now);
+  return age && age !== "now" ? `waiting ${age}` : "waiting";
+}
+
 /** One row of a grouped card (desktop and mobile). */
 export function Row(props: RowProps) {
   const hover = signal(false);
@@ -194,18 +200,22 @@ export function Row(props: RowProps) {
             <If when={sub()}>
               <Label size="sm" tone="muted">{`${sub()} ·`}</Label>
             </If>
-            <Label testID={`${rowId(r())}-detail`} class="flex-1" size="sm" tone="muted" truncate>{r().detail}</Label>
+            {/* Expanded: the question box below carries the detail; line 2 says how long it waits. */}
+            <Label testID={`${rowId(r())}-detail`} class="flex-1" size="sm" tone="muted" truncate>
+              {props.expanded ? waitLabel(r(), props.now) : r().detail}
+            </Label>
           </View>
         </View>
-        <If when={!props.mobile && r().meta}>
+        <If when={!props.mobile && !props.expanded && r().meta}>
           <Label testID={`${rowId(r())}-meta`} size="sm" tone="faint" truncate>{r().meta}</Label>
         </If>
-        <If when={!props.mobile && (hover() || props.selected)}>
+        {/* The expanded card shows only Yes / No / Open pane (the menu keeps the rest). */}
+        <If when={!props.mobile && !props.expanded && (hover() || props.selected)}>
           <Actions {...props} />
         </If>
         <Status row={r()} />
         <If when={ageLabel(r().since, props.now)}>
-          <Label size="sm" tone="faint">{ageLabel(r().since, props.now)}</Label>
+          <Label testID={`${rowId(r())}-age`} class="min-w-[28px] text-right" size="sm" tone="faint">{ageLabel(r().since, props.now)}</Label>
         </If>
         <Label tone="faint">›</Label>
       </View>

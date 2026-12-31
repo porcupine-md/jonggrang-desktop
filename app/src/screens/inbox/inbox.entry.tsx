@@ -1,9 +1,9 @@
 // Test entry: InboxScreen over the mock store with a recording shell (inbox.test.tsx).
-import { mount, signal, View, Text, windowSize } from "nsh";
+import { effect, mount, signal, View, Text, windowSize } from "nsh";
 import { Window } from "nsh/desktop";
 import { MockBackend, setStore } from "../../store";
 import { itemKey, type LayoutClass, type NavItem, type ShellApi } from "../types";
-import { InboxScreen } from "./index";
+import { InboxScreen, observeStatuses } from "./index";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 50, hiddenEvery: 1, eventTimeoutSec: 1, eventRetryMs: 50 };
 export const backend = new MockBackend();
@@ -23,6 +23,14 @@ const shell: ShellApi = {
 // Test hooks: the test drives the mock host through these buttons.
 const hooks: Record<string, () => void> = {
   "hook-block-w1": () => backend.emit({ type: "agent_status", pane: "w1:p2", status: "blocked" }),
+  "hook-block-w2": () => backend.emit({ type: "agent_status", pane: "w1:p3", status: "blocked" }),
+  "hook-seen": () => {
+    // team_status last_seen (Unix seconds): every agent was last seen 4 minutes ago.
+    for (const a of backend.data.board.agents) {
+      Object.assign(a, { last_seen: Math.floor(Date.now() / 1000) - 240 });
+      backend.ledger("agent", "updated", undefined, a.name);
+    }
+  },
   "hook-done-w2": () => backend.emit({ type: "agent_status", pane: "w1:p3", status: "done" }),
   "hook-confirm-w2": () => backend.emit({ type: "host", what: "confirm_pending", raw: { id: "c1", tool: "pane_send", why: "type into a shell", pane: "w1:p3", client: "phone", secs: 60 } }),
   "hook-resolve-w2": () => backend.emit({ type: "host", what: "confirm_resolved", raw: { id: "c1", tool: "pane_send", outcome: "confirmed" } }),
@@ -39,6 +47,13 @@ const hooks: Record<string, () => void> = {
       "● Hi! The calculator tests pass.\n\n╭────────╮\n│ >      │\n╰────────╯\n  ⏵⏵ bypass permissions on (shift+tab to cycle)\n",
     ),
 };
+
+// The shell's Toasts records status changes (row ages); no shell here, so record them the same way.
+effect(() => {
+  store.agents();
+  store.panes();
+  observeStatuses(store);
+});
 
 mount(() => (
   <Window id="main">
