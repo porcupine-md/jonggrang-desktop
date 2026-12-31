@@ -1,0 +1,29 @@
+[package]
+name = "mobile-sdk-spike"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "Spike: does jonggrang-sdk build for Android and iOS? See docs/spikes/mobile-sdk.md"
+
+# Standalone: not part of any workspace (src-tauri is its own).
+[workspace]
+
+[lib]
+# cdylib: the Android .so (cargo-ndk); staticlib: what an iOS app links;
+# rlib: so `cargo check` on the host works as the gate.
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[features]
+# The mobile feature set (see the spike doc): no `desktop` extras.
+default = ["mobile"]
+mobile = ["jonggrang-sdk/tls-auto", "jonggrang-sdk/mdns"]
+# The SDK's own defaults (adds `desktop`: portmapper, metrics, fast-apple-datapath).
+sdk-defaults = ["jonggrang-sdk/default"]
+
+[dependencies]
+jonggrang-sdk = { path = "../../../jonggrang2/crates/jonggrang-sdk", default-features = false }
+tokio = { version = "1", features = ["rt-multi-thread"] }
+
+[profile.release]
+strip = true
+lto = "thin"
