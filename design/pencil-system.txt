@@ -10,10 +10,10 @@ exports images/HTML, so there is no document JSON to copy into the repo.
 Pages
 -----
 page   "01 Tokens & Components"  <- this task
-hia9X  "02 Desktop"   (10 screens, part 2)
-D5MyO  "03 Tablet"    (1 screen)
+hia9X  "02 Desktop"   (01-09 desktop v2, design/pencil-desktop.txt)
+D5MyO  "03 Tablet"    (11 tablet overlay sidebar)
 aXV4e  "04 Mobile"    (9 screens, part 3)
-ZHu1w  "05 Light"     (desktop + mobile light variants)
+ZHu1w  "05 Light"     (10 desktop light + mobile light variants)
 
 Variables (35, theme axis mode: dark | light; set a frame's theme {mode:"light"} to flip)
 ---------

@@ -60,13 +60,47 @@ gBKwB   06 Desktop · Memory             7600,0      copy of 05; new tab "Memory
                                                     retracted row muted) | Node Detail L8rjz (kind pill + id,
                                                     title, body, about chips, links, from task/agent, supersedes,
                                                     read-only note, Copy ID / Show Task)
+TRwJa   07 Desktop · Command palette 9120,0      copy of 01 with $scrim overlay H0bZDw and Command Palette v2
+                                                    nZW2v (plain frame, 640pt, y=150 ≈ 20% from top; NOT the old
+                                                    TUI-tree component Iyq44): search "wor" + prefix hints
+                                                    (> @ # / ?), sections AGENTS (worker-1 selected, ⏎ open /
+                                                    ⌘⏎ split), TASKS, COMMANDS (with shortcuts), footer hints
+zSGTP   08 Desktop · Menu bar       10640,0     copy of 01 with a 24pt macOS Menu Bar fLBiB inserted at index 0
+                                                    (Body set to fill_container): Jonggrang File Edit View Go Agent
+                                                    Window Help, View highlighted; View Menu KQkN6 (absolute, 300pt)
+                                                    per README §4.3 with ⌘ glyph shortcuts, ✓ toggles, separators,
+                                                    disabled Close/Zoom Split, Board hovered; Linux Note tPEko (☰/F10)
+h0qGR   09 Desktop · Machines/pairing 12160,0   copy of 03 (sidebar mbp row selected, tab "⌂ mbp" active,
+                                                    breadcrumb mbp, inspector hidden): View Header Urn4x (status, mbp,
+                                                    online · direct · control until …, Disconnect, ⋯), Machine Page
+                                                    Oz8cE = cards PROJECTS (Open/Stop team/Start team), SESSIONS
+                                                    (candi), PAIRING (Renew…/Forget…); then $scrim Pt8CM + Pair Machine
+                                                    Dialog Qdutj (560pt): Link | Ticket + code | Lite address, link
+                                                    input, offer preview (name, expiry, host id, route, mode), sidebar
+                                                    name, host-approval note (y/n in `jonggrang tunnel pair`), Cancel/Pair
+
+Page ZHu1w "05 Light"
+---------------------
+yU6P4   10 Desktop · Main window (light) 0,0   Copy() of 01 with theme {mode:"light"}; nothing else changed, so
+                                                    it shows the Latte mapping of every token (next to the older
+                                                    Mobile · Inbox (light) tvcWd at 1520,0)
+
+Page D5MyO "03 Tablet"
+----------------------
+The old tablet frame was already gone when part C started (page was empty).
+Dhbvi   11 Tablet · 1024x768 · sidebar overlay 0,0   Copy() of 01 at 1024x768, README §7: traffic lights,
+                                                    ⊟ and control pill disabled, ◧ → ☰, ＋▾ → ＋, search 220pt,
+                                                    Tab Bar and Inspector disabled (one main view); $crust 40%
+                                                    Scrim WPbNO; Sidebar moved to the root as an absolute 320pt
+                                                    overlay with shadow and Overlay Head Grmqj (Jonggrang, ⇤ Pin
+                                                    sidebar, ✕)
 
 Notes
 -----
 - No components exist for the v2 shell yet: toolbar, sidebar rows, tab bar, agent header,
   callout, composer, inspector sections and inbox rows are plain frames (named by role).
   Buttons are Button OYMaN instances (labels overridden to $font-sans 12).
-- Frames 02-06 are Copy()s of 01 (04 of 03, 05 of 04, 06 of 05), so later shell changes
-  (toolbar, sidebar, tab bar) must be made in all six.
+- Frames 02-11 are Copy()s of 01 (04 of 03, 05 of 04, 06 of 05, 09 of 03), so later shell changes
+  (toolbar, sidebar, tab bar) must be made in all of them.
 - Memory kind colours (tokens.md §6): decision ◆ $primary, gotcha ▲ $status-warn,
   convention ≡ $status-info, module ■ $status-review, fact ● $status-ok, retracted ✗ muted.
