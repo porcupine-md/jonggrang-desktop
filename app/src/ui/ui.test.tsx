@@ -280,7 +280,7 @@ test("v3 kit: status marks are shapes, pills say Needs you / Failed", async () =
   expect(app.shows("id:row-worker-3-status-dot")).toBe(true);
   expect(app.shows("id:row-worker-1-status-spinner")).toBe(true);
   expect(app.texts("id:avatar-j").join("")).toBe("J");
-  expect(app.texts("id:harness-claude").join("")).toBe("c");
+  expect(app.texts("id:harness-claude").join("")).toBe("C");
   expect(app.texts("id:nav-inbox-count").join("")).toBe("2");
   expect(app.texts("id:proj-jd").join(" ")).toContain("main · 3");
   // Pills use the amber / red tints.
@@ -328,4 +328,79 @@ test("v3 kit: neutral palette in dark and light", async () => {
   expect(app.viewStyle("id:kit")?.backgroundColor).toBe("#121316ff");
   await app.press("id:kit-scheme");
   expect(app.viewStyle("id:kit")?.backgroundColor).toBe("#f6f6f7ff");
+});
+
+// ---------------------------------------------------------------- icons and avatars
+
+const canvasOf = (nodes: { type: string; testID?: string | null; children: unknown[] }[], id: string): string | null => {
+  for (const n of nodes) {
+    if (n.testID === id) return n.type;
+    const t = canvasOf(n.children as typeof nodes, id);
+    if (t) return t;
+  }
+  return null;
+};
+
+test("icons: every name has path data; stand-in glyphs map to drawn icons", async () => {
+  const { ICON_PATHS, ICON_NAMES, iconFor, GLYPH_ICONS } = await import("./Icons");
+  for (const n of ["tray", "kanban", "file", "search", "sidebar", "split", "zoom", "more", "bell", "plus", "chevron", "keyboard", "pencil", "send", "gear", "grid", "back"]) {
+    expect(ICON_NAMES).toContain(n);
+  }
+  for (const n of ICON_NAMES) {
+    expect(ICON_PATHS[n].length).toBeGreaterThan(0);
+    for (const d of ICON_PATHS[n]) expect(/^[Mm]/.test(d)).toBe(true);
+  }
+  expect(iconFor("▭")).toBe("tray");
+  expect(iconFor("▦")).toBe("kanban");
+  expect(iconFor("▤")).toBe("file");
+  expect(iconFor("⌕")).toBe("search");
+  expect(iconFor("◧")).toBe("sidebar");
+  expect(iconFor("◫")).toBe("split");
+  expect(iconFor("◨")).toBe("inspector");
+  expect(iconFor("gear")).toBe("gear");
+  expect(iconFor("Aa")).toBe(null);
+  for (const v of Object.values(GLYPH_ICONS)) expect(ICON_NAMES).toContain(v);
+});
+
+test("icons: drawn on a canvas with no text; IconButton draws names and stand-ins", async () => {
+  const app = await open("./kit.entry.tsx", desktop);
+  const tree = app.layoutTree();
+  expect(canvasOf(tree, "icon-tray")).toBe("canvas");
+  expect(canvasOf(tree, "icon-gear")).toBe("canvas");
+  expect(app.layout("id:icon-search")?.width).toBe(16);
+  expect(app.texts("id:icons").join("")).toBe("");
+  expect(canvasOf(tree, "ib-search-icon")).toBe("canvas");
+  expect(canvasOf(tree, "ib-glyph-icon")).toBe("canvas");
+  expect(app.texts("id:ib-glyph").join("")).toBe("");
+  // A glyph with no icon stays text.
+  expect(app.texts("id:ib-text").join("")).toBe("Aa");
+});
+
+test("harness avatars: tinted squares, letters, no · fallback", async () => {
+  const { harnessLetter, harnessColors } = await import("./Kit");
+  const { projectColor } = await import("./tokens");
+  expect(harnessLetter("claude")).toBe("C");
+  expect(harnessLetter("pi")).toBe("π");
+  expect(harnessLetter("codex")).toBe("X");
+  expect(harnessLetter("gemini")).toBe("G");
+  expect(harnessLetter("", "api-worker")).toBe("A");
+  expect(harnessLetter(null)).toBe("?");
+  expect(harnessColors("claude").box).toBe("bg-harness-claude-bg");
+  expect(harnessColors("pi").box).toBe("bg-harness-pi-bg");
+  expect(harnessColors("Gemini")).toEqual(harnessColors("gemini"));
+  for (const h of ["gemini", "aider", "opencode", "x"]) expect(harnessColors(h).box).not.toContain("red");
+  expect(projectColor("app")).toBe("bg-tone-teal");
+
+  const app = await open("./kit.entry.tsx", { ...desktop, colorScheme: "dark" });
+  expect(app.viewStyle("id:harness-claude")?.backgroundColor).toBe("#4a2e24ff");
+  expect(app.viewStyle("id:harness-pi-28")?.backgroundColor).toBe("#353c4bff");
+  expect(app.texts("id:harness-pi-28").join("")).toBe("π");
+  expect(app.layout("id:harness-pi-28")?.width).toBe(28);
+  expect(app.texts("id:harness-gemini").join("")).toBe("G");
+  expect(app.texts("id:harness-none").join("")).toBe("A");
+  expect(app.viewStyle("id:avatar-app")?.backgroundColor).toBe("#6cc4c0ff");
+  // Agent rows always carry the tinted avatar.
+  expect(app.viewStyle("id:row-worker-1-avatar")?.backgroundColor).toBe("#4a2e24ff");
+  await app.press("id:kit-scheme");
+  expect(app.viewStyle("id:harness-claude")?.backgroundColor).toBe("#f3ded3ff");
 });

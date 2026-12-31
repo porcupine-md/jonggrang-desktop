@@ -2,6 +2,7 @@ import { Text, View } from "nsh";
 import { Button as BaseButton, Tab, Tabs } from "nsh/base";
 import type { JSX } from "nsh";
 import { Mono } from "./Mono";
+import { Icon, iconFor } from "./Icons";
 import { type TextSize, type Tone, TEXT_SIZE, TONE_BORDER, TONE_TEXT, TONE_TINT, TONE_BG } from "./tokens";
 
 // ---------------------------------------------------------------- Badge
@@ -86,7 +87,8 @@ export function Button(props: ButtonProps) {
 }
 
 export interface IconButtonProps {
-  /** A glyph (`+`, `⋯`, `▦`, `«`). */
+  /** An icon name (`search`, `plus`, `more` …, see Icons.tsx), or a glyph. Known Unicode
+   * stand-ins (`⌕ ◧ ◫ ◨ ⋯ + ‹ ›` …) are drawn as their line icon; others stay text. */
   icon: string;
   /** Accessible name (required: the glyph alone is not one). */
   label: string;
@@ -99,6 +101,20 @@ export interface IconButtonProps {
 }
 
 const ICON_SIZE: Record<ButtonSize, string> = { sm: "h-6 w-6", md: "h-8 w-8", lg: "h-11 w-11" };
+const ICON_PT: Record<ButtonSize, number> = { sm: 15, md: 16, lg: 20 };
+/** Old tones → the token a drawn icon strokes in. */
+export const TONE_TOKEN = {
+  ok: "status-ok",
+  info: "status-info",
+  warn: "status-warn",
+  error: "status-error",
+  review: "status-review",
+  accent: "primary",
+  muted: "muted-foreground",
+  agent: "agent-name",
+  text: "foreground",
+  subtext: "subtext",
+} as const satisfies Record<Tone, string>;
 
 export function IconButton(props: IconButtonProps) {
   const s = () => props.size ?? "md";
@@ -111,7 +127,11 @@ export function IconButton(props: IconButtonProps) {
       onPress={props.onPress}
       class={`items-center justify-center rounded-sm hover:bg-accent selected:bg-accent ${ICON_SIZE[s()]} ${props.disabled ? "opacity-50" : ""}`}
     >
-      <Text class={`font-mono ${TEXT_SIZE[BTN_TEXT_SIZE[s()]]} ${TONE_TEXT[props.tone ?? "text"]}`}>{props.icon}</Text>
+      {iconFor(props.icon) ? (
+        <Icon testID={props.testID ? `${props.testID}-icon` : undefined} name={iconFor(props.icon)!} size={ICON_PT[s()]} color={TONE_TOKEN[props.tone ?? "text"]} />
+      ) : (
+        <Text class={`font-mono ${TEXT_SIZE[BTN_TEXT_SIZE[s()]]} ${TONE_TEXT[props.tone ?? "text"]}`}>{props.icon}</Text>
+      )}
     </BaseButton>
   );
 }

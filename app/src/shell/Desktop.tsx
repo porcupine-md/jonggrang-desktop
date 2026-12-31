@@ -7,7 +7,7 @@ import type { JSX } from "nsh";
 import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Tab as BaseTab, Tabs } from "nsh/base";
 import type { Store } from "../store";
 import { itemKey, itemLabel, VIEW_GLYPHS, type NavItem, type ShellApi } from "../screens";
-import { BOARD_STATUS, HarnessIcon, IconButton, Label, Pill, StatusIndicator, TEXT_SIZE, TONE_TEXT, v3Status, V3_RADIUS, type Tone, type V3Status } from "../ui";
+import { BOARD_STATUS, HarnessIcon, Icon, IconButton, iconFor, Label, Pill, StatusIndicator, TEXT_SIZE, TONE_TEXT, TONE_TOKEN, v3Status, V3_RADIUS, type Tone, type V3Status } from "../ui";
 import type { Nav } from "./nav";
 import { SHORTCUTS, shortcutLabel } from "./menu";
 import { agentEntries, currentBranch, currentProjectName, harnessOf, v3Counts } from "./status";
@@ -19,7 +19,7 @@ import { HostTabs, HostTabView, hostTabsOn } from "./HostLayout";
 export function itemGlyph(store: Store, item: NavItem): { glyph: string; tone: Tone } {
   if (item.kind === "view") return { glyph: VIEW_GLYPHS[item.view], tone: "muted" };
   if (item.kind === "machine") return { glyph: "⌂", tone: "muted" };
-  if (item.kind === "project") return { glyph: "▸", tone: "muted" };
+  if (item.kind === "project") return { glyph: "folder", tone: "muted" };
   const a = agentEntries(store).find((x) => x.name === item.name);
   if (!a) return { glyph: "$", tone: "muted" };
   const spec = BOARD_STATUS[a.status];
@@ -57,7 +57,7 @@ export function ShellToolbar(props: ShellToolbarProps) {
         <View class="w-[68px]" />
       </If>
       <If when={props.onMenu}>
-        <IconButton testID="toolbar-menu" icon="☰" label="Menu" size="sm" onPress={props.onMenu} />
+        <IconButton testID="toolbar-menu" icon="menu" tone="muted" label="Menu" size="sm" onPress={props.onMenu} />
       </If>
       <View class="flex-row items-center gap-2 px-1">
         <View class={`h-5 w-5 items-center justify-center bg-strong ${V3_RADIUS.sm}`}>
@@ -65,10 +65,11 @@ export function ShellToolbar(props: ShellToolbarProps) {
         </View>
         <Label tone="strong" medium>jonggrang</Label>
       </View>
-      <IconButton testID="toolbar-palette" icon="⌕" label="Search" size="sm" onPress={props.shell.openPalette} />
+      <IconButton testID="toolbar-palette" icon="search" tone="muted" label="Search" size="sm" onPress={props.shell.openPalette} />
       <IconButton
         testID="toolbar-sidebar"
-        icon={props.tablet ? "☰" : "◧"}
+        icon={props.tablet ? "menu" : "sidebar"}
+        tone="muted"
         label={`Toggle sidebar (${shortcutLabel(SHORTCUTS.toggleSidebar())})`}
         size="sm"
         onPress={props.onToggleSidebar}
@@ -84,7 +85,7 @@ export function ShellToolbar(props: ShellToolbarProps) {
         onPress={props.shell.openPalette}
         class={`h-7 w-64 flex-row items-center gap-2 bg-surface px-2 ${V3_RADIUS.row} hover:bg-raised`}
       >
-        <Label size="sm" tone="faint">⌕</Label>
+        <Icon testID="toolbar-search-icon" name="search" size={14} tone="faint" />
         <Label class="flex-1" size="sm" tone="faint" truncate>Jump to an agent or run…</Label>
         <View class={`h-[18px] items-center justify-center bg-raised px-1 ${V3_RADIUS.sm}`}>
           <Text class="font-mono text-[10px] leading-[12px] text-muted-foreground">{shortcutLabel(SHORTCUTS.palette())}</Text>
@@ -93,7 +94,8 @@ export function ShellToolbar(props: ShellToolbarProps) {
       <If when={!props.tablet}>
         <IconButton
           testID="toolbar-split"
-          icon="◫"
+          icon="split"
+          tone="muted"
           label={`Split right (${shortcutLabel(SHORTCUTS.splitRight())})`}
           size="sm"
           disabled={props.nav.selection()?.kind !== "agent"}
@@ -102,7 +104,8 @@ export function ShellToolbar(props: ShellToolbarProps) {
       </If>
       <IconButton
         testID="toolbar-inspector"
-        icon="◨"
+        icon="inspector"
+        tone="muted"
         label={`Toggle inspector (${shortcutLabel(SHORTCUTS.toggleInspector())})`}
         size="sm"
         selected={props.inspectorShown}
@@ -132,7 +135,7 @@ function AppTabChip(props: { store: Store; nav: Nav; shell: ShellApi; id: string
         class={`group h-7 max-w-[220px] flex-row items-center gap-2 px-2.5 ${V3_RADIUS.row} ${active() ? "bg-raised" : "hover:bg-surface"}`}
       >
         <If when={state().harness}>
-          <HarnessIcon harness={state().harness!} />
+          <HarnessIcon harness={state().harness} />
         </If>
         <Text class={`font-sans text-[13px] leading-[18px] line-clamp-1 ${active() ? "font-medium text-strong" : "text-muted-foreground"} ${props.pinned ? "" : "italic"}`}>
           {label()}
@@ -162,7 +165,7 @@ export function TabStrip(props: { store: Store; nav: Nav; shell: ShellApi }) {
       <If when={hostTabsOn(props.store)}>
         <HostTabs store={props.store} nav={props.nav} />
       </If>
-      <IconButton testID="tab-new" icon="+" label="New tab" size="sm" onPress={props.shell.openPalette} />
+      <IconButton testID="tab-new" icon="plus" tone="muted" label="New tab" size="sm" onPress={props.shell.openPalette} />
     </View>
   );
 }
@@ -249,7 +252,11 @@ export function MainArea(props: { store: Store; nav: Nav; shell: ShellApi; singl
                     onPress={() => props.nav.focusIndex(i())}
                     class={`h-7 flex-row items-center gap-1.5 border-b border-hairline px-2 ${tab()?.focus === i() ? "bg-surface" : ""}`}
                   >
-                    <Text class={`font-mono ${TEXT_SIZE.sm} ${TONE_TEXT[itemGlyph(props.store, item()).tone]}`}>{itemGlyph(props.store, item()).glyph}</Text>
+                    {iconFor(itemGlyph(props.store, item()).glyph) ? (
+                      <Icon name={iconFor(itemGlyph(props.store, item()).glyph)!} size={14} color={TONE_TOKEN[itemGlyph(props.store, item()).tone]} />
+                    ) : (
+                      <Text class={`font-mono ${TEXT_SIZE.sm} ${TONE_TEXT[itemGlyph(props.store, item()).tone]}`}>{itemGlyph(props.store, item()).glyph}</Text>
+                    )}
                     <Text class={`flex-1 ${TEXT_SIZE.sm} text-foreground line-clamp-1`}>{itemLabel(item())}</Text>
                     <BaseButton
                       testID={`split-close-${i()}`}

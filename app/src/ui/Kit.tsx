@@ -154,33 +154,83 @@ export function LetterAvatar(props: LetterAvatarProps) {
   );
 }
 
-/** The letter a harness shows in its icon (claude c, pi π, codex x; else its first letter). */
-export function harnessLetter(harness: string): string {
-  const h = harness.toLowerCase();
+/** The letter a harness shows in its avatar: claude C, pi π, codex X, any other harness its
+ * first letter (upper case). Empty: the `fallback` name's first letter, else "?". Never "·". */
+export function harnessLetter(harness: string | null | undefined, fallback?: string): string {
+  const h = (harness ?? "").trim().toLowerCase();
   if (h === "pi") return "π";
-  return h.charAt(0) || "?";
+  if (h === "codex") return "X";
+  const src = h || (fallback ?? "").trim();
+  return src.charAt(0).toUpperCase() || "?";
+}
+
+/** Box + letter classes of a harness avatar (full literals for `nsh build`). */
+export interface HarnessColors {
+  box: string;
+  text: string;
+}
+
+const HARNESS_COLORS: Record<string, HarnessColors> = {
+  claude: { box: "bg-harness-claude-bg", text: "text-harness-claude" },
+  pi: { box: "bg-harness-pi-bg", text: "text-harness-pi" },
+  codex: { box: "bg-tone-green/20", text: "text-tone-green" },
+};
+/** Other harnesses: a stable tint (never red, red means failed). */
+const HARNESS_TINTS: HarnessColors[] = [
+  { box: "bg-tone-blue/20", text: "text-tone-blue" },
+  { box: "bg-tone-teal/20", text: "text-tone-teal" },
+  { box: "bg-tone-amber/20", text: "text-tone-amber" },
+  { box: "bg-tone-green/20", text: "text-tone-green" },
+];
+const HARNESS_NONE: HarnessColors = { box: "bg-raised", text: "text-muted-foreground" };
+
+/** The tinted square a harness draws in (claude orange-brown, pi slate, codex green, others a
+ * stable tint from the name; no harness = neutral raised). */
+export function harnessColors(harness: string | null | undefined): HarnessColors {
+  const h = (harness ?? "").trim().toLowerCase();
+  if (!h) return HARNESS_NONE;
+  const known = HARNESS_COLORS[h];
+  if (known) return known;
+  let i = 0;
+  for (const c of h) i = (i * 31 + c.charCodeAt(0)) >>> 0;
+  return HARNESS_TINTS[i % HARNESS_TINTS.length];
 }
 
 export interface HarnessIconProps {
-  harness: string;
-  /** 16 (rows, tabs) or 20. */
-  size?: 16 | 20;
+  /** claude, pi, codex …; empty or null when unknown (then `name` gives the letter). */
+  harness: string | null | undefined;
+  /** The agent's name, for the letter when the harness is unknown. */
+  name?: string;
+  /** 16 (rows, tabs), 20 (inbox, palette) or 28 (phone agent rows). */
+  size?: 16 | 20 | 28;
   testID?: string;
 }
 
-/** The agent's harness as a small raised square with its letter (no brand art). */
+const HARNESS_BOX: Record<16 | 20 | 28, string> = { 16: "h-4 w-4 rounded-[4px]", 20: "h-5 w-5 rounded-[4px]", 28: "h-7 w-7 rounded-[6px]" };
+const HARNESS_TEXT: Record<16 | 20 | 28, string> = {
+  16: "text-[10px] leading-[12px]",
+  20: "text-[11px] leading-[14px]",
+  28: "text-[13px] leading-[18px]",
+};
+
+/** The agent's harness as a tinted square with its letter (mockups: Claude orange-brown "C",
+ * Pi slate "π"). No brand art. */
 export function HarnessIcon(props: HarnessIconProps) {
-  const big = () => props.size === 20;
+  const size = () => props.size ?? 16;
+  const colors = () => harnessColors(props.harness);
   return (
     <View
       testID={props.testID}
-      accessibilityLabel={props.harness}
-      class={`items-center justify-center bg-raised ${V3_RADIUS.sm} ${big() ? "h-5 w-5" : "h-4 w-4"}`}
+      accessibilityLabel={props.harness || props.name || "agent"}
+      class={`items-center justify-center ${HARNESS_BOX[size()]} ${colors().box}`}
     >
-      <Text class={`font-sans font-bold text-strong ${big() ? "text-[11px] leading-[14px]" : "text-[9px] leading-[12px]"}`}>{harnessLetter(props.harness)}</Text>
+      <Text class={`font-sans font-bold ${HARNESS_TEXT[size()]} ${colors().text}`}>{harnessLetter(props.harness, props.name)}</Text>
     </View>
   );
 }
+
+/** Alias: the harness avatar by its mockup name. */
+export const HarnessAvatar = HarnessIcon;
 
 // ---------------------------------------------------------------- ActionButton
 
@@ -387,9 +437,7 @@ export function AgentRow(props: AgentRowItemProps) {
       onPress={props.onPress}
       class={`h-7 flex-row items-center gap-2 px-2 ${V3_RADIUS.row} ${props.indent ? "ml-2" : ""} ${props.selected ? "bg-raised" : "hover:bg-surface"} ${dim() ? "opacity-60" : ""}`}
     >
-      <If when={props.harness}>
-        <HarnessIcon harness={props.harness!} />
-      </If>
+      <HarnessIcon testID={props.testID ? `${props.testID}-avatar` : undefined} harness={props.harness} name={props.name} />
       <View class="flex-1 flex-row items-center gap-2">
         <Label tone={dim() ? "muted" : "strong"} medium={!dim()} truncate>{props.name}</Label>
         <If when={props.task}>

@@ -21,6 +21,8 @@ import {
   StatusIndicator,
   TabChip,
 } from "./Kit";
+import { Icon, ICON_NAMES } from "./Icons";
+import { IconButton } from "./Controls";
 import { type V3Status, resolveAgentStatus, v3Status } from "./tokens";
 
 const STATES: V3Status[] = ["working", "done", "needs-you", "failed", "idle"];
@@ -84,6 +86,21 @@ export function KitGallery() {
               <HarnessIcon testID="harness-claude" harness="claude" />
               <HarnessIcon harness="pi" />
               <HarnessIcon harness="codex" size={20} />
+              <HarnessIcon testID="harness-pi-28" harness="pi" size={28} />
+              <HarnessIcon testID="harness-gemini" harness="gemini" size={20} />
+              <HarnessIcon testID="harness-none" harness="" name="api-worker" size={28} />
+              <LetterAvatar testID="avatar-app" name="app" size={20} />
+            </View>
+          </Section>
+
+          <Section title="Icons">
+            <View testID="icons" class="flex-row flex-wrap items-center gap-3">
+              <Each of={ICON_NAMES}>{(n) => <Icon testID={`icon-${n()}`} name={n()} label={n()} size={16} tone="text" />}</Each>
+            </View>
+            <View class="flex-row items-center gap-2">
+              <IconButton testID="ib-search" icon="search" label="Search" />
+              <IconButton testID="ib-glyph" icon="⌕" label="Search glyph" />
+              <IconButton testID="ib-text" icon="Aa" label="Text glyph" />
             </View>
           </Section>
 

@@ -420,7 +420,8 @@ export const V3_STATUS_LABEL: Record<V3Status, string> = {
 export const v3Dimmed = (s: V3Status): boolean => s === "idle";
 
 /** Project avatar colours (LetterAvatar), as background classes. Never red: red means failed. */
-export const PROJECT_COLORS = ["bg-tone-teal", "bg-tone-amber", "bg-tone-blue", "bg-tone-green"] as const;
+/** Order chosen so the mockups' names land on their colours ("app" teal, "api" blue). */
+export const PROJECT_COLORS = ["bg-tone-amber", "bg-tone-teal", "bg-tone-blue", "bg-tone-green"] as const;
 
 /** A stable project colour from its name (same name, same colour on every surface). */
 export function projectColor(name: string): (typeof PROJECT_COLORS)[number] {

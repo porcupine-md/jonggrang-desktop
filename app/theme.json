@@ -73,6 +73,10 @@
       "tone-red-bg": "#f9e1e3",
       "tone-green": "#2f8f46",
       "tone-teal": "#1e8c87",
+      "harness-claude": "#b4532a",
+      "harness-claude-bg": "#f3ded3",
+      "harness-pi": "#4a5a73",
+      "harness-pi-bg": "#dde3ec",
       "on-tone": "#ffffff"
     },
     "dark": {
@@ -143,6 +147,10 @@
       "tone-red-bg": "#3a1f21",
       "tone-green": "#7fc98b",
       "tone-teal": "#6cc4c0",
+      "harness-claude": "#e8956b",
+      "harness-claude-bg": "#4a2e24",
+      "harness-pi": "#a9bdd8",
+      "harness-pi-bg": "#353c4b",
       "on-tone": "#121316"
     }
   }

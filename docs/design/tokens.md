@@ -27,6 +27,8 @@ screens not yet moved to v3 still use their components and glyph tables.
 | `tone-red` / `tone-red-bg` | `#f24346` / `#3a1f21` | `#d7263d` / `#f9e1e3` | failed, errors, count badges only (`destructive`, `status-error`) |
 | `tone-green` | `#7fc98b` | `#2f8f46` | ok, added (`status-ok`) |
 | `tone-teal` | `#6cc4c0` | `#1e8c87` | project avatars |
+| `harness-claude` / `harness-claude-bg` | `#e8956b` / `#4a2e24` | `#b4532a` / `#f3ded3` | Claude harness avatar (orange-brown square, "C") |
+| `harness-pi` / `harness-pi-bg` | `#a9bdd8` / `#353c4b` | `#4a5a73` / `#dde3ec` | Pi harness avatar (slate square, "π") |
 | `on-tone` | `#121316` | `#ffffff` | text on a blue / amber fill (`primary-foreground`) |
 
 The shadcn roles map onto these, so v2 screens already get the neutral palette.
@@ -71,7 +73,11 @@ resolver, then map: `v3Status(resolveAgentStatus(pane, team))`.
 ### 0.5 Components (`src/ui/Kit.tsx`, gallery `src/ui/kit.entry.tsx`)
 
 `Label` (Inter text in the v3 scale), `Pill`, `StatusIndicator`, `LetterAvatar`
-(project colour from `projectColor(name)`, never red), `HarnessIcon`, `ActionButton`
+(project colour from `projectColor(name)`, never red; "app" is teal), `HarnessIcon`
+(tinted square with the harness letter, 16/20/28: claude `C` on `harness-claude-bg`,
+pi `π` on `harness-pi-bg`, codex `X` green, any other harness its first letter on a
+stable tone tint; never `·`), `Icon` (`src/ui/Icons.tsx`: drawn Lucide line icons
+on a Canvas, `IconButton` draws a name or a known Unicode stand-in), `ActionButton`
 (`primary` blue, `neutral` raised, `ghost`, `attention` amber, `danger` red tint),
 `TabChip`, `SidebarGroup`, `SidebarRow`, `ProjectRow`, `AgentRow`, `InsetCard`,
 `GroupedList` / `GroupedRow`, `KeyCap` / `KeyCapsule` (`V3_KEYS`), `RoundButton`,
