@@ -4,7 +4,7 @@
   "version": "0.1.0",
   "build": 1,
   "theme": "theme.json",
-  "appearance": "system",
+  "appearance": "dark",
   "dependencies": {
     "jonggrang-native": {
       "path": "ext/jonggrang-native"
