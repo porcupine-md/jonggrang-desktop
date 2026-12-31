@@ -1,9 +1,9 @@
-// Inbox over the mock store: buckets, unread, desktop hover actions, mobile swipes, toasts.
+// Inbox over the mock store: buckets, unread, desktop hover actions, mobile swipes. Toasts are the shell's (shell/shell.test.tsx).
 import { expect, open, test } from "nsh/test";
 
 const ENTRY = "./inbox.entry.tsx";
 
-test("desktop: grouped rows, hover actions, open, approve, toasts", async () => {
+test("desktop: grouped rows, hover actions, open, approve", async () => {
   const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
   await app.waitFor("id:inbox-row-worker-1");
   expect(app.shows("id:screen-inbox")).toBe(true);
@@ -16,13 +16,11 @@ test("desktop: grouped rows, hover actions, open, approve, toasts", async () => 
   expect(all.indexOf("AWAITING APPROVAL")).toBeLessThan(all.indexOf("WORKING"));
   expect(all.indexOf("WORKING")).toBeLessThan(all.indexOf("IDLE"));
 
-  // worker-1 starts needing you: NEEDS YOU section on top, count badge, unread dot, toast.
+  // worker-1 starts needing you: NEEDS YOU section on top, count badge, unread dot.
   await app.press("id:hook-block-w1");
   await app.waitFor("id:inbox-section-needs");
   expect(app.texts("id:inbox-count-needs").join("")).toContain("1");
   expect(app.shows("id:inbox-row-worker-1-unread")).toBe(true);
-  await app.waitFor("id:inbox-toast-worker-1");
-  expect(app.texts("id:inbox-toast-worker-1").join(" ")).toContain("worker-1 needs you");
   const order = app.texts("id:inbox-list").join("|");
   expect(order.indexOf("NEEDS YOU")).toBeLessThan(order.indexOf("AWAITING APPROVAL"));
 
@@ -51,12 +49,9 @@ test("desktop: grouped rows, hover actions, open, approve, toasts", async () => 
   expect(app.texts("id:opened").join(" ")).toContain("agent:devbox:");
   expect(app.texts("id:opened").join(" ")).toContain("worker-2");
 
-  // Done → toast and done badge.
+  // Done → done badge.
   await app.press("id:hook-done-w2");
-  await app.waitFor("id:inbox-toast-worker-2");
   await app.waitFor("id:inbox-count-done");
-  await app.press("id:inbox-toast-worker-2-close");
-  expect(app.shows("id:inbox-toast-worker-2")).toBe(false);
 });
 
 test("phone: two-line rows and swipe actions", async () => {
