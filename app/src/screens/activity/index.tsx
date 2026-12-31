@@ -5,8 +5,8 @@
 // the Panes chip is off by default. A click opens the agent's pane or the
 // task (Board + task detail). History: since connect + `report` (⛔ G8),
 // loaded on first open.
-import { cleanup, effect, Scroll, signal, Text, untracked, View } from "nsh";
-import { Badge, Button, EmptyState, Menu, Mono, TEXT_SIZE, TONE_TEXT, type MenuEntry } from "../../ui";
+import { cleanup, effect, Scroll, signal, untracked, View } from "nsh";
+import { ActionButton, Label, Menu, Pill, type MenuEntry, type Tone } from "../../ui";
 import { itemLabel, type ScreenProps } from "../types";
 import {
   activityFeed,
@@ -39,6 +39,20 @@ export function openItem(props: ScreenProps, item: FeedItem): void {
   if (item.agent) shell.open({ kind: "agent", name: item.agent, pane: null, project: item.project, machine: store.conn().machine });
 }
 
+/** v3: one small drawn dot per row; colour by meaning (red only for failures). */
+export const DOT_TONE: Record<Tone, string> = {
+  ok: "bg-tone-green",
+  info: "bg-tone-blue",
+  warn: "bg-tone-amber",
+  error: "bg-tone-red",
+  review: "bg-tone-amber",
+  accent: "bg-tone-blue",
+  agent: "bg-tone-teal",
+  muted: "bg-faint",
+  text: "bg-faint",
+  subtext: "bg-faint",
+};
+
 function FeedRow(props: { item: FeedItem; mobile: boolean; onPress: () => void }) {
   const i = () => props.item;
   return (
@@ -47,15 +61,27 @@ function FeedRow(props: { item: FeedItem; mobile: boolean; onPress: () => void }
       role="button"
       accessibilityLabel={i().text}
       onPress={props.onPress}
-      class={`flex-row items-center gap-3 px-4 hover:bg-accent ${props.mobile ? "h-11" : "h-7"}`}
+      class={`flex-row items-center gap-3 rounded-[6px] px-3 hover:bg-raised ${props.mobile ? "h-11" : "h-7"}`}
     >
-      <Mono size="xs" tone="muted">{clock(i().at)}</Mono>
-      <Text accessibilityLabel={i().kind} class={`font-mono ${TEXT_SIZE.sm} ${TONE_TEXT[i().tone]}`}>{i().glyph}</Text>
-      <Mono size="sm" truncate class="flex-1">{i().text}</Mono>
+      <Label size="sm" tone="faint" class="w-10">{clock(i().at)}</Label>
+      <View testID={`activity-row-${i().id}-dot`} accessibilityLabel={i().kind} class={`h-[6px] w-[6px] rounded-full ${DOT_TONE[i().tone] ?? "bg-faint"}`} />
+      <Label truncate class="flex-1">{i().text}</Label>
       <If when={i().project && !props.mobile}>
-        <Mono size="xs" tone="muted">{i().project!}</Mono>
+        <Label size="sm" tone="faint">{i().project!}</Label>
       </If>
-      <Mono size="xs" tone="muted">›</Mono>
+    </View>
+  );
+}
+
+/** v3 empty state: Inter, centred, one optional action. */
+function Empty(props: { testID: string; title: string; message: string; actionLabel?: string; onAction?: () => void }) {
+  return (
+    <View testID={props.testID} class="flex-1 items-center justify-center gap-2 p-6">
+      <Label size="lg" tone="strong" class="text-center">{props.title}</Label>
+      <Label tone="muted" class="text-center">{props.message}</Label>
+      <If when={props.actionLabel}>
+        <ActionButton testID={`${props.testID}-action`} label={props.actionLabel!} kind="primary" onPress={props.onAction} />
+      </If>
     </View>
   );
 }
@@ -100,29 +126,29 @@ export function ActivityScreen(props: ScreenProps) {
 
   return (
     <View testID="screen-activity" class="flex-1 flex-col bg-background">
-      <View testID="activity-header" class={`flex-row flex-wrap items-center gap-2 border-b border-border px-4 ${mobile() ? "py-2" : "py-1.5"}`}>
-        <Mono size={mobile() ? "lg" : "base"} bold>{itemLabel(props.item)}</Mono>
+      <View testID="activity-header" class={`flex-row flex-wrap items-center gap-2 px-4 ${mobile() ? "py-2" : "py-2"}`}>
+        <Label size={mobile() ? "xl" : "lg"} tone="strong">{itemLabel(props.item)}</Label>
         <View class="flex-1" />
         <Menu
           testID="activity-project"
-          trigger={<Button testID="activity-project-button" label={`${project() ?? "All projects"} ▾`} size="sm" variant="outline" />}
+          trigger={<ActionButton testID="activity-project-button" label={project() ?? "All projects"} size="sm" kind="neutral" />}
           items={projectItems()}
           onSelect={(id) => project.set(id === ALL ? null : id)}
         />
         <Menu
           testID="activity-agent"
-          trigger={<Button testID="activity-agent-button" label={`${agent() ?? "All agents"} ▾`} size="sm" variant="outline" />}
+          trigger={<ActionButton testID="activity-agent-button" label={agent() ?? "All agents"} size="sm" kind="neutral" />}
           items={agentItems()}
           onSelect={(id) => agent.set(id === ALL ? null : id)}
         />
         <View class="flex-row gap-1">
           <Each of={FEED_KINDS}>
             {(k) => (
-              <Button
+              <ActionButton
                 testID={`activity-kind-${k().id}`}
-                label={`${kinds().includes(k().id) ? "✓ " : ""}${k().label}`}
+                label={k().label}
                 size="sm"
-                variant={kinds().includes(k().id) ? "secondary" : "ghost"}
+                kind={kinds().includes(k().id) ? "neutral" : "ghost"}
                 onPress={() => toggleKind(k().id)}
               />
             )}
@@ -135,17 +161,15 @@ export function ActivityScreen(props: ScreenProps) {
           <If
             when={filtered()}
             else={
-              <EmptyState
+              <Empty
                 testID="activity-empty"
-                glyph="✔"
                 title="Nothing needs you."
                 message={store.online() ? "Nothing has happened since you connected." : "Connect a machine to follow its activity."}
               />
             }
           >
-            <EmptyState
+            <Empty
               testID="activity-empty-filtered"
-              glyph="⌕"
               title="No matching activity."
               message="No event matches these filters."
               actionLabel="Show all"
@@ -154,12 +178,12 @@ export function ActivityScreen(props: ScreenProps) {
           </If>
         }
       >
-        <Scroll testID="activity-list" class="flex-1">
+        <Scroll testID="activity-list" class="flex-1 px-2">
           <Each of={groups()}>
             {(g) => (
-              <View class="flex-col">
-                <View testID={`activity-day-${g().label.toLowerCase().replace(/\s+/g, "-")}`} class="h-7 flex-row items-center bg-muted px-4">
-                  <Mono size="2xs" tone="muted" bold>{g().label}</Mono>
+              <View class="flex-col pb-2">
+                <View testID={`activity-day-${g().label.toLowerCase().replace(/\s+/g, "-")}`} class="h-7 flex-row items-center px-3">
+                  <Label size="xs" tone="faint">{g().label}</Label>
                 </View>
                 <Each of={g().items}>
                   {(i) => <FeedRow item={i()} mobile={mobile()} onPress={() => openItem(props, i())} />}
@@ -169,19 +193,19 @@ export function ActivityScreen(props: ScreenProps) {
           </Each>
         </Scroll>
       </If>
-      <View testID="activity-footer" class="h-8 flex-row items-center justify-center gap-2 border-t border-border px-4">
-        <Mono size="xs" tone="muted">since connect</Mono>
+      <View testID="activity-footer" class="h-8 flex-row items-center justify-center gap-2 border-t border-hairline px-4">
+        <Label size="sm" tone="faint">since connect</Label>
         <If when={feed.history() === "loaded"}>
-          <Mono size="xs" tone="muted">· task history from report</Mono>
+          <Label size="sm" tone="faint">· task history from report</Label>
         </If>
         <If when={feed.history() === "loading"}>
-          <Badge testID="activity-history-loading" label="loading history…" tone="muted" variant="outline" />
+          <Pill testID="activity-history-loading" label="loading history…" />
         </If>
         <If when={feed.history() === "error" || feed.history() === "none"}>
-          <Button testID="activity-load-history" label="Load task history" size="sm" variant="ghost" onPress={() => void feed.loadHistory()} />
+          <ActionButton testID="activity-load-history" label="Load task history" size="sm" kind="ghost" onPress={() => void feed.loadHistory()} />
         </If>
         <If when={feed.historyError()}>
-          <Mono testID="activity-history-error" size="xs" tone="error">{`report: ${feed.historyError()}`}</Mono>
+          <Label testID="activity-history-error" size="sm" tone="red">{`report: ${feed.historyError()}`}</Label>
         </If>
       </View>
     </View>

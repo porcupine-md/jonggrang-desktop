@@ -139,10 +139,10 @@ export function reviewRows(queue: ReviewQueue | null, fallback: readonly TaskSum
   return fallback.map((t) => ({ id: t.id, title: t.title, assignee: t.assignee ?? null, lanes: [] }));
 }
 
-/** A lane as text: `✔ code`, `◇ code · reviewer`, `◇ security · unclaimed`. */
+/** A lane as pill text (v3: no glyphs; approved lanes are a blue pill): `code approved · rev`, `security · unclaimed`. */
 export function laneLine(l: LaneStatus): string {
-  if (l.approved) return `✔ ${l.lane}${l.reviewer ? ` · ${l.reviewer}` : ""}`;
-  return `◇ ${l.lane} · ${l.reviewer ?? "unclaimed"}`;
+  if (l.approved) return `${l.lane} approved${l.reviewer ? ` · ${l.reviewer}` : ""}`;
+  return `${l.lane} · ${l.reviewer ?? "unclaimed"}`;
 }
 
 /** One status per agent strip row (tokens.md §6): the agent's pane (host

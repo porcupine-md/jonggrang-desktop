@@ -3,33 +3,32 @@
 // reviews, leases and a log of what changed since the screen opened. Live via
 // the store (ledger events re-fetch team_status). Actions go through confirm
 // dialogs; read-only mode hides them.
-import { cleanup, effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { cleanup, effect, Scroll, signal, untracked, View } from "nsh";
 import { Input } from "nsh/base";
 import type { Agent, Store } from "../../store";
 import {
-  Badge,
-  resolveAgentStatus,
+  ActionButton,
   BOARD_STATUS,
+  CardSheet,
   ConfirmDialog,
   type ConfirmSpec,
-  BottomSheet,
-  Button,
-  ContextMeter,
-  EmptyState,
-  harnessTone,
-  IconButton,
-  Mono,
-  SegmentedControl,
-  StatusGlyph,
-  TaskGlyph,
-  TaskRow,
+  HarnessIcon,
+  InsetCard,
+  Label,
+  Pill,
+  resolveAgentStatus,
+  StatusIndicator,
+  TabChip,
   TASK_STATUS,
-  TEXT_SIZE,
+  type TaskStatus,
+  v3Dimmed,
+  v3Status,
 } from "../../ui";
 import type { ScreenProps } from "../types";
 import * as A from "./actions";
 import { boardAgentStatus, counts, diffBoards, groupTasks, laneLine, LOG_MAX, progress, reviewRows, taskStatus, type GroupId, type LogEntry } from "./model";
 import { TaskDetail } from "./TaskDetail";
+import { Code, Empty, GROUP_TITLE, Segments, TaskMark, TONE_DOT } from "./v3";
 
 
 type Section = "tasks" | "agents" | "reviews" | "leases" | "log";
@@ -80,59 +79,55 @@ export function BoardScreen(props: ScreenProps) {
   const reviewers = () => store.reviewQueue()?.reviewers ?? [];
 
   const segments = () => [
-    { id: "tasks", label: "Tasks", badge: store.tasks().length },
-    { id: "agents", label: "Agents", badge: store.agents().length },
-    { id: "reviews", label: "Reviews", badge: reviews().length, badgeTone: reviews().length ? ("review" as const) : ("muted" as const) },
+    { id: "tasks", label: "Tasks", count: store.tasks().length },
+    { id: "agents", label: "Agents", count: store.agents().length },
+    { id: "reviews", label: "Reviews", count: reviews().length },
     { id: "leases", label: "Leases" },
     { id: "log", label: "Log" },
   ];
 
   // ------------------------------------------------------------ header
 
+  const pct = () => (prog().total ? Math.round((prog().done / prog().total) * 100) : 0);
+  const countLine = () =>
+    counts(store.tasks())
+      .filter((c) => c.n > 0)
+      .map((c) => `${c.n} ${TASK_STATUS[c.status].label}`)
+      .join(" · ");
+
   const header = (
-    <View testID="board-header" class="flex-col gap-2 border-b border-border px-3 py-2">
+    <View testID="board-header" class="flex-col gap-2 px-4 pb-2 pt-3">
       <View class="flex-row flex-wrap items-center gap-3">
-        <Text testID="board-title" class={`font-mono ${TEXT_SIZE.lg} font-semibold text-foreground`}>
+        <Label testID="board-title" size={mobile() ? "xl" : "lg"} tone="strong">
           {mobile() ? project() : `Board · ${project()}`}
-        </Text>
+        </Label>
         <View testID="board-progress" class="flex-row items-center gap-2" accessibilityLabel={`${prog().done} of ${prog().total} done`}>
-          <View class="h-2 w-24 flex-row overflow-hidden rounded-full bg-surface1">
-            <View class="h-full bg-status-ok" style={{ width: `${prog().total ? Math.round((prog().done / prog().total) * 100) : 0}%` }} />
+          <View class="h-1.5 w-24 flex-row overflow-hidden rounded-full bg-raised">
+            <View class="h-full bg-tone-green" style={{ width: `${pct()}%` }} />
           </View>
-          <Mono testID="board-progress-text" size="xs" tone="subtext">{`${prog().done}/${prog().total}`}</Mono>
+          <Label testID="board-progress-text" size="sm" tone="muted">{`${prog().done}/${prog().total}`}</Label>
         </View>
         <If when={!mobile()}>
-          <View testID="board-counts" class="flex-row gap-2">
-            <Each of={counts(store.tasks())}>
-              {(c) => <Mono size="xs" tone={TASK_STATUS[c().status].tone}>{`${TASK_STATUS[c().status].glyph}${c().n}`}</Mono>}
-            </Each>
-          </View>
+          <Label testID="board-counts" size="sm" tone="faint">{countLine()}</Label>
         </If>
         <View class="flex-1" />
         <If when={store.mode() === "read-only"}>
-          <Badge testID="board-readonly" label="read-only" tone="warn" />
+          <Pill testID="board-readonly" label="Read-only" />
         </If>
         <If when={store.canAct()}>
-          <Button testID="board-add-task" label="＋ Task" variant="primary" size={mobile() ? "md" : "sm"} onPress={() => run(A.addTask(store))} />
+          <ActionButton testID="board-add-task" label="New task" kind="primary" size={mobile() ? "lg" : "md"} onPress={() => run(A.addTask(store))} />
         </If>
       </View>
       <View class="flex-row flex-wrap items-center gap-2">
-        <SegmentedControl
-          testID="board-section"
-          label="Board section"
-          size={mobile() ? "lg" : "md"}
-          segments={segments()}
-          value={section()}
-          onChange={(id) => section.set(id as Section)}
-        />
+        <Segments testID="board-section" items={segments()} value={section()} touch={mobile()} onChange={(id) => section.set(id as Section)} />
         <If when={section() === "tasks"}>
           <Input
             testID="board-filter"
             value={query()}
-            placeholder="⌕ Filter id, title, agent, path"
+            placeholder="Filter by id, title, agent or path"
             accessibilityLabel="Filter tasks"
             onChange={(e) => query.set(e.value)}
-            class={`h-7 w-56 rounded-sm border border-input bg-background px-2 font-mono ${TEXT_SIZE.xs} text-foreground`}
+            class="h-7 w-60 rounded-[6px] bg-surface px-2 font-sans text-[13px] text-foreground"
           />
         </If>
       </View>
@@ -141,39 +136,61 @@ export function BoardScreen(props: ScreenProps) {
 
   // ------------------------------------------------------------ tasks
 
+  /** Muted second line of a task row: assignee · leased glob · after deps. */
+  const taskMeta = (t: { id: string; assignee?: string | null; deps?: string[] | null }) => {
+    const deps = (t.deps ?? []).filter((id) => depStatus(store, id) !== "done");
+    return [t.assignee ?? "", leasePrefix(store, t.id) ?? "", deps.length ? `after ${deps.join(", ")}` : ""].filter(Boolean).join(" · ");
+  };
+
   const taskList = (
-    <Scroll testID="board-tasks" class="flex-1">
+    <Scroll testID="board-tasks" class="flex-1 px-3">
       <If
         when={groups().length > 0}
-        else={<EmptyState testID="board-empty" glyph="▦" title={query() ? "No matching tasks" : "No tasks yet"} message={query() ? "Clear the filter to see every task." : "Add a task to get the team started."} />}
+        else={<Empty testID="board-empty" title={query() ? "No matching tasks" : "No tasks yet"} message={query() ? "Clear the filter to see every task." : "Add a task to get the team started."} />}
       >
         <Each of={groups()}>
           {(g) => (
-            <View testID={`board-group-${g().spec.id}`} class="flex-col">
-              <Button
+            <View testID={`board-group-${g().spec.id}`} class="flex-col gap-1.5 pb-4">
+              <View
                 testID={`board-group-${g().spec.id}-toggle`}
-                label={`${isOpen(g().spec.id, g().spec.collapsed) ? "▾" : "▸"} ${g().spec.label} · ${g().items.length}`}
-                variant="ghost"
-                size={mobile() ? "md" : "sm"}
+                role="button"
+                accessibilityLabel={`${GROUP_TITLE[g().spec.id]} ${g().items.length}`}
                 onPress={() => open.set({ ...open(), [g().spec.id]: !isOpen(g().spec.id, g().spec.collapsed) })}
-              />
+                class={`flex-row items-center gap-2 px-1 ${mobile() ? "h-9" : "h-6"}`}
+              >
+                <Label tone="muted" medium>{GROUP_TITLE[g().spec.id]}</Label>
+                <Label size="sm" tone="faint">{String(g().items.length)}</Label>
+                <View class="flex-1" />
+                <Label size="sm" tone="faint">{isOpen(g().spec.id, g().spec.collapsed) ? "Hide" : "Show"}</Label>
+              </View>
               <If when={isOpen(g().spec.id, g().spec.collapsed)}>
-                <Each of={g().items}>
-                  {(it) => (
-                    <TaskRow
-                      testID={`board-task-${it().task.id}`}
-                      id={it().task.id}
-                      title={it().task.title}
-                      status={it().status}
-                      assignee={it().task.assignee ?? undefined}
-                      prefix={leasePrefix(store, it().task.id)}
-                      deps={(it().task.deps ?? []).map((id) => ({ id, status: depStatus(store, id) }))}
-                      selected={selected() === it().task.id}
-                      chevron={mobile()}
-                      onPress={() => selected.set(it().task.id)}
-                    />
-                  )}
-                </Each>
+                <InsetCard>
+                  <Each of={g().items}>
+                    {(it) => (
+                      <View
+                        testID={`board-task-${it().task.id}`}
+                        role="button"
+                        accessibilityLabel={`${it().task.id} ${it().task.title}`}
+                        onPress={() => selected.set(it().task.id)}
+                        class={`flex-row items-center gap-3 px-3 ${mobile() ? "min-h-14 py-2" : "min-h-11 py-1.5"} ${selected() === it().task.id ? "bg-raised" : "hover:bg-raised"} ${it().status === "done" || it().status === "cancelled" ? "opacity-60" : ""}`}
+                      >
+                        <View class="flex-1 flex-col">
+                          <View class="flex-row items-center gap-2">
+                            <Code tone="faint">{it().task.id}</Code>
+                            <Label class="flex-1" tone="strong" medium truncate>{it().task.title}</Label>
+                          </View>
+                          <If when={taskMeta(it().task)}>
+                            <Label size="sm" tone="muted" truncate>{taskMeta(it().task)}</Label>
+                          </If>
+                        </View>
+                        <TaskMark status={it().status} />
+                        <If when={mobile()}>
+                          <Label tone="faint">›</Label>
+                        </If>
+                      </View>
+                    )}
+                  </Each>
+                </InsetCard>
               </If>
             </View>
           )}
@@ -184,110 +201,114 @@ export function BoardScreen(props: ScreenProps) {
 
   // ------------------------------------------------------------ agents
 
-  /** One status per agent (tokens.md §6): the pane's program status merged with team_status. */
+  /** One status per agent (tokens.md §0.4): the pane's program status merged with team_status. */
   const statusOf = (a: Agent) => boardAgentStatus(store.panes(), a);
+  /** The host's word when it agrees with the resolved status (`stopped`), else the table's label. */
+  const statusWord = (a: Agent) => (a.status && resolveAgentStatus(a.status) === statusOf(a) ? a.status : BOARD_STATUS[statusOf(a)].label);
 
   const agentRow = (a: () => Agent) => {
-    const st = () => statusOf(a());
+    const st = () => v3Status(statusOf(a()));
     return (
-      <View testID={`board-agent-${a().name}`} class="flex-row flex-wrap items-center gap-2 border-b border-border px-3 py-1.5">
-        <StatusGlyph status={st()} variant="board" />
-        <Button testID={`board-agent-${a().name}-open`} label={a().name} variant="ghost" size="sm" onPress={() => openAgent(a().name)} />
-        <If when={a().kind}>
-          <Badge label={a().kind!} tone={harnessTone(a().kind!)} />
-        </If>
+      <View testID={`board-agent-${a().name}`} class={`flex-row flex-wrap items-center gap-2 px-3 py-1.5 ${v3Dimmed(st()) ? "opacity-60" : ""}`}>
+        <HarnessIcon harness={a().kind ?? "agent"} />
+        <View testID={`board-agent-${a().name}-open`} role="button" accessibilityLabel={a().name} onPress={() => openAgent(a().name)}>
+          <Label tone="strong" medium>{a().name}</Label>
+        </View>
         <If when={a().role}>
-          <Mono size="xs" tone="muted">{a().role!}</Mono>
+          <Label size="sm" tone="faint">{a().role!}</Label>
         </If>
-        <Mono size="xs" tone={BOARD_STATUS[st()].tone}>{a().status && resolveAgentStatus(a().status) === st() ? a().status! : BOARD_STATUS[st()].label}</Mono>
         <If when={taskOf(a().name)}>
-          <Mono size="xs" tone="subtext">{`→ ${taskOf(a().name)}`}</Mono>
+          <Code tone="muted">{taskOf(a().name)!}</Code>
         </If>
+        <StatusIndicator status={st()} showIdle={false} />
+        <Label size="sm" tone="muted">{statusWord(a())}</Label>
         <View class="flex-1" />
         <If when={a().context_used != null}>
-          <ContextMeter used={a().context_used!} />
+          <Label size="sm" tone={a().context_used! >= 0.85 ? "amber" : "faint"}>{`${Math.round(a().context_used! * 100)}% context`}</Label>
         </If>
         <If when={store.canAct()}>
-          <Button testID={`board-agent-${a().name}-prompt`} label="Prompt…" variant="ghost" size="sm" onPress={() => run(A.promptAgent(store, a().name))} />
-          <Button testID={`board-agent-${a().name}-restart`} label="Restart" variant="ghost" size="sm" onPress={() => run(A.restartAgent(store, a().name))} />
-          <Button testID={`board-agent-${a().name}-stop`} label="Stop…" variant="ghost" size="sm" onPress={() => run(A.stopAgent(store, a().name, taskOf(a().name)))} />
+          <ActionButton testID={`board-agent-${a().name}-prompt`} label="Prompt…" kind="ghost" size="sm" onPress={() => run(A.promptAgent(store, a().name))} />
+          <ActionButton testID={`board-agent-${a().name}-restart`} label="Restart" kind="ghost" size="sm" onPress={() => run(A.restartAgent(store, a().name))} />
+          <ActionButton testID={`board-agent-${a().name}-stop`} label="Stop…" kind="danger" size="sm" onPress={() => run(A.stopAgent(store, a().name, taskOf(a().name)))} />
         </If>
       </View>
     );
   };
 
   const agentList = (
-    <Scroll testID="board-agents" class="flex-1">
+    <Scroll testID="board-agents" class="flex-1 px-3">
       <If when={store.canAct()}>
-        <View class="flex-row justify-end px-3 py-2">
-          <Button testID="board-add-agent" label="＋ Agent" variant="outline" size={mobile() ? "md" : "sm"} onPress={() => run(A.addAgent(store))} />
+        <View class="flex-row justify-end pb-2">
+          <ActionButton testID="board-add-agent" label="Add agent" kind="neutral" size={mobile() ? "lg" : "sm"} onPress={() => run(A.addAgent(store))} />
         </View>
       </If>
-      <If when={store.agents().length > 0} else={<EmptyState glyph="○" title="No agents" message="Start the team or add an agent." />}>
-        <Each of={store.agents()}>{(a) => agentRow(a)}</Each>
+      <If when={store.agents().length > 0} else={<Empty title="No agents" message="Start the team or add an agent." />}>
+        <InsetCard>
+          <Each of={store.agents()}>{(a) => agentRow(a)}</Each>
+        </InsetCard>
       </If>
     </Scroll>
   );
 
-  /** Desktop agents strip under the task list (README §5.3). */
+  /** Desktop agents strip under the task list (README §5.3): tab chips, no border box. */
   const agentStrip = (
-    <View testID="board-agent-strip" class="flex-row flex-wrap items-center gap-3 border-t border-border px-3 py-1.5">
-      <Mono size="xs" tone="muted">AGENTS</Mono>
+    <View testID="board-agent-strip" class="flex-row flex-wrap items-center gap-1 border-t border-hairline px-3 py-1.5">
+      <Label size="xs" tone="faint" class="pr-1">AGENTS</Label>
       <Each of={store.agents()}>
         {(a) => (
-          <Button
-            testID={`board-chip-${a().name}`}
-            label={`${BOARD_STATUS[statusOf(a())].glyph} ${a().name} ${a().kind ?? ""} ${a().context_used != null ? `${Math.round(a().context_used! * 100)}%` : ""}`.trim()}
-            variant="ghost"
-            size="sm"
-            onPress={() => openAgent(a().name)}
-          />
+          <TabChip testID={`board-chip-${a().name}`} label={a().name} harness={a().kind ?? undefined} status={v3Status(statusOf(a()))} onPress={() => openAgent(a().name)} />
         )}
       </Each>
       <View class="flex-1" />
       <If when={store.canAct()}>
-        <Button testID="board-strip-add-agent" label="＋ Agent" variant="outline" size="sm" onPress={() => run(A.addAgent(store))} />
+        <ActionButton testID="board-strip-add-agent" label="Add agent" kind="ghost" size="sm" onPress={() => run(A.addAgent(store))} />
       </If>
     </View>
   );
 
   // ------------------------------------------------------------ reviews, leases, log
 
+  const goTask = (id: string) => {
+    section.set("tasks");
+    selected.set(id);
+  };
+
   const reviewList = (
-    <Scroll testID="board-reviews" class="flex-1">
-      <If when={reviews().length > 0} else={<EmptyState glyph="◇" title="Nothing to review" message="Tasks awaiting approval show here." />}>
-        <Each of={reviews()} key={(r) => r.id}>
-          {(t) => (
-            <View testID={`board-review-${t().id}`} class="flex-row flex-wrap items-center gap-2 border-b border-border px-3 py-2">
-              <TaskGlyph status="approval" />
-              <Button label={t().id} variant="ghost" size="sm" onPress={() => { section.set("tasks"); selected.set(t().id); }} />
-              <Mono truncate class="flex-1">{t().title}</Mono>
-              <If when={t().assignee}>
-                <Mono size="xs" tone="agent">{t().assignee!}</Mono>
-              </If>
-              <Each of={t().lanes} key={(l) => l.lane}>
-                {(l) => (
-                  <Mono testID={`board-review-${t().id}-lane-${l().lane}`} size="xs" tone={l().approved ? "ok" : "review"}>{laneLine(l())}</Mono>
-                )}
-              </Each>
-              <If when={store.canAct()}>
-                <Button testID={`board-review-${t().id}-reject`} label="Reject…" variant="outline" size={mobile() ? "md" : "sm"} onPress={() => run(A.rejectTask(store, t().id))} />
-                <Button testID={`board-review-${t().id}-approve`} label="Approve" variant="primary" size={mobile() ? "md" : "sm"} onPress={() => run(A.approveTask(store, t().id))} />
-              </If>
-            </View>
-          )}
-        </Each>
+    <Scroll testID="board-reviews" class="flex-1 px-3">
+      <If when={reviews().length > 0} else={<Empty title="Nothing to review" message="Tasks awaiting approval show here." />}>
+        <InsetCard>
+          <Each of={reviews()} key={(r) => r.id}>
+            {(t) => (
+              <View testID={`board-review-${t().id}`} class="flex-row flex-wrap items-center gap-2 px-3 py-2">
+                <View role="button" accessibilityLabel={t().id} onPress={() => goTask(t().id)}>
+                  <Code tone="faint">{t().id}</Code>
+                </View>
+                <Label class="flex-1" tone="strong" medium truncate>{t().title}</Label>
+                <If when={t().assignee}>
+                  <Label size="sm" tone="muted">{t().assignee!}</Label>
+                </If>
+                <Each of={t().lanes} key={(l) => l.lane}>
+                  {(l) => <Pill testID={`board-review-${t().id}-lane-${l().lane}`} label={laneLine(l())} tone={l().approved ? "blue" : "neutral"} />}
+                </Each>
+                <If when={store.canAct()}>
+                  <ActionButton testID={`board-review-${t().id}-reject`} label="Reject…" kind="neutral" size={mobile() ? "lg" : "sm"} onPress={() => run(A.rejectTask(store, t().id))} />
+                  <ActionButton testID={`board-review-${t().id}-approve`} label="Approve" kind="primary" size={mobile() ? "lg" : "sm"} onPress={() => run(A.approveTask(store, t().id))} />
+                </If>
+              </View>
+            )}
+          </Each>
+        </InsetCard>
       </If>
       <If when={reviewers().length > 0}>
-        <View testID="board-reviewers" class="gap-1 px-3 py-2">
-          <Mono size="xs" tone="subtext" bold>REVIEWERS</Mono>
+        <View testID="board-reviewers" class="gap-1 px-1 py-3">
+          <Label size="xs" tone="faint">REVIEWERS</Label>
           <Each of={reviewers()} key={(r) => r.id}>
             {(r) => (
-              <View testID={`board-reviewer-${r().name}`} class="min-h-6 flex-row items-center gap-2">
-                <StatusGlyph status={resolveAgentStatus(null, r().status)} />
-                <Mono size="xs" tone="agent">{r().name}</Mono>
-                <Mono size="xs" tone="muted">{`lane ${r().lane}`}</Mono>
-                <Mono size="xs" tone="subtext" class="flex-1" truncate>{r().task ?? ""}</Mono>
+              <View testID={`board-reviewer-${r().name}`} class="min-h-7 flex-row items-center gap-2">
+                <Label tone="strong" medium>{r().name}</Label>
+                <StatusIndicator status={v3Status(resolveAgentStatus(null, r().status))} showIdle={false} />
+                <Label size="sm" tone="muted">{`${r().lane} lane`}</Label>
+                <Code tone="faint" class="flex-1" truncate>{r().task ?? ""}</Code>
               </View>
             )}
           </Each>
@@ -297,32 +318,36 @@ export function BoardScreen(props: ScreenProps) {
   );
 
   const leaseList = (
-    <Scroll testID="board-leases" class="flex-1">
-      <If when={(store.board()?.leases ?? []).length > 0} else={<EmptyState glyph="⚿" title="No leases" message="Files leased by running tasks show here." />}>
-        <Each of={store.board()?.leases ?? []}>
-          {(l) => (
-            <View testID={`board-lease-${l().glob}`} class="flex-row items-center gap-2 border-b border-border px-3 py-1.5">
-              <Mono truncate class="flex-1">{l().glob}</Mono>
-              <If when={l().task}>
-                <Button label={l().task!} variant="ghost" size="sm" onPress={() => { section.set("tasks"); selected.set(l().task!); }} />
-              </If>
-              <Mono size="xs" tone="agent">{l().holder ?? "—"}</Mono>
-            </View>
-          )}
-        </Each>
+    <Scroll testID="board-leases" class="flex-1 px-3">
+      <If when={(store.board()?.leases ?? []).length > 0} else={<Empty title="No leases" message="Files leased by running tasks show here." />}>
+        <InsetCard>
+          <Each of={store.board()?.leases ?? []}>
+            {(l) => (
+              <View testID={`board-lease-${l().glob}`} class="min-h-9 flex-row items-center gap-3 px-3">
+                <Code class="flex-1" truncate>{l().glob}</Code>
+                <If when={l().task}>
+                  <View role="button" accessibilityLabel={l().task!} onPress={() => goTask(l().task!)}>
+                    <Code tone="muted">{l().task!}</Code>
+                  </View>
+                </If>
+                <Label size="sm" tone="faint">{l().holder ?? "—"}</Label>
+              </View>
+            )}
+          </Each>
+        </InsetCard>
       </If>
     </Scroll>
   );
 
   const logList = (
-    <Scroll testID="board-log" class="flex-1">
-      <Mono size="xs" tone="muted" class="px-3 py-1">Changes seen since this board opened (the host has no event history call).</Mono>
-      <If when={log().length > 0} else={<EmptyState glyph="⟳" title="No changes yet" message="Task, agent and lease changes appear here as they happen." />}>
+    <Scroll testID="board-log" class="flex-1 px-3">
+      <Label size="sm" tone="faint" class="px-1 pb-2">Changes seen since this board opened (the host has no event history call).</Label>
+      <If when={log().length > 0} else={<Empty title="No changes yet" message="Task, agent and lease changes appear here as they happen." />}>
         <Each of={log()}>
           {(e) => (
-            <View testID="board-log-line" class="flex-row items-center gap-2 px-3 py-0.5">
-              <Mono size="xs" tone={e().status ? TASK_STATUS[e().status!].tone : "muted"}>{e().status ? TASK_STATUS[e().status!].glyph : "·"}</Mono>
-              <Mono size="xs" class="flex-1">{e().text}</Mono>
+            <View testID="board-log-line" class="min-h-6 flex-row items-center gap-3 px-1">
+              <View class={`h-[6px] w-[6px] rounded-full ${e().status ? TONE_DOT[TASK_STATUS[e().status!].tone] : "bg-faint"}`} />
+              <Label class="flex-1">{e().text}</Label>
             </View>
           )}
         </Each>
@@ -362,16 +387,16 @@ export function BoardScreen(props: ScreenProps) {
     <View testID="screen-board" class="flex-1 flex-col bg-background">
       <If
         when={store.board() !== null || store.online()}
-        else={<EmptyState testID="board-offline" glyph="▦" title="Board" message="Connect to a machine to see its project's board." />}
+        else={<Empty testID="board-offline" title="Board" message="Connect to a machine to see its project's board." />}
       >
         {header}
         <View class="flex-1 flex-row">
           <View class="flex-1 flex-col">{body()}</View>
           <If when={!mobile() && section() === "tasks" && selected() !== null}>
-            <View testID="board-detail-pane" class="w-80 flex-col gap-2 border-l border-border p-3">
+            <View testID="board-detail-pane" class="w-80 flex-col gap-2 bg-surface p-3">
               <View class="flex-row items-center">
-                <Mono size="xs" tone="muted" class="flex-1">TASK</Mono>
-                <IconButton testID="board-detail-close" icon="✕" label="Close task detail" size="sm" onPress={() => selected.set(null)} />
+                <Label size="xs" tone="faint" class="flex-1">TASK</Label>
+                <ActionButton testID="board-detail-close" label="Close" kind="ghost" size="sm" onPress={() => selected.set(null)} />
               </View>
               {detail(false)}
             </View>
@@ -379,9 +404,9 @@ export function BoardScreen(props: ScreenProps) {
         </View>
         <If when={!mobile() && section() === "tasks"}>{agentStrip}</If>
         <If when={mobile()}>
-          <BottomSheet testID="board-detail-sheet" open={selected() !== null} onClose={() => selected.set(null)} title={selected() ?? ""} detents={[{ fraction: 0.6 }, "large"] as any}>
+          <CardSheet testID="board-detail-sheet" open={selected() !== null} onClose={() => selected.set(null)} title={selected() ?? ""} detents={[{ fraction: 0.6 }, "large"] as any}>
             <If when={selected() !== null}>{detail(true)}</If>
-          </BottomSheet>
+          </CardSheet>
         </If>
       </If>
       <ConfirmDialog testID="board-dialog" spec={dialog()} onClose={() => dialog.set(null)} />
@@ -389,14 +414,14 @@ export function BoardScreen(props: ScreenProps) {
   );
 }
 
-/** `lease:<glob>` when a task holds a lease, shown in `warn` before the title. */
+/** The glob a task leases (or "N leases"), shown in the row meta. */
 function leasePrefix(store: Store, id: string): string | undefined {
   const l = (store.board()?.leases ?? []).filter((x) => x.task === id);
   if (!l.length) return undefined;
-  return l.length === 1 ? `⚿${l[0].glob}` : `⚿${l.length}`;
+  return l.length === 1 ? l[0].glob : `${l.length} leases`;
 }
 
-function depStatus(store: Store, id: string) {
+function depStatus(store: Store, id: string): TaskStatus {
   const t = store.tasks().find((x) => x.id === id);
   return t ? taskStatus(t, store.tasks()) : "queued";
 }

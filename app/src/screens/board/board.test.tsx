@@ -44,7 +44,7 @@ test("model: review rows from review_list, else the approval tasks; lane lines",
   };
   const rows = reviewRows(queue, [{ id: "x", title: "X", status: "approval" }]);
   expect(rows.map((r) => r.id)).toEqual(["a"]);
-  expect(rows[0].lanes.map(laneLine)).toEqual(["✔ code · rev", "◇ security · unclaimed"]);
+  expect(rows[0].lanes.map(laneLine)).toEqual(["code approved · rev", "security · unclaimed"]);
   expect(reviewRows(null, [{ id: "x", title: "X", status: "approval" }])).toEqual([{ id: "x", title: "X", assignee: null, lanes: [] }]);
 });
 
@@ -163,7 +163,7 @@ test("desktop: add task, filter, agents and reviews sections", async () => {
   expect(app.shows("id:board-review-api-auth")).toBe(true);
   // The queue comes from review_list: each approval shows its lanes (no reviewer on this team).
   await app.waitFor("id:board-review-api-auth-lane-code");
-  expect(app.texts("id:board-review-api-auth-lane-code").join(" ")).toContain("◇ code · unclaimed");
+  expect(app.texts("id:board-review-api-auth-lane-code").join(" ")).toContain("code · unclaimed");
   expect(app.shows("id:board-reviewers")).toBe(false);
   await app.press("id:board-section-leases");
   expect(app.texts("id:board-leases").join(" ")).toContain("src/login/**");
