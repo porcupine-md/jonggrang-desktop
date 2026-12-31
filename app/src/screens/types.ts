@@ -31,6 +31,9 @@ export interface ShellApi {
   inspect(item: NavItem | null): void;
   /** Opens the command palette (Cmd/Ctrl+K). */
   openPalette(): void;
+  /** Opens the settings sheet. Set only where the screen must draw the settings button
+   * itself (the mobile Machines root puts it beside its large title); else the shell does. */
+  openSettings?(): void;
 }
 
 /** Props of every screen entry component. */

@@ -1,5 +1,6 @@
 // Machines screens over the mock store (machines.entry.tsx).
 import { expect, open, test } from "nsh/test";
+import { activityLine, ago } from "./rows";
 
 const ENTRY = "./machines.entry.tsx";
 const joined = (app: { texts(s?: string | null): string[] }, sel: string) => app.texts(sel).join(" ");
@@ -38,6 +39,16 @@ test("lists saved machines, connects and shows projects as inset cards of agents
   expect(app.shows("id:screen-machine-page")).toBe(true);
   expect(app.shows("id:project-board")).toBe(true);
   expect(joined(app, "id:project-needs-you")).toContain("api-auth");
+  // Sentence-case section labels with counts ("Needs you 1", "Agents 3"), not upper case.
+  expect(joined(app, "id:project-needs-you-label")).toBe("Needs you");
+  expect(joined(app, "id:project-needs-you-count")).toBe("1");
+  expect(joined(app, "id:project-agents-label")).toBe("Agents");
+  expect(joined(app, "id:project-agents-count")).toBe("3");
+  expect(joined(app, "id:project-meta")).toContain("on devbox");
+  // Approve is the 28pt v3 primary button, not a tall one.
+  expect(app.layout("id:project-approve-api-auth")!.height).toBe(28);
+  // The column uses the full content width (no 760 cap at 1200 wide).
+  expect(app.layout("id:project-agents")!.width).toBeGreaterThan(1000);
   await app.press("id:project-agent-worker-1");
   expect(joined(app, "id:harness-current")).toBe("agent:devbox:app:worker-1");
 });
@@ -45,11 +56,23 @@ test("lists saved machines, connects and shows projects as inset cards of agents
 test("mobile home: the search opens the palette, ⊕ adds an agent to the current project", async () => {
   const app = await open(ENTRY, { width: 390, height: 844 });
   await app.press("id:harness-mobile");
+  // One header line: the large title with the settings gear beside it, no "+" button.
+  expect(joined(app, "id:machines-title")).toBe("Machines");
+  await app.press("id:mobile-settings");
+  expect(joined(app, "id:harness-settings")).toBe("1");
+  const title = app.layout("id:machines-title");
+  const gear = app.layout("id:mobile-settings");
+  expect(Math.abs(title!.y + title!.height / 2 - (gear!.y + gear!.height / 2))).toBeLessThan(4);
   await app.press("id:machines-search");
   expect(joined(app, "id:harness-palette")).toBe("1");
   await app.press("id:machine-devbox-connect");
   await app.waitFor("id:home-agent-app-worker-2");
   await app.press("id:project-app");
+  // Phone project page: the meta line is not cut to "on…", and Approve is sized to the row (28, not 44).
+  await app.waitFor("id:project-meta");
+  expect(joined(app, "id:project-meta")).toContain("on devbox · 3 agents");
+  expect(app.layout("id:project-meta")!.width).toBeGreaterThan(200);
+  expect(app.layout("id:project-approve-api-auth")!.height).toBe(28);
   await app.press("id:harness-home");
   await app.waitFor("id:project-app-add");
   await app.press("id:project-app-add");
@@ -205,4 +228,14 @@ test("forget asks first, then removes the machine; no machines shows pairing", a
   await app.press("id:machine-devbox-forget-yes");
   await app.waitFor("id:pairing");
   expect(app.shows("id:machine-devbox")).toBe(false);
+});
+
+test("agent rows end the activity line with the age (\" · 4m\")", () => {
+  const now = Date.parse("2027-01-01T12:00:00Z");
+  expect(ago(now - 4 * 60_000, now)).toBe("4m");
+  expect(ago(now - 10_000, now)).toBe("now");
+  expect(ago(now - 3 * 3600_000, now)).toBe("3h");
+  const line = { name: "worker-1", harness: "claude", task: "Login form", activity: "Editing src/login/Form.tsx", status: "working" as const, age: "4m", pane: null };
+  expect(activityLine(line)).toBe("Editing src/login/Form.tsx · 4m");
+  expect(activityLine({ ...line, activity: "" })).toBe("4m");
 });

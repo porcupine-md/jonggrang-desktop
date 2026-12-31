@@ -80,12 +80,16 @@ export function AgentLineRow(props: { line: AgentLine; last?: boolean; touch?: b
   );
 }
 
-/** A small grey section label with an optional right-side control (desktop pages). */
-export function SectionLabel(props: { title: string; trailing?: JSX.Element; testID?: string; children?: JSX.Element }) {
+/** A small grey section label in sentence case with an optional count ("Needs you 2") and right-side control. */
+export function SectionLabel(props: { title: string; count?: number; trailing?: JSX.Element; testID?: string; children?: JSX.Element }) {
   return (
     <View testID={props.testID} class="flex-col gap-1">
-      <View class="h-7 flex-row items-center justify-between">
-        <Label size="xs" tone="faint">{props.title.toUpperCase()}</Label>
+      <View class="h-7 flex-row items-center gap-1.5">
+        <Label testID={props.testID ? `${props.testID}-label` : undefined} size="sm" tone="muted" medium>{props.title}</Label>
+        <If when={props.count !== undefined}>
+          <Label testID={props.testID ? `${props.testID}-count` : undefined} size="sm" tone="faint">{String(props.count)}</Label>
+        </If>
+        <View class="flex-1" />
         {props.trailing}
       </View>
       {props.children}

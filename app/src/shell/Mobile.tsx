@@ -1,7 +1,8 @@
 // Mobile (< 640pt, design/previews/v3/mobile-01): a floating pill tab bar with
 // Inbox (badge) and Machines, each with its own NavStack; Board and Files are
 // reached from a project and open as pushed pages. Settings is a round button
-// at the top right of a tab's root page. An agent page (LivePane) draws its own
+// at the top right of a tab's root page (Machines draws it beside its title via
+// shell.openSettings). An agent page (LivePane) draws its own
 // v3 header (‹ back, title, page dots, pane grid), so it gets no page header
 // and no system header here; its ‹ calls shell.back, which pops this tab.
 import { signal, Text, View } from "nsh";
@@ -64,6 +65,9 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
   const needs = () => counts(props.store).needs;
   const done = () => toastCounts(props.store).done;
   const settings = signal(false);
+  // A tab root that draws the settings button beside its own large title (Machines) gets openSettings.
+  const rootShell: ShellApi = { ...props.shell, openSettings: () => settings.set(true) };
+  const ownsSettings = (route: NavItem) => route.kind === "view" && route.view === "machines";
   return (
     <View testID="mobile" class="flex-1 flex-col bg-background">
       <View class="flex-1">
@@ -86,8 +90,9 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
                     }
                     class="flex-1"
                   >
-                    <If when={index() === 0}>
-                      {/* A tab root: the screen draws its own large title; settings sits at the top right. */}
+                    <If when={index() === 0 && !ownsSettings(route)}>
+                      {/* A tab root: the screen draws its own large title; settings sits at the top right
+                          (Machines puts it beside its title itself, so there is no empty band above). */}
                       <View class="flex-row items-center justify-end px-4 pt-2">
                         <RoundButton testID="mobile-settings" label="Settings" onPress={() => settings.set(true)}>
                           <Text class={`${TEXT_SIZE.base} text-foreground`}>⚙</Text>
@@ -95,7 +100,7 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
                       </View>
                     </If>
                     <View testID="content" class="flex-1 flex-col pb-20">
-                      <ScreenHost store={props.store} shell={props.shell} item={route} />
+                      <ScreenHost store={props.store} shell={index() === 0 ? rootShell : props.shell} item={route} />
                     </View>
                   </NavPage>
                 )}

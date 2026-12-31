@@ -25,8 +25,8 @@ export function MachinePage(props: ScreenProps) {
 }
 
 const err = errorText;
-/** Page column: full width rows, readable on wide windows. */
-const COLUMN = "flex-col gap-5 px-6 py-5 max-w-[760px] w-full";
+/** Page column: the full content width, same side padding as the page header (phone: 16). */
+const column = (touch: boolean) => `flex-col gap-5 ${touch ? "px-4 py-4" : "px-6 py-5"} w-full`;
 /** A plain page row (no card): 32pt desktop, 44pt touch, hairline under it. */
 const rowClass = (touch: boolean) => `${touch ? "min-h-11" : "min-h-8"} flex-row items-center gap-2 border-b border-hairline`;
 
@@ -82,7 +82,7 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
         </If>
       </View>
       <Scroll class="flex-1">
-        <View class={COLUMN}>
+        <View class={column(touch())}>
           <If when={!saved()}>
             <Label tone="muted">{`${props.machine} is not paired.`}</Label>
           </If>
@@ -100,7 +100,7 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
                 </If>
               </SectionLabel>
             </If>
-            <SectionLabel title="Projects" testID="machine-page-projects">
+            <SectionLabel title="Projects" count={store.projects().length} testID="machine-page-projects">
               <If when={store.projects().length === 0}>
                 <Label size="sm" tone="muted">No projects on this machine yet.</Label>
               </If>
@@ -120,6 +120,7 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
               {(s) => (
                 <SectionLabel
                   title="Sessions"
+                  count={s().sessions.length}
                   testID="machine-page-sessions"
                   trailing={
                     <If when={manage()}>
@@ -211,24 +212,44 @@ function ProjectPage(props: ScreenProps & { project: string; machine: string | n
   const lines = () => agentLines(store, props.project);
   const error = signal<string | null>(null);
   const view = (v: "board" | "files" | "memory") => props.shell.open({ kind: "view", view: v, project: props.project });
+  const meta = () =>
+    [props.machine ? `on ${props.machine}` : null, info() ? projectMeta(store, info()!, lines().length) : null, info()?.path].filter(Boolean).join(" · ");
+  const Links = () => (
+    <View testID="project-links" class="flex-row items-center gap-1">
+      <If when={tasks().length > 0}>
+        <Label testID="project-progress" size="sm" tone="muted" class="mr-1">{`${done()}/${tasks().length} tasks`}</Label>
+      </If>
+      <TextLink testID="project-board" label="Board" onPress={() => view("board")} />
+      <TextLink testID="project-files" label="Files" onPress={() => view("files")} />
+      <TextLink testID="project-memory" label="Memory" onPress={() => view("memory")} />
+    </View>
+  );
 
   return (
     <View testID="project-page" class="flex-1 bg-background">
-      <View class="min-h-12 flex-row flex-wrap items-center gap-2 px-6 py-2">
-        <LetterAvatar name={props.project} size={20} />
-        <Label size="lg" tone="strong">{props.project}</Label>
-        <Label size="sm" tone="faint" class="flex-1" truncate>
-          {[props.machine ? `on ${props.machine}` : null, info() ? projectMeta(store, info()!, lines().length) : null, info()?.path].filter(Boolean).join(" · ")}
-        </Label>
-        <If when={tasks().length > 0}>
-          <Label testID="project-progress" size="sm" tone="muted">{`${done()}/${tasks().length} tasks`}</Label>
-        </If>
-        <TextLink testID="project-board" label="Board" onPress={() => view("board")} />
-        <TextLink testID="project-files" label="Files" onPress={() => view("files")} />
-        <TextLink testID="project-memory" label="Memory" onPress={() => view("memory")} />
-      </View>
+      {/* Desktop: one header line over the full-width column. Phone: name + meta, then the links on their own line (no "on…" truncation). */}
+      <If
+        when={touch()}
+        else={
+          <View class="min-h-12 flex-row items-center gap-2 border-b border-hairline px-6 py-2">
+            <LetterAvatar name={props.project} size={20} />
+            <Label size="lg" tone="strong">{props.project}</Label>
+            <Label testID="project-meta" size="sm" tone="faint" class="flex-1" truncate>{meta()}</Label>
+            <Links />
+          </View>
+        }
+      >
+        <View class="flex-col gap-1 border-b border-hairline px-4 py-2">
+          <View class="flex-row items-center gap-2">
+            <LetterAvatar name={props.project} size={20} />
+            <Label size="lg" tone="strong">{props.project}</Label>
+          </View>
+          <Label testID="project-meta" size="sm" tone="faint">{meta()}</Label>
+          <Links />
+        </View>
+      </If>
       <Scroll class="flex-1">
-        <View class={COLUMN}>
+        <View class={column(touch())}>
           <If when={!store.online()}>
             <Label tone="muted">Not connected: connect the machine to see this project.</Label>
           </If>
@@ -236,7 +257,7 @@ function ProjectPage(props: ScreenProps & { project: string; machine: string | n
             <Label size="sm" tone="muted">The team is not running on the host.</Label>
           </If>
           <If when={approvals().length > 0}>
-            <SectionLabel title="Needs you" testID="project-needs-you">
+            <SectionLabel title="Needs you" count={approvals().length} testID="project-needs-you">
               <Each of={approvals()} key={(t) => t.id}>
                 {(t) => (
                   <View testID={`project-approval-${t().id}`} class={rowClass(touch())}>
@@ -248,7 +269,7 @@ function ProjectPage(props: ScreenProps & { project: string; machine: string | n
                         testID={`project-approve-${t().id}`}
                         label="Approve"
                         kind="primary"
-                        size={touch() ? "lg" : "sm"}
+                        size="md"
                         busy={store.pending().includes(`reviewApprove:${t().id}`)}
                         onPress={() => store.reviewApprove(t().id).catch((e) => error.set(err(e)))}
                       />
@@ -258,7 +279,7 @@ function ProjectPage(props: ScreenProps & { project: string; machine: string | n
               </Each>
             </SectionLabel>
           </If>
-          <SectionLabel title="Agents" testID="project-agents">
+          <SectionLabel title="Agents" count={lines().length} testID="project-agents">
             <If when={lines().length === 0}>
               <Label size="sm" tone="muted">No agents.</Label>
             </If>

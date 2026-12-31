@@ -2,11 +2,12 @@
 // connected), v3 (design/previews/v3/mobile-01-machines.png): a large title and
 // the jump search, then per machine a header and, once connected, each project
 // as a section label over an inset card of agent rows. Unconnected machines are
-// a muted card. Pairing and forget live here too.
+// a muted card. Pairing (a link under the list) and forget live here too. On the
+// phone the settings gear sits beside the title (shell.openSettings).
 import { effect, Scroll, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { Machine, Project, Store } from "../../store";
-import { ActionButton, Banner, ConfirmDialog, type ConfirmSpec, InsetCard, Label, LetterAvatar, errorText } from "../../ui";
+import { ActionButton, Banner, ConfirmDialog, type ConfirmSpec, InsetCard, Label, LetterAvatar, RoundButton, TEXT_SIZE, errorText } from "../../ui";
 import type { ScreenProps, ShellApi } from "../types";
 import { connLine, day } from "./model";
 import { Pairing } from "./Pairing";
@@ -28,17 +29,13 @@ export function MachinesScreen(props: ScreenProps) {
     <View testID="screen-machines" class="flex-1 bg-background">
       <Scroll class="flex-1">
         <View class={`flex-col gap-3 px-4 pb-6 ${touch() ? "pt-4" : "pt-6"} ${touch() ? "" : "max-w-[720px] w-full self-center"}`}>
-          <View class="flex-row items-center justify-between">
+          {/* One line: the large title and (phone) the settings gear beside it; pairing a machine is a link under the list. */}
+          <View class="min-h-10 flex-row items-center justify-between">
             <Label testID="machines-title" size="title" tone="strong">Machines</Label>
-            <If when={store.machines().length > 0 && !pairing()}>
-              <BaseButton
-                testID="machines-pair"
-                accessibilityLabel="Pair a machine"
-                onPress={() => pairing.set(true)}
-                class="h-10 w-10 items-center justify-center rounded-full bg-raised hover:bg-surface1"
-              >
-                <Text class="font-sans text-[20px] leading-[24px] text-strong">+</Text>
-              </BaseButton>
+            <If when={props.shell.openSettings}>
+              <RoundButton testID="mobile-settings" label="Settings" onPress={() => props.shell.openSettings?.()}>
+                <Text class={`${TEXT_SIZE.base} text-foreground`}>⚙</Text>
+              </RoundButton>
             </If>
           </View>
           <BaseButton
@@ -62,6 +59,11 @@ export function MachinesScreen(props: ScreenProps) {
           <Each of={store.machines()} key={(m) => m.name}>
             {(m) => <MachineSection store={store} shell={props.shell} machine={m()} touch={touch()} />}
           </Each>
+          <If when={store.machines().length > 0 && !pairing()}>
+            <View class="flex-row pt-1">
+              <ActionButton testID="machines-pair" label="Pair a machine…" kind="ghost" size={touch() ? "lg" : "md"} onPress={() => pairing.set(true)} />
+            </View>
+          </If>
         </View>
       </Scroll>
     </View>

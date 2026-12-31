@@ -28,6 +28,7 @@ const oldHost = () => {
 };
 
 const palette = signal(0);
+const settings = signal(0);
 const current = signal<NavItem>({ kind: "view", view: "machines" });
 const layout = signal<LayoutClass>("desktop");
 const shell: ShellApi = {
@@ -36,14 +37,17 @@ const shell: ShellApi = {
   layout: () => layout(),
   inspect: () => {},
   openPalette: () => palette.set(palette() + 1),
+  // As the mobile shell gives a tab root: the screen draws the gear beside its title.
+  openSettings: () => settings.set(settings() + 1),
 };
 
 function Harness() {
   return (
     <View class="flex-1 bg-background">
-      <View class="h-6 flex-row gap-2">
+      <View class="min-h-6 flex-row flex-wrap gap-2">
         <Text testID="harness-current" class="text-foreground">{itemKey(current())}</Text>
         <Text testID="harness-palette" class="text-foreground">{String(palette())}</Text>
+        <Text testID="harness-settings" class="text-foreground">{String(settings())}</Text>
         <View testID="harness-mobile" role="button" onPress={() => layout.set(layout() === "mobile" ? "desktop" : "mobile")}>
           <Text class="text-foreground">{layout()}</Text>
         </View>
