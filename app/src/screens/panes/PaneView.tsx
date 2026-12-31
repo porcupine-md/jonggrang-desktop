@@ -12,13 +12,17 @@
 // would wrap them and break box drawing. The Terminal is therefore as wide as
 // the widest line (plus slack) inside a horizontal Scroll; the ⋯ menu's text
 // size and Fit, or a pinch, change the font size instead. It follows the end,
-// so the prompt stays in view. On desktop (`allowWrap`) the user may turn wrap
-// on: the Terminal then fills the pane and wraps only lines wider than it.
+// so the prompt stays in view. `allowWrap` lets the Terminal itself wrap at
+// the pane's width (lines continue at column 0; no longer used by the screens).
 //
-// Phone (`softWrap`): the source breaks plain lines at the visible width
-// (vt.ts wrapSegments), but rows drawn with box characters stay whole, so the
-// Terminal is as wide as the widest box row and scrolls sideways as one block
-// while the prose reads without scrolling.
+// Soft wrap (`softWrap`: the phone, and desktop panes unless ⋯ Wrap is off):
+// the source breaks plain lines at the visible width (vt.ts wrapRows), with
+// continuation rows indented under the text after the line's gutter, but rows
+// drawn with box characters stay whole. A box block wider than the pane is
+// drawn at a smaller font so it fits (boxFontSize, down to 70 %); one that
+// would need less keeps the size, and the Terminal is as wide as the widest
+// box row and scrolls sideways as one block while the prose reads without
+// scrolling.
 import { computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { Terminal, type TerminalPalette, type TerminalRef } from "nsh/base";
 import { TEXT_SIZE } from "../../ui";
@@ -84,10 +88,25 @@ export function fitFontSize(width: number, cols: number, base: number): number {
   return clamp(Math.floor((width / ((cols + SLACK_COLS) * CELL_EM * CELL_SLACK)) * 2) / 2, FONT_MIN, base);
 }
 
+/** The smallest font a box block is shrunk to (soft wrap): 70 % of the chosen size, in half points. */
+export function boxFontMin(size: number): number {
+  return Math.max(FONT_MIN, Math.round(size * 0.7 * 2) / 2);
+}
+
+/**
+ * Soft wrap: the font size that fits a box block of `cols` columns in `width`
+ * points. `size` when it fits already, or when it would need less than
+ * boxFontMin (then the block scrolls sideways at `size`).
+ */
+export function boxFontSize(width: number, cols: number, size: number): number {
+  const fit = fitFontSize(width, cols, size);
+  return fit >= size || fit < boxFontMin(size) ? size : fit;
+}
+
 /** Display choices shared by every pane view, kept while switching panes. */
 export const paneDisplay = {
-  /** Desktop only: wrap lines wider than the pane. */
-  wrap: signal(false),
+  /** Desktop: soft-wrap lines wider than the pane (on by default; off scrolls sideways). */
+  wrap: signal(true),
   /** Shrink the font so the widest line fits the pane. */
   fit: signal(false),
   /** Points added to the base font size (A−/A+, pinch). */
@@ -178,9 +197,13 @@ export function PaneView(props: PaneViewProps) {
   const base = () => props.fontSize ?? 13;
   const wrapping = () => !!props.allowWrap && paneDisplay.wrap();
   const fitting = () => paneDisplay.fit() && !wrapping() && room().w > 0;
-  const fontSize = computed(() =>
-    fitting() ? fitFontSize(room().w, cols(), base()) : clamp(base() + paneDisplay.step(), FONT_MIN, FONT_MAX),
-  );
+  const fontSize = computed(() => {
+    if (fitting()) return fitFontSize(room().w, cols(), base());
+    const size = clamp(base() + paneDisplay.step(), FONT_MIN, FONT_MAX);
+    // Soft wrap: a box block (a permission box) wider than the pane is drawn smaller so it fits,
+    // down to boxFontMin; a box that would need less than that keeps the size and scrolls.
+    return props.softWrap && !wrapping() && room().w > 0 ? boxFontSize(room().w, cols(), size) : size;
+  });
   /** Soft wrap: the columns the room shows at this font size (the Terminal may be wider, for box rows). */
   const wrapCols = computed(() =>
     props.softWrap && !wrapping() && room().w > 0 ? Math.max(MIN_COLS, Math.floor(room().w / (CELL_EM * CELL_SLACK * fontSize()))) : 0,

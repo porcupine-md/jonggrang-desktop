@@ -120,8 +120,21 @@ const BOX_EDGE = /^[\s│|]+|[\s│|]+$/g;
  */
 export function paneConfirm(text: string): PaneConfirm | null {
   const yn = yesNoPrompt(text);
-  if (yn) return { question: yn, yes: "y", no: "n", noHint: "No sends n", ...yesNoSubject(yn) };
-  const lines = text.replace(/\s+$/, "").split("\n").slice(-14);
+  if (yn) {
+    // A `(y/n)` line right under Claude Code's menu box: the box says more (description,
+    // Always allow), so answer through the menu and keep the short line as the question.
+    const above = text.replace(/\s+$/, "").split("\n").slice(0, -1);
+    const end = above.filter((l) => l.trim()).pop() ?? "";
+    const menu = /^\s*[╰└]/.test(end) || MENU_OPTION.test(end) ? menuConfirm(above) : null;
+    if (menu) return { ...menu, question: yn };
+    return { question: yn, yes: "y", no: "n", noHint: "No sends n", ...yesNoSubject(yn) };
+  }
+  return menuConfirm(text.replace(/\s+$/, "").split("\n"));
+}
+
+/** Claude Code's numbered menu in the last lines (see paneConfirm). */
+function menuConfirm(all: string[]): PaneConfirm | null {
+  const lines = all.slice(-14);
   let qi = -1;
   for (let i = lines.length - 1; i >= 0; i--) {
     if (/\bDo you want to\b.*\?/.test(lines[i])) {
@@ -162,6 +175,12 @@ export function paneConfirm(text: string): PaneConfirm | null {
     always: always ? { key: always.key, label: what ? `Always allow ${what[1]}` : "Always allow" } : undefined,
     noHint: "No sends esc",
   };
+}
+
+/** A path with the home directory as `~` (`/home/me/code/app` → `~/code/app`). The host does not
+ * report its home directory, so this goes by the usual home roots. */
+export function tildePath(path: string): string {
+  return path.replace(/^(?:\/home\/[^/]+|\/Users\/[^/]+|\/root)(?=\/|$)/, "~");
 }
 
 /** The panes of the same host tab as `pane` (mobile swipe and pane map). */

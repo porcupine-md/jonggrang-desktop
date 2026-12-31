@@ -38,7 +38,8 @@ const WORKER1_ASK =
     "│                                                              │",
     "│ Do you want to proceed?                                      │",
     "│ ❯ 1. Yes                                                     │",
-    "│   2. No, and tell Claude what to do differently (esc)        │",
+    "│   2. Yes, and don't ask again for rm commands in this project│",
+    "│   3. No, and tell Claude what to do differently (esc)        │",
     "╰──────────────────────────────────────────────────────────────╯",
   ) + "Allow Bash(rm src/login/__snapshots__/Form.test.tsx.snap)? (y/n)\n";
 

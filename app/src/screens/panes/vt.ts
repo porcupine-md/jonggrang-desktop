@@ -68,17 +68,20 @@ const blankLine = (cols: number, s: Style = PLAIN): Line => Array.from({ length:
 
 /**
  * The 16 ANSI colours (8 normal, then bright) as theme tokens
- * (docs/design/tokens.md), Catppuccin's terminal mapping: black/white are
- * surfaces in dark and text tones in light, magenta is `review` (mauve), cyan
- * `agent-name` (teal).
+ * (docs/design/tokens.md). The normal red / green / yellow / blue / cyan are
+ * the v3 tones (`tone-red` …), as the v3 mockups draw diffs and prompts: the
+ * Catppuccin pastels (`err`, `ok` …) read as near-white on the dark surface,
+ * so a green `+` diff line looked untinted. The bright colours keep the
+ * pastels. Black/white are surfaces in dark and text tones in light, magenta
+ * is `review` (mauve).
  */
 export const ANSI_TOKENS: Record<"dark" | "light", readonly string[]> = {
   dark: [
-    "surface1", "err", "ok", "warn", "info", "review", "agent-name", "subtext",
+    "surface1", "tone-red", "tone-green", "tone-amber", "tone-blue", "review", "tone-teal", "subtext",
     "muted-foreground", "err", "ok", "warn", "info", "review", "agent-name", "foreground",
   ],
   light: [
-    "subtext", "err", "ok", "warn", "info", "review", "agent-name", "surface1",
+    "subtext", "tone-red", "tone-green", "tone-amber", "tone-blue", "review", "tone-teal", "surface1",
     "muted-foreground", "err", "ok", "warn", "info", "review", "agent-name", "surface0",
   ],
 };
@@ -255,21 +258,42 @@ export function isBoxRow(cells: CellLike[], width = cells.length): boolean {
 }
 
 /**
- * Soft wrap (phone): the cell ranges [start, end) a line is shown as, each
- * at most `wrap` columns. Breaks at the last space that leaves a row at least
- * a third full (the space is dropped), else mid-word, never inside a wide
- * character. Box rows stay one row; a bare rule is cut to `wrap`.
- * `width` is the line's width without trailing blanks.
+ * A line's gutter: leading blanks plus a line number with its `|` / `±`
+ * (`  22 +   code`, `  48|   code`) or a bullet (`⏺ `, `  ⎿  `, `- `).
+ * Its characters are all one cell wide, so its length is its cells.
  */
-export function wrapSegments(cells: CellLike[], width: number, wrap: number): [number, number][] {
+const GUTTER = /^ *(?:\d+ *[|│]? *[+-]? +|[⏺●⎿•✻*+>❯›-] +)?/;
+
+/**
+ * Columns a wrapped line's continuation rows are indented by: under the text
+ * after its gutter (see GUTTER), never more than half of `wrap`.
+ */
+export function hangIndent(cells: CellLike[], width: number, wrap: number): number {
+  let head = "";
+  for (let i = 0; i < Math.min(width, 32); i++) head += cells[i].ch || "\0";
+  const n = GUTTER.exec(head)![0].length;
+  return n >= width ? 0 : Math.min(n, Math.floor(wrap / 2));
+}
+
+/**
+ * Soft wrap: the cell ranges [start, end) a line is shown as. The first row
+ * is at most `wrap` columns, the rest `wrap - hang` (they are drawn after
+ * `hang` spaces: a hanging indent, see hangIndent). Breaks at the last space
+ * that leaves a row at least a third full (the space is dropped), else
+ * mid-word, never inside a wide character. Box rows stay one row; a bare rule
+ * is cut to `wrap`. `width` is the line's width without trailing blanks.
+ */
+export function wrapSegments(cells: CellLike[], width: number, wrap: number, hang = 0): [number, number][] {
   if (wrap <= 0 || width <= wrap) return [[0, width]];
   if (isRule(cells, width)) return [[0, wrap]];
   if (isBoxRow(cells, width)) return [[0, width]];
   const out: [number, number][] = [];
-  const least = Math.floor(wrap / 3);
+  hang = Math.max(0, Math.min(hang, wrap - 1));
   let s = 0;
-  while (width - s > wrap) {
-    let e = s + wrap;
+  let room = wrap;
+  while (width - s > room) {
+    const least = Math.floor(room / 3);
+    let e = s + room;
     let b = e;
     while (b > s + least && cells[b].ch !== " ") b--;
     if (b > s + least) {
@@ -280,21 +304,28 @@ export function wrapSegments(cells: CellLike[], width: number, wrap: number): [n
       out.push([s, e]);
       s = e;
     }
+    room = wrap - hang;
   }
   out.push([s, width]);
   return out;
 }
 
-/** Plain text soft-wrapped to `wrap` columns (see wrapSegments). */
+/** A line's soft-wrap rows with their hanging indent (see wrapSegments, hangIndent). */
+export function wrapRows(cells: CellLike[], width: number, wrap: number): { segs: [number, number][]; hang: number } {
+  if (wrap <= 0 || width <= wrap) return { segs: [[0, width]], hang: 0 };
+  const hang = hangIndent(cells, width, wrap);
+  return { segs: wrapSegments(cells, width, wrap, hang), hang };
+}
+
+/** Plain text soft-wrapped to `wrap` columns, continuation rows under the text (see wrapRows). */
 export function softWrapText(text: string, wrap: number): string {
   if (wrap <= 0) return text;
   return text
     .split("\n")
     .map((line) => {
       const cells = textCells(line.replace(/\s+$/, ""));
-      return wrapSegments(cells, cells.length, wrap)
-        .map(([a, b]) => cells.slice(a, b).map((c) => c.ch).join(""))
-        .join("\n");
+      const { segs, hang } = wrapRows(cells, cells.length, wrap);
+      return segs.map(([a, b], k) => (k ? " ".repeat(hang) : "") + cells.slice(a, b).map((c) => c.ch).join("")).join("\n");
     })
     .join("\n");
 }
@@ -814,16 +845,18 @@ export class TerminalRenderer {
   render(term: TermSink, vt: VtScreen, view: { cols: number; rows: number }, force = false, wrap = 0): void {
     const lines = vt.lines();
     // Rows to write: a host line each, or (soft wrap) its wrapSegments.
-    const segs = lines.map((l): [number, number][] => (wrap > 0 ? wrapSegments(l, lineWidth(l), wrap) : [[0, l.length]]));
+    const rows = lines.map((l) => (wrap > 0 ? wrapRows(l, lineWidth(l), wrap) : { segs: [[0, l.length]] as [number, number][], hang: 0 }));
+    const segs = rows.map((r) => r.segs);
     const next: string[] = [];
     const starts: number[] = [];
     let need = wrap > 0 ? 0 : vt.cols;
     lines.forEach((l, i) => {
       starts.push(next.length);
-      for (const [a, b] of segs[i]) {
-        next.push(renderCells(l, a, b));
-        if (wrap > 0) need = Math.max(need, b - a);
-      }
+      const pad = " ".repeat(rows[i].hang);
+      segs[i].forEach(([a, b], k) => {
+        next.push((k ? pad : "") + renderCells(l, a, b));
+        if (wrap > 0) need = Math.max(need, b - a + (k ? rows[i].hang : 0));
+      });
     });
     const viewRows = Math.max(1, view.rows);
     const canPatch = !force && this.screen === vt && wrap === this.wrap && view.cols >= need && this.written.length > 0;
@@ -861,7 +894,8 @@ export class TerminalRenderer {
       const ls = segs[line];
       let k = 0;
       while (k + 1 < ls.length && ls[k + 1][0] <= x) k++;
-      out += this.moveTo(starts[line] + k, viewRows) + `\x1b[${Math.max(0, x - ls[k][0]) + 1}G`;
+      const indent = k ? rows[line].hang : 0;
+      out += this.moveTo(starts[line] + k, viewRows) + `\x1b[${Math.max(0, x - ls[k][0]) + indent + 1}G`;
     } else if (next.length) {
       const line = Math.min(vt.cursorLine(), next.length - 1);
       if (view.cols >= vt.cols) out += this.moveTo(line, viewRows) + `\x1b[${vt.cursor.x + 1}G`;

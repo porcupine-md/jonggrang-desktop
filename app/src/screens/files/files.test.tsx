@@ -2,6 +2,7 @@
 import { expect, open, test } from "nsh/test";
 import { buildTree, errorInfo, globBase, globMatch, groupChanges, hunkRows, isDirty, mergeChanges, orderChanges, orderedGroups, parseDiff, patchHunks, porcelainStatus, splitRows, statusEntries, toMemoryNodes } from "./model";
 import { WORKING_DIFF } from "./fixtures";
+import { codeIndent } from "./parts";
 
 const ENTRY = "./files.entry.tsx";
 
@@ -47,6 +48,13 @@ test("git model: porcelain, status entries, hunk rows, error codes", () => {
   expect(errorInfo(new Error("[confirm_denied] the user said no")).code).toBe("confirm_denied");
   expect(errorInfo(new Error("confirm_timeout: git_commit: nobody answered")).message).toBe("nobody answered");
   expect(errorInfo(new Error("unsupported: unknown tool: grep")).code).toBe("unsupported");
+});
+
+test("diff code: a wrapped row hangs under its indent", () => {
+  expect(codeIndent("    const x = 1;")).toEqual({ cols: 4, rest: "const x = 1;" });
+  expect(codeIndent("\t  y")).toEqual({ cols: 6, rest: "y" });
+  expect(codeIndent("plain")).toEqual({ cols: 0, rest: "plain" });
+  expect(codeIndent("   ")).toEqual({ cols: 0, rest: "   " });
 });
 
 test("v3 model: glob match, grouping per task, hunks, split rows", () => {
@@ -242,6 +250,11 @@ test("phone: own header, changes card, continuous diff, prev/next, commit sheet,
   await app.press("id:change-NOTES-txt");
   await app.waitUntil(() => app.texts("id:diff-pos").join(" ").includes("4 of 4"));
   await app.waitFor("id:mobile-diff-body-src-login-Form-tsx-lines-hunk-0");
+  // The hunk header wraps inside the phone instead of being cut.
+  const hunk = app.layout("id:mobile-diff-body-src-login-Form-tsx-lines-hunk-0")!;
+  const hunkText = app.layout("id:mobile-diff-body-src-login-Form-tsx-lines-hunk-0-text")!;
+  expect(hunkText.x + hunkText.width).toBeLessThanOrEqual(hunk.x + hunk.width + 0.5);
+  expect(hunk.height).toBeGreaterThanOrEqual(hunkText.height);
   // ⋯ → Commit… opens the sheet with the staging controls.
   await app.press("id:files-more");
   await app.press("text:Commit…");

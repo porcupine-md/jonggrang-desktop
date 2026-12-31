@@ -3,7 +3,7 @@
 import { expect, open, test } from "nsh/test";
 import { CLAUDE_COLS, CLAUDE_TEXT } from "./fixtures";
 import { CLAUDE_MENU } from "./fixtures";
-import { coalesce, paneConfirm, parseTerminalData, resolvePane, taskOf, yesNoPrompt } from "./model";
+import { coalesce, paneConfirm, parseTerminalData, resolvePane, taskOf, tildePath, yesNoPrompt } from "./model";
 import { contentCols, fitFontSize, lineCols } from "./PaneView";
 import { softWrapText, TerminalRenderer, textCells, unwrappedCols, VtScreen, wrapSegments } from "./vt";
 import { columnPanes, MIN_PANE_ROWS, openCount, PANE_HEADER_H } from "../../shell/HostLayout";
@@ -46,6 +46,15 @@ test("confirms: a (y/n) line, or Claude Code's numbered menu with its keys", () 
   const two = paneConfirm("Do you want to make this edit?\n❯ 1. Yes\n  2. No, tell Claude\n")!;
   expect(two.always).toBe(undefined);
   expect(two.yes).toBe("1");
+  // A (y/n) line under the menu box (the demo host): the box's details and Always allow, the short question.
+  const both = paneConfirm(`${CLAUDE_MENU.replace(/\s+$/, "")}\nAllow Bash(rm -rf target/)? (y/n)\n`)!;
+  expect(both.question).toBe("Allow Bash(rm -rf target/)? (y/n)");
+  expect(both.detail).toBe("Clear the stale build cache before re-running");
+  expect(both.always?.label).toBe("Always allow rm");
+  expect(both.noHint).toBe("No sends esc");
+  expect(both.no).toBe("esc");
+  // An older menu further up, with output since: only the (y/n) line counts.
+  expect(paneConfirm(`${CLAUDE_MENU}  ⎿  done\nAllow edit? (y/n)\n`)!.noHint).toBe("No sends n");
   expect(paneConfirm("Do you want to proceed?\nmaybe later\n")).toBe(null);
   expect(paneConfirm("all done\n")).toBe(null);
 });
@@ -66,6 +75,10 @@ test("model: pane and task resolution", () => {
   ];
   expect(taskOf(tasks, "w")?.id).toBe("b");
   expect(taskOf(tasks, "nobody")).toBe(null);
+  // Pane headers show the home directory as ~.
+  expect(tildePath("/home/me/code/app")).toBe("~/code/app");
+  expect(tildePath("/Users/ann")).toBe("~");
+  expect(tildePath("/homework/x")).toBe("/homework/x");
 });
 
 test("desktop: one-line header, inline confirm, ⋯ approve / esc, composer, split", async () => {
@@ -384,19 +397,26 @@ test("phone: wide Claude Code output soft-wraps; box rows scroll sideways; A−/
   await menu("larger"); // back to the default step for later tests
 });
 
-test("desktop: no wrap by default; Wrap fits the grid to a narrower pane", async () => {
+test("desktop: soft wrap by default; ⋯ Wrap off scrolls sideways", async () => {
   const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
   await app.waitFor("id:agent-tools");
   await app.press("id:ctl-claude");
-  await app.waitUntil(() => (grid(app)?.cols ?? 0) >= CLAUDE_COLS);
-  expect(grid(app)!.mode).toBe("scroll");
-  // A pane narrower than the content: wrap on (⋯) → the grid is the pane's width.
+  await app.waitUntil(() => (grid(app)?.need ?? 0) >= CLAUDE_COLS);
+  expect(grid(app)!.mode).toBe("soft");
+  expect(grid(app)!.font).toBe(13);
+  // Narrower: the 120-column welcome box is drawn smaller so it fits the pane.
   await app.setViewport(700, 800);
-  await app.waitFor("id:action-more");
-  await desktopMenu(app, "wrap");
-  await app.waitUntil(() => grid(app)?.mode === "wrap" && (grid(app)?.cols ?? 999) < CLAUDE_COLS);
+  await app.waitUntil(() => (grid(app)?.font ?? 13) < 13);
+  expect(grid(app)!.font).toBeGreaterThanOrEqual(9);
+  expect(app.layout("id:pane-terminal")!.width).toBeLessThanOrEqual(app.layout("id:pane-room")!.width + 0.5);
+  // Much narrower: the box would need less than 70 %, so it keeps 13 pt and scrolls; plain lines wrap.
+  await app.setViewport(660, 800);
+  await app.waitUntil(() => grid(app)?.font === 13 && +app.texts("id:pane-softwrap").join("") < CLAUDE_COLS);
+  // Wrap off (⋯): one long row per line, in a horizontal scroll.
   await desktopMenu(app, "wrap");
   await app.waitUntil(() => grid(app)?.mode === "scroll" && (grid(app)?.cols ?? 0) >= CLAUDE_COLS);
+  await desktopMenu(app, "wrap");
+  await app.waitUntil(() => grid(app)?.mode === "soft");
 });
 
 test("desktop: the header is one 28 pt line; the confirm is inside it, never over the terminal", async () => {
@@ -433,8 +453,10 @@ test("stream: live pane over the stream, marked seen, older output paged in", as
   expect(log).toContain('paneStream(["w1:p2",1000])');
   expect(log).toContain('markSeen([{"pane":"w1:p2"}])');
   expect(log).not.toContain('paneRead(["w1:p2"');
-  // Host width: the grid is the host's 120 columns.
+  // Wrap off: the grid is the host's 120 columns.
+  await desktopMenu(app, "wrap");
   await app.waitUntil(() => grid(app)?.need === 120);
+  await desktopMenu(app, "wrap");
   // Live output reaches the view without polling.
   await app.press("id:ctl-text");
   await app.waitUntil(() => app.texts("id:pane-last").join("").includes("all tests pass"));

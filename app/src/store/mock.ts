@@ -382,7 +382,7 @@ export class MockBackend implements Backend {
     delete boards[project];
   }
 
-  /** Demo: answers a pending permission prompt in `pane` with y (true) or n/esc (false). */
+  /** Demo: answers a pending permission prompt in `pane` with y / 1 / 2 (true) or n / esc / 3 (false). */
   private answerPrompt(pane: string, yes: boolean): void {
     const p = this.data.extras?.prompts[pane];
     if (!p) return;
@@ -394,7 +394,7 @@ export class MockBackend implements Backend {
   /** Demo: a y/n/esc answer in keys or sent text. */
   private promptAnswer(input: string): boolean | null {
     const k = input.trim().toLowerCase();
-    if (k === "y" || k === "yes" || k === "1" || k === "enter") return true;
+    if (k === "y" || k === "yes" || k === "1" || k === "2" || k === "enter") return true;
     if (k === "n" || k === "no" || k === "esc" || k === "escape" || k === "3") return false;
     return null;
   }

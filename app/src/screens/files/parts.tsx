@@ -115,10 +115,38 @@ const sign = (r: DiffRow) => (r.kind === "add" ? "+" : r.kind === "remove" ? "-"
 const signTone = (r: DiffRow) => (r.kind === "add" ? "text-tone-green" : r.kind === "remove" ? "text-tone-red" : "text-faint");
 const num = (n: number | null) => (n === null ? "" : String(n));
 
+/** The hunk header wraps rather than losing its end (`@@ … @@ export function LoginForm() {`). */
 function HunkHeader(props: { header: string; testID: string }) {
   return (
-    <View testID={props.testID} class="flex-row items-center px-3 h-6 bg-surface border-y border-hairline">
-      <Text class={`${CODE} text-tone-blue line-clamp-1`}>{props.header}</Text>
+    <View testID={props.testID} class="flex-row items-center px-3 min-h-6 bg-surface border-y border-hairline">
+      <Text testID={`${props.testID}-text`} class={`flex-1 ${CODE} text-tone-blue`}>{props.header}</Text>
+    </View>
+  );
+}
+
+/** A cell of the 12 pt mono code font (JetBrains Mono: 0.6 em). */
+const CODE_CELL = 12 * 0.6;
+/** Columns a tab takes in the diff. */
+const TAB_COLS = 4;
+
+/** A code line's leading whitespace in columns, and the rest (a wrapped line hangs under the rest). */
+export function codeIndent(text: string): { cols: number; rest: string } {
+  const lead = /^[ \t]*/.exec(text)![0];
+  if (lead.length === text.length) return { cols: 0, rest: text };
+  let cols = 0;
+  for (const ch of lead) cols += ch === "\t" ? TAB_COLS - (cols % TAB_COLS) : 1;
+  return { cols, rest: text.slice(lead.length) };
+}
+
+/** A diff row's code: its indent as a fixed gap, so wrapped rows continue under the code, not the gutter. */
+function CodeText(props: { text: string; tone: string }) {
+  const ind = () => codeIndent(props.text);
+  return (
+    <View class="flex-1 flex-row">
+      <If when={ind().cols > 0}>
+        <View style={{ width: ind().cols * CODE_CELL }} />
+      </If>
+      <Text class={`flex-1 ${CODE} ${props.tone}`}>{ind().rest}</Text>
     </View>
   );
 }
@@ -129,7 +157,7 @@ function UnifiedRow(props: { row: DiffRow; compact?: boolean }) {
       <Text class={`${props.compact ? "w-7" : "w-12"} text-right pr-2 ${CODE} text-faint`}>{num(props.row.oldNo)}</Text>
       <Text class={`${props.compact ? "w-7" : "w-12"} text-right pr-2 ${CODE} text-faint`}>{num(props.row.newNo)}</Text>
       <Text class={`w-4 ${CODE} ${signTone(props.row)}`}>{sign(props.row)}</Text>
-      <Text class={`flex-1 ${CODE} ${props.row.kind === "meta" ? "text-muted-foreground" : "text-foreground"}`}>{props.row.text}</Text>
+      <CodeText text={props.row.text} tone={props.row.kind === "meta" ? "text-muted-foreground" : "text-foreground"} />
     </View>
   );
 }
@@ -140,7 +168,7 @@ function SplitSide(props: { row: DiffRow | null; side: "left" | "right" }) {
     <View class={`flex-1 flex-row pr-4 ${rowBg(props.row)} ${props.side === "left" ? "border-r border-hairline" : ""}`}>
       <Text class={`w-12 text-right pr-2 ${CODE} text-faint`}>{num(no())}</Text>
       <Text class={`w-4 ${CODE} ${props.row ? signTone(props.row) : "text-faint"}`}>{props.row ? sign(props.row) : " "}</Text>
-      <Text class={`flex-1 ${CODE} text-foreground`}>{props.row?.text ?? ""}</Text>
+      <CodeText text={props.row?.text ?? ""} tone="text-foreground" />
     </View>
   );
 }

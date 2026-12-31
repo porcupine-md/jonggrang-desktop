@@ -25,7 +25,7 @@ import {
 import type { NavItem } from "../types";
 import type { PaneHostApi } from "./index";
 import type { PaneController } from "./controller";
-import { paneItem, paneLabel, stopSpec } from "./model";
+import { paneItem, paneLabel, stopSpec, tildePath } from "./model";
 import { HeaderButton } from "./PaneIcons";
 import { createPaneTools, paneDisplay, PaneView } from "./PaneView";
 
@@ -54,7 +54,7 @@ export function AgentView(props: AgentViewProps) {
     if (t) parts.push(t.title);
     else if (c.isAgent()) parts.push("no task");
     const cwd = c.pane()?.cwd ?? (!c.isAgent() ? c.pane()?.title : null);
-    if (cwd) parts.push(cwd);
+    if (cwd) parts.push(tildePath(cwd));
     return parts.join(" · ");
   };
   const splitTargets = (): MenuEntry[] =>
@@ -75,7 +75,7 @@ export function AgentView(props: AgentViewProps) {
       const display: MenuEntry[] = [
         { id: "smaller", label: "Smaller Text", disabled: !t.canShrink() },
         { id: "larger", label: "Larger Text", disabled: !t.canGrow() },
-        { id: "fit", label: "Fit Width", checked: t.fitting(), disabled: t.wrapping() },
+        { id: "fit", label: "Fit Width", checked: t.fitting() },
         { id: "wrap", label: "Wrap Long Lines", checked: paneDisplay.wrap() },
       ];
       if (c.feed.mode() === "stream" && c.feed.hasOlder()) display.push({ id: "older", label: "Load Earlier Output", disabled: c.feed.loadingOlder() });
@@ -190,7 +190,7 @@ export function AgentView(props: AgentViewProps) {
             </View>
           }
         >
-          <PaneView testID="pane" text={c.text()} allowWrap label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined}
+          <PaneView testID="pane" text={c.text()} softWrap={paneDisplay.wrap()} label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined}
             source={c.feed.source}
             cols={c.feed.mode() === "stream" ? c.feed.cols() : undefined}
             revision={c.feed.revision()}

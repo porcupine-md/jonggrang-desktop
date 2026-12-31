@@ -10,10 +10,14 @@ import {
   DIM,
   INVERSE,
   lineText,
+  hangIndent,
   renderLine,
+  softWrapText,
   TerminalRenderer,
+  textCells,
   VtScreen,
 } from "./vt";
+import { boxFontMin, boxFontSize } from "./PaneView";
 
 const rows = (vt: VtScreen) => vt.screen.map(lineText);
 const at = (vt: VtScreen, x: number, y: number) => vt.screen[y][x];
@@ -140,13 +144,15 @@ test("snapshot, resize, older history", () => {
 test("ANSI colours map to theme tokens", () => {
   expect(ANSI_TOKENS.dark.length).toBe(16);
   expect(ANSI_TOKENS.light.length).toBe(16);
-  expect(ANSI_TOKENS.dark[1]).toBe("err");
-  expect(ANSI_TOKENS.dark[2]).toBe("ok");
-  expect(ANSI_TOKENS.dark[4]).toBe("info");
+  // Normal red / green (diff - / +) are the v3 tones, saturated enough to read on the surface.
+  expect(ANSI_TOKENS.dark[1]).toBe("tone-red");
+  expect(ANSI_TOKENS.dark[2]).toBe("tone-green");
+  expect(ANSI_TOKENS.dark[4]).toBe("tone-blue");
+  expect(ANSI_TOKENS.dark[10]).toBe("ok");
   const pal = ansiPalette("dark", (n) => `#${n}`);
   expect(pal.foreground).toBe("#foreground");
   expect(pal.background).toBe("#background");
-  expect(pal.ansi[3]).toBe("#warn");
+  expect(pal.ansi[3]).toBe("#tone-amber");
 });
 
 /** A fake Terminal: applies what the renderer writes to a VtScreen of the Terminal's size. */
@@ -239,4 +245,50 @@ test("renderer: on a narrower Terminal the cursor follows the wrapped rows", () 
   new TerminalRenderer().render(small.term, host, { cols: 10, rows: 3 }, true);
   expect(small.out.screen.cursor.y).toBe(0);
   expect(small.out.screen.cursor.x).toBe(2);
+});
+
+test("soft wrap: continuation rows hang under the text after the gutter", () => {
+  // A diff line: under the code, not under the number and ±.
+  const diff = `  22 +   ${"word ".repeat(12).trim()}`;
+  const rows = softWrapText(diff, 30).split("\n");
+  expect(rows.length).toBeGreaterThan(1);
+  expect(rows.every((r) => r.length <= 30)).toBe(true);
+  for (const r of rows.slice(1)) expect(r.startsWith(" ".repeat(9)) && r[9] !== " ").toBe(true);
+  // A vitest gutter `  48|  code`, a tool result `  ⎿  text`, a bullet `⏺ text`, leading blanks.
+  expect(hangIndent(textCells("     48|     expect(x)"), 22, 40)).toBe(13);
+  expect(hangIndent(textCells("  ⎿  Updated src/a.ts"), 20, 40)).toBe(5);
+  expect(hangIndent(textCells("⏺ The API returns 401"), 21, 40)).toBe(2);
+  expect(hangIndent(textCells("    indented prose"), 18, 40)).toBe(4);
+  expect(hangIndent(textCells("plain prose"), 11, 40)).toBe(0);
+  // Never more than half the width, and never the whole line.
+  expect(hangIndent(textCells(`${" ".repeat(30)}x y`), 33, 20)).toBe(10);
+  expect(hangIndent(textCells("    "), 4, 20)).toBe(0);
+  // Without a gutter the rows are as before.
+  expect(softWrapText("x".repeat(45), 20).split("\n").map((r) => r.length)).toEqual([20, 20, 5]);
+});
+
+test("soft wrap renderer: hanging rows and the cursor on a continuation row", () => {
+  const vt = new VtScreen(60, 4, 100);
+  vt.write("  ⎿  aaaa bbbb cccc dddd eeee ffff");
+  const out: string[] = [];
+  const sink = { write: (d: string) => out.push(d), reset: () => {} };
+  const r = new TerminalRenderer();
+  r.render(sink, vt, { cols: 20, rows: 10 }, false, 15);
+  const all = out.join("");
+  expect(all).toContain("  ⎿  aaaa bbbb\r\n     cccc dddd\r\n     eeee ffff");
+  // The cursor (after "ffff") lands after the indent on the last row: 5 + 9 + 1.
+  expect(all.endsWith("\x1b[15G")).toBe(true);
+});
+
+test("soft wrap: a box block wider than the pane gets a smaller font, down to 70 %", () => {
+  expect(boxFontMin(13)).toBe(9);
+  expect(boxFontMin(12)).toBe(8.5);
+  // A 68-column permission box in a 500 pt pane at 13 pt shrinks to fit.
+  const f = boxFontSize(500, 68, 13);
+  expect(f).toBeLessThan(13);
+  expect(f).toBeGreaterThanOrEqual(9);
+  expect((68 + 2) * 0.6 * 1.02 * f).toBeLessThanOrEqual(500);
+  // It fits already: unchanged. A 120-column box on a phone would need < 70 %: scrolls at the size.
+  expect(boxFontSize(1200, 68, 13)).toBe(13);
+  expect(boxFontSize(366, 120, 12)).toBe(12);
 });
