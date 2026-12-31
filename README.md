@@ -42,8 +42,8 @@ these gaps.
   [docs/spikes/mobile-sdk.md](docs/spikes/mobile-sdk.md).
 - **Linux**: glibc 2.39 or newer, **GTK 4.14 or newer**, and `libgtk-4-dev` and `clang` to build.
 - **macOS / iOS**: Xcode. **Android**: the NDK (r28c was used in the spike).
-- **The bridge**: a checkout of the jonggrang repo at `../jonggrang2`. `bridge/Cargo.toml` depends
-  on `jonggrang-sdk` by path, because the SDK is not on crates.io yet.
+- **The bridge**: `bridge/Cargo.toml` takes `jonggrang-sdk` from a pinned public git rev, because
+  the SDK is not on crates.io yet (see `bridge/README.md` for a local SDK override).
 
 ## Repo layout
 
@@ -79,6 +79,42 @@ cd bridge
 cargo test                   # unit + integration tests against MockTransport
 cargo run --example probe -- machines
 ```
+
+## CI / releases
+
+[`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes to `main` and
+`feat/nsh-native-app`, on pull requests to `main`, on `v*` tags and by hand (workflow_dispatch).
+It has two build jobs:
+
+- **linux** (ubuntu-24.04): `cargo test --locked` in `bridge/`, `nsh check && nsh test` in `app/`,
+  then `nsh package --target linux` as `.tar.gz`, `.deb` and `.AppImage` (the AppImage needs
+  `icon` in `app/nsh.json`; it is skipped with a warning until the app has one).
+- **macos**: a universal (Apple silicon + Intel) `.app`, packed as `.dmg` and `.zip`. It is
+  **signed** with the Developer ID certificate whenever the secrets are present. On `v*` tags and
+  manual runs it is also **notarized** and stapled (the `.app` and the `.dmg`). Fork PRs, which have
+  no secrets, build unsigned.
+
+Both jobs upload their bundles as workflow artifacts. iOS and Android are not built in CI yet.
+
+The macOS job uses these repository secrets:
+
+| Secret | What it is |
+|---|---|
+| `APPLE_CERTIFICATE` | the Developer ID Application certificate, a `.p12` encoded as base64 |
+| `APPLE_CERTIFICATE_PASSWORD` | the `.p12` password |
+| `APPLE_SIGNING_IDENTITY` | `Developer ID Application: <name> (<team id>)` |
+| `APPLE_ID` | the Apple ID used to notarize |
+| `APPLE_PASSWORD` | an app-specific password for that Apple ID (appleid.apple.com) |
+| `APPLE_TEAM_ID` | the Apple developer team ID |
+
+To cut a release, bump `version` in `app/nsh.json`, commit, then push a tag:
+
+```sh
+git tag v0.1.0 && git push origin v0.1.0
+```
+
+The `release` job then creates the GitHub release with the `.dmg`, `.zip`, `.deb`, `.AppImage` and
+`.tar.gz`. The build number is the workflow run number.
 
 ## Pairing with a host
 
