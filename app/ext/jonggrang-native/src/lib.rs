@@ -829,13 +829,17 @@ impl Jg {
     }
 }
 
-/// A tool error; a host before 0.48 gives `unsupported: …` so the UI can
-/// hide the feature.
+/// A tool error. A host before 0.48 gives `unsupported: …` so the UI can
+/// hide the feature. Any other error keeps its machine code as
+/// `[code] tool: message` (files/model.ts `errorInfo` parses it), except an
+/// [`jg_bridge::Error::Tool`] from a host that sent no code: plain message.
 fn tool_err(e: jg_bridge::Error) -> String {
     if jg_bridge::is_unsupported(&e) {
-        format!("unsupported: {e}")
-    } else {
-        e.to_string()
+        return format!("unsupported: {e}");
+    }
+    match &e {
+        jg_bridge::Error::Tool { code: None, .. } => e.to_string(),
+        _ => format!("[{}] {e}", e.code()),
     }
 }
 
@@ -1106,7 +1110,29 @@ mod tests {
     };
     use serde_json::{Value, json};
 
-    use super::{Core, Jg, rt, set_conn, set_fixed};
+    use super::{Core, Jg, rt, set_conn, set_fixed, tool_err};
+
+    #[test]
+    fn tool_err_keeps_the_host_code() {
+        let tool = |code: Option<&str>| jg_bridge::Error::Tool {
+            tool: "git_commit".into(),
+            message: "denied by the user".into(),
+            code: code.map(Into::into),
+        };
+        assert_eq!(
+            tool_err(tool(Some("confirm_denied"))),
+            "[confirm_denied] git_commit: denied by the user"
+        );
+        assert_eq!(tool_err(tool(None)), "git_commit: denied by the user");
+        assert_eq!(
+            tool_err(tool(Some("unknown_tool"))),
+            "unsupported: git_commit: denied by the user"
+        );
+        assert_eq!(
+            tool_err(jg_bridge::Error::ModeTooLow("read-only".into())),
+            "[mode] mode too low: read-only"
+        );
+    }
 
     /// Dials a mock transport every time.
     struct Fake;
