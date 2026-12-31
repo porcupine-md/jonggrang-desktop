@@ -32,10 +32,41 @@ B9f24x  03 Desktop · Inbox (needs you)  3040,0      copy of 01 with the Inbox t
                                                     sections NEEDS YOU / AWAITING APPROVAL / DONE and a
                                                     collapsed WORKING summary; first row shows its inline
                                                     actions (Yes / No / Open), others an unread dot
+why0y   04 Desktop · Board              4560,0      copy of 03 (sidebar "app" row selected, tab "Board · app"
+                                                    active, breadcrumb app › Board, inspector shown): view
+                                                    header (title, scope app ▾, 5/8 progress, ✔◐●◇✖○ counts,
+                                                    List|Columns segmented, Filter, ＋ Task), deadlock banner
+                                                    H0bAIc, Board List ACIAW (column header + groups AWAITING
+                                                    APPROVAL / RUNNING / READY, DONE + CANCELLED collapsed;
+                                                    login-form row selected with Approve ▾ in a 96pt actions
+                                                    column), Agents Strip UzeDI; inspector = Task Detail
+                                                    (task, paths & changes, review lanes, timeline) + footer
+                                                    Approve / Reject… / Open Agent
+G2165q  05 Desktop · Files / Diff       6080,0      copy of 04; new tab "Files · app" A0il4 (active), breadcrumb
+                                                    app › Files, inspector segments hidden: view header (Files,
+                                                    scope, Files|Changes|By Task|History with Changes active,
+                                                    ⎇ main · 3 changed, find), Files Split rHhnN = Change List
+                                                    FZaQn (280pt, tree with M/A letters and +/− counts, Open
+                                                    Path… ⇧⌘O) | Diff Viewer A6TDk (path header, Unified|Split,
+                                                    Wrap; unified diff with hunk headers, $diff-add/$diff-remove
+                                                    line fills and ok/error left bars); inspector = File Detail
+                                                    (file, history by task, memory about the path) + Copy Path /
+                                                    Show Tasks
+gBKwB   06 Desktop · Memory             7600,0      copy of 05; new tab "Memory · app" n1S1Wp (active), breadcrumb
+                                                    app › Memory, inspector hidden (detail lives in the view):
+                                                    view header (Memory, scope, search field, Path: app/** ▾,
+                                                    Kind: All ▾, node count), Memory Split D5z5N = Node List
+                                                    UhI2O (460pt; kind glyph + title + kind · about · age,
+                                                    retracted row muted) | Node Detail L8rjz (kind pill + id,
+                                                    title, body, about chips, links, from task/agent, supersedes,
+                                                    read-only note, Copy ID / Show Task)
 
 Notes
 -----
 - No components exist for the v2 shell yet: toolbar, sidebar rows, tab bar, agent header,
   callout, composer, inspector sections and inbox rows are plain frames (named by role).
   Buttons are Button OYMaN instances (labels overridden to $font-sans 12).
-- Frames 02 and 03 are Copy()s of 01, so later shell changes must be made in all three.
+- Frames 02-06 are Copy()s of 01 (04 of 03, 05 of 04, 06 of 05), so later shell changes
+  (toolbar, sidebar, tab bar) must be made in all six.
+- Memory kind colours (tokens.md §6): decision ◆ $primary, gotcha ▲ $status-warn,
+  convention ≡ $status-info, module ■ $status-review, fact ● $status-ok, retracted ✗ muted.
