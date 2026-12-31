@@ -1,13 +1,13 @@
 // Host tabs (0.48): the candi tabs of the connected machine, each drawn with
 // the host's own split tree (layout_get: direction, ratio, zoomed pane).
 // Dragging a divider resizes the host split (split_resize, debounced); a tab
-// is renamed (tab_rename) and reordered by dragging (tab_move). Live through
+// is renamed (tab_rename, from its right-click menu) and reordered by dragging (tab_move). Live through
 // the store: layout.changed reloads the tree, tab.moved / tab.renamed re-run
 // tab_list. Read-only disables the edits with a tooltip. A 0.47 host lists no
 // layout_get: the host tabs are hidden and the app's flat tabs stay.
 import { effect, signal, Text, untracked, View } from "nsh";
 import type { JSX } from "nsh";
-import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Tab as BaseTab } from "nsh/base";
+import { Button as BaseButton, ContextMenu, MenuItem, ResizablePanel, ResizablePanelGroup, Tab as BaseTab } from "nsh/base";
 import type { LayoutInfo, LayoutNode, Pane, Store, Tab } from "../store";
 import type { NavItem, ShellApi } from "../screens";
 import type { PaneHostApi } from "../screens/panes";
@@ -120,32 +120,42 @@ export function HostTabs(props: { store: Store; nav: Nav }) {
             onDrop={(e) => move((e.value as { hostTab: string }).hostTab, t())}
             class={`data-drag-over:bg-primary/20 ${V3_RADIUS.row}`}
           >
-            <BaseTab
-              testID={`htab-${slug(t().id)}`}
-              selected={props.nav.activeHost() === t().id}
-              onPress={() => open(t())}
-              accessibilityLabel={`Host tab ${many() ? `${wsLabel(t())} › ` : ""}${tabLabel(t())}`}
-              class={`group h-7 max-w-[220px] flex-row items-center gap-2 px-2.5 ${V3_RADIUS.row} ${props.nav.activeHost() === t().id ? "bg-raised" : "hover:bg-surface"}`}
-            >
-              <Text class={`font-sans text-[13px] leading-[18px] line-clamp-1 ${props.nav.activeHost() === t().id ? "font-medium text-strong" : "text-muted-foreground"}`}>
-                {many() ? `${wsLabel(t())} · ${tabLabel(t())}` : tabLabel(t())}
-              </Text>
-              <If when={tabState(props.store, t().id) !== "idle"}>
-                <StatusIndicator testID={`htab-status-${slug(t().id)}`} status={tabState(props.store, t().id)} showIdle={false} />
-              </If>
-              <If when={props.nav.activeHost() === t().id}>
-                <BaseButton
-                  testID={`htab-rename-${slug(t().id)}`}
-                  accessibilityLabel="Rename tab on host"
-                  disabled={!canEdit()}
-                  tooltip={canEdit() ? undefined : <Tip text={READ_ONLY_TIP} />}
-                  onPress={() => rename(t())}
-                  class="h-4 w-4 items-center justify-center rounded-sm hover:bg-surface1 disabled:opacity-40"
+            <ContextMenu
+              testID={`htab-ctx-${slug(t().id)}`}
+              title={tabLabel(t())}
+              items={[{ id: "rename", label: "Rename Tab…", disabled: !canEdit() }]}
+              onSelect={(e) => e.id === "rename" && rename(t())}
+              popupClass="min-w-48 flex-col rounded-[6px] bg-raised p-1"
+              trigger={
+                <BaseTab
+                  testID={`htab-${slug(t().id)}`}
+                  selected={props.nav.activeHost() === t().id}
+                  onPress={() => open(t())}
+                  accessibilityLabel={`Host tab ${many() ? `${wsLabel(t())} › ` : ""}${tabLabel(t())}`}
+                  class={`group h-7 max-w-[220px] flex-row items-center gap-2 px-2.5 ${V3_RADIUS.row} ${props.nav.activeHost() === t().id ? "bg-raised" : "hover:bg-surface"}`}
                 >
-                  <Text class={`${TEXT_SIZE.xs} text-muted-foreground`}>✎</Text>
-                </BaseButton>
-              </If>
-            </BaseTab>
+                  <Text class={`font-sans text-[13px] leading-[18px] line-clamp-1 ${props.nav.activeHost() === t().id ? "font-medium text-strong" : "text-muted-foreground"}`}>
+                    {many() ? `${wsLabel(t())} · ${tabLabel(t())}` : tabLabel(t())}
+                  </Text>
+                  <If when={tabState(props.store, t().id) !== "idle"}>
+                    <StatusIndicator testID={`htab-status-${slug(t().id)}`} status={tabState(props.store, t().id)} showIdle={false} />
+                  </If>
+                </BaseTab>
+              }
+            >
+              {/* Rename lives here, not as a pencil on the active tab (v3). */}
+              <MenuItem
+                testID={`htab-rename-${slug(t().id)}`}
+                disabled={!canEdit()}
+                accessibilityLabel="Rename tab on host"
+                onSelect={() => rename(t())}
+                class="group h-7 flex-row items-center rounded-[4px] px-2 focus:bg-surface1 hover:bg-surface1"
+              >
+                <Text class={`font-sans text-[13px] leading-[18px] text-foreground group-focus:text-strong group-hover:text-strong ${canEdit() ? "" : "opacity-50"}`}>
+                  Rename Tab…
+                </Text>
+              </MenuItem>
+            </ContextMenu>
           </View>
         )}
       </Each>

@@ -180,3 +180,39 @@ test("v3 sessions switcher: same panel, no glyphs", async () => {
   const t = app.texts("id:sessions").join(" ");
   for (const g of ["●", "▸", "▹", "⌂", "＋", "✎", "✖"]) expect(t).not.toContain(g);
 });
+
+test("phone palette: a task's status pill sits at the right of its row, not over the id", async () => {
+  const app = await connected({ width: 390, height: 844 });
+  await app.press("id:btn-palette");
+  await app.waitFor("id:goto >> text:api-auth Auth API");
+  const label = app.layout("id:goto >> text:api-auth Auth API")!;
+  const pill = app.layout("id:goto >> text:Needs you")!;
+  // Same row, right of the label (it used to overflow the 20pt mark column to the left edge).
+  expect(Math.abs(pill.y + pill.height / 2 - (label.y + label.height / 2))).toBeLessThan(6);
+  expect(pill.x).toBeGreaterThanOrEqual(label.x + label.width);
+});
+
+test("palette opens with the first row highlighted: Return opens it", async () => {
+  const app = await connected();
+  await app.press("id:btn-palette");
+  await app.waitFor("id:goto");
+  // The topmost agent row (needs you first, then the team's order).
+  const y = (n: string) => app.layout(`id:goto >> text:${n}`)!.y;
+  const first = ["lead", "worker-1", "worker-2"].sort((a, b) => y(a) - y(b))[0];
+  await new Promise((r) => setTimeout(r, 50));
+  await app.keyboard.press("enter");
+  await app.waitFor("id:goto", { state: "gone" });
+  expect(log(app)).toContain(`open agent:devbox:app:${first} pin`);
+});
+
+test("palette closes when the window crosses the phone / desktop breakpoint", async () => {
+  const app = await connected();
+  await app.press("id:btn-palette");
+  await app.waitFor("id:goto");
+  await app.setViewport(390, 844);
+  await app.waitFor("id:goto", { state: "gone" });
+  // Reopened at phone width, it is the full-screen form.
+  await app.press("id:btn-palette");
+  await app.waitFor("id:goto");
+  expect(app.layout("id:overlay-palette")?.width).toBe(390);
+});

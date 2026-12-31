@@ -5,7 +5,7 @@
 // from the entry (HarnessIcon, LetterAvatar, StatusIndicator), never glyphs.
 // ui's CommandPalette stays the v2 mono one for screens not yet on v3.
 import { Text, View, type JSX } from "nsh";
-import { Command, type CommandItem } from "nsh/base";
+import { Command, type CommandItem, type CommandRef } from "nsh/base";
 import { HarnessIcon, Label, LetterAvatar, StatusIndicator, V3_RADIUS } from "../../ui";
 import type { PaletteMark, PaletteRow } from "./entries";
 
@@ -68,12 +68,21 @@ export function PaletteMarkView(props: { mark: PaletteMark }) {
 }
 
 export function V3Palette(props: V3PaletteProps) {
+  let cmd: CommandRef | undefined;
+  /** The first enabled row the list shows, for the highlight on open. */
+  const firstId = () => props.items.find((i) => !i.disabled)?.id;
+  // Open with the first row highlighted (the pointer resting over the panel must not pick row 2).
+  queueMicrotask(() => {
+    const id = firstId();
+    if (cmd && id) cmd.highlight(id);
+  });
   const byId = () => new Map(props.items.map((i) => [i.id, i]));
   const items = (): CommandItem[] =>
     props.items.map((i) => ({ id: i.id, label: i.label, group: i.section, keywords: i.keywords, disabled: i.disabled }));
   return (
     <View testID={props.testID} class={`flex-col overflow-hidden bg-surface ${V3_RADIUS.card} ${props.fill ? "flex-1" : ""}`}>
       <Command
+        ref={(r) => (cmd = r)}
         class={props.fill ? "flex-1 flex-col" : "flex-col"}
         items={items()}
         query={props.query}

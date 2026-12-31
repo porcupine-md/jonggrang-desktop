@@ -27,7 +27,7 @@ export interface PaletteCommand {
 export type PaletteMark =
   | { kind: "harness"; harness: string }
   | { kind: "avatar"; name: string }
-  | { kind: "status"; status: V3Status }
+  | { kind: "status"; status: V3Status } // dots / spinner only: a pill status goes in `status`
   | { kind: "letter"; letter: string; mono?: boolean };
 
 /** A row of a v3 palette (Go to Anything, the sessions switcher). `glyph` is unused in v3. */
@@ -145,7 +145,10 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       id: `task:${t.id}`,
       label: `${t.id} ${t.title}`,
       section: "Tasks",
-      mark: { kind: "status", status: taskV3Status(t.status) },
+      // The status sits at the right like the agent rows': a pill in the 20pt mark column
+      // overflowed over the id ("eeds you api-auth" on phones).
+      mark: { kind: "letter", letter: "#", mono: true },
+      status: taskV3Status(t.status),
       hint: t.assignee ? `${spec.label} · ${t.assignee}` : spec.label,
       keywords: [t.assignee ?? "", spec.label],
       run: (mode) => {

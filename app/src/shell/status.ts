@@ -18,8 +18,9 @@ export const INSPECTOR_DOCK_MIN = 1280;
 
 export const needsYou = (s: AgentStatus) => s === "blocked" || s === "needs-you" || s === "error";
 
-/** Sidebar sort: needs you > working > done > idle > unknown, then by name. */
-const ORDER: Record<AgentStatus, number> = { blocked: 0, "needs-you": 0, error: 0, working: 1, done: 2, idle: 3, unknown: 4 };
+/** Sidebar sort: needs you (and failed) first, then by name. Only that, so rows do not jump as agents go
+ * working / done / idle. */
+const rank = (s: AgentStatus) => (needsYou(s) ? 0 : 1);
 
 /** The agents of the connected project, with their status and pane. */
 export interface AgentEntry {
@@ -38,7 +39,7 @@ export function agentEntries(store: Store): AgentEntry[] {
       const pane = panes.find((p) => p.agent?.name === a.name);
       return { name: a.name, status: resolveAgentStatus(pane, a.status), role: a.role, pane, agent: a };
     })
-    .sort((x, y) => ORDER[x.status] - ORDER[y.status] || x.name.localeCompare(y.name));
+    .sort((x, y) => rank(x.status) - rank(y.status) || x.name.localeCompare(y.name));
 }
 
 /** Toolbar pills: working / needs you / awaiting approval. */

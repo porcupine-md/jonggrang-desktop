@@ -8,6 +8,7 @@
 // every menu command and the sheet shows the live key map, and point the
 // Help ▸ Keyboard Shortcuts / Cmd+P items at `overlays.openShortcuts` /
 // `overlays.openGoToAgent`.
+import { effect, untracked } from "nsh";
 import type { MenuItem } from "nsh/desktop";
 import type { Store } from "../../store";
 import type { ShellApi } from "../types";
@@ -32,6 +33,13 @@ export function Overlays(props: OverlaysProps) {
   const c = () => props.controller ?? overlays;
   const menu = () => props.menu?.() ?? [];
   const state = () => c().current();
+  // Crossing the phone / desktop breakpoint closes the palette: its phone and desktop forms differ.
+  let lastLayout: string | undefined;
+  effect(() => {
+    const l = props.shell.layout();
+    if (lastLayout !== undefined && l !== lastLayout) untracked(() => c().current()?.kind === "palette" && c().close());
+    lastLayout = l;
+  });
   return (
     <>
       <If when={state()?.kind === "palette"}>

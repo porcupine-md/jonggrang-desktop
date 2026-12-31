@@ -9,12 +9,13 @@ import type { Store } from "../store";
 import { itemKey, itemLabel, VIEW_GLYPHS, type NavItem, type ShellApi } from "../screens";
 import { BOARD_STATUS, HarnessIcon, Icon, IconButton, iconFor, Label, Pill, StatusIndicator, TEXT_SIZE, TONE_TEXT, TONE_TOKEN, v3Status, V3_RADIUS, type Tone, type V3Status } from "../ui";
 import type { Nav } from "./nav";
+import type { PaneHostApi } from "../screens/panes";
 import { SHORTCUTS, shortcutLabel } from "./menu";
 import { agentEntries, currentBranch, currentProjectName, harnessOf, v3Counts } from "./status";
 import { ItemContextMenu } from "../screens/overlays";
 import { ScreenHost } from "./ScreenHost";
 import { HostTabs, HostTabView, hostTabsOn } from "./HostLayout";
-import { SIDEBAR_WIDTH } from "./Sidebar";
+import { knownSpaces, SIDEBAR_WIDTH } from "./Sidebar";
 
 /** Glyph and tone of an item (split header). */
 export function itemGlyph(store: Store, item: NavItem): { glyph: string; tone: Tone } {
@@ -192,7 +193,13 @@ function Count(props: { testID: string; n: number; label: string; status: V3Stat
 export function StatusBar(props: { store: Store; shell: ShellApi }) {
   const s = props.store;
   const c = () => v3Counts(s);
-  const where = () => [s.conn().machine, currentProjectName(s), currentBranch(s)].filter(Boolean).join(" · ") || "not connected";
+  // Always machine · project · branch: the branch git_status read, else the one last seen (Sidebar's known spaces).
+  const branch = () => {
+    const m = s.conn().machine;
+    const p = currentProjectName(s);
+    return currentBranch(s) ?? (m && p ? (knownSpaces()[m]?.find((k) => k.name === p)?.branch ?? null) : null);
+  };
+  const where = () => [s.conn().machine, currentProjectName(s), branch()].filter(Boolean).join(" · ") || "not connected";
   const offline = () => s.conn().machine !== null && !s.online();
   const mode = () => s.mode();
   return (
@@ -272,7 +279,8 @@ export function MainArea(props: { store: Store; nav: Nav; shell: ShellApi; singl
                     </BaseButton>
                   </BaseButton>
                   <View class="flex-1 flex-col">
-                    <ScreenHost store={props.store} shell={props.shell} item={item()} />
+                    {/* Only the focused split's pane shows its composer (PaneHostApi.paneFocused). */}
+                    <ScreenHost store={props.store} shell={{ ...props.shell, paneFocused: () => tab()?.focus === i() } as PaneHostApi} item={item()} />
                   </View>
                 </View>
               </ResizablePanel>

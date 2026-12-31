@@ -54,8 +54,8 @@ test("desktop: sidebar tree, tabs, inspector, shortcuts", async () => {
   // One top bar: tab chips, no breadcrumb band.
   expect(app.texts("id:tabstrip").join(" ")).toContain("worker-1");
   expect(app.texts("id:toolbar").join(" ")).not.toContain("›");
-  // Status bar: machine · project, and counts.
-  expect(app.texts("id:status-where").join(" ")).toContain("devbox · app");
+  // Status bar: machine · project · branch, and counts.
+  await app.waitUntil(() => app.texts("id:status-where").join(" ").includes("devbox · app · main"));
   // Views open as tabs (the Board row too).
   await app.press("id:side-board");
   expect(app.shows("id:screen-board")).toBe(true);
@@ -148,12 +148,15 @@ test("desktop: needs-you and done toasts on any screen, inbox badges", async () 
   await app.waitFor("id:app-toast-worker-1");
   expect(app.texts("id:app-toast-worker-1").join(" ")).toContain("worker-1 needs you");
   expect(app.texts("id:side-inbox-needs").join("")).toContain("1");
+  // Amber, not red: the toast is a v3 Banner with a "Needs you" pill (red is only for failures).
+  expect(app.texts("id:app-toast-worker-1").join(" ")).toContain("Needs you");
 
   await app.press("id:hook-done-w2");
   await app.waitFor("id:app-toast-worker-2");
   expect(app.texts("id:app-toast-worker-2").join(" ")).toContain("worker-2 finished");
-  await app.waitFor("id:side-inbox-done");
-  expect(app.texts("id:side-inbox-done").join("")).toContain("1");
+  expect(app.texts("id:app-toast-worker-2").join(" ")).not.toContain("Needs you");
+  // No "1 done" chip beside the count: done-unseen is the blue dot on Inbox rows.
+  expect(app.shows("id:side-inbox-done")).toBe(false);
   await app.press("id:app-toast-worker-2-close");
   expect(app.shows("id:app-toast-worker-2")).toBe(false);
 
@@ -172,17 +175,18 @@ test("desktop: needs-you and done toasts on any screen, inbox badges", async () 
   expect(app.texts("id:tabstrip").join(" ")).toContain("worker-1");
 });
 
-test("phone: toast over any tab, done badge on the Inbox tab", async () => {
+test("phone: toast over any tab, red count on the Inbox tab (no done chip)", async () => {
   const app = await open(ENTRY, { width: 390, height: 844 });
   await app.press("id:hook-connect");
   await app.press("id:bottom-machines");
   await app.waitUntil(() => app.shows("id:screen-machines"));
   await app.press("id:hook-done-w2");
   await app.waitFor("id:app-toast-worker-2");
-  await app.waitFor("id:bottom-inbox-done");
+  expect(app.shows("id:bottom-inbox-done")).toBe(false);
   await app.press("id:hook-block-w1");
   await app.waitFor("id:app-toast-worker-1");
   await app.waitFor("id:bottom-inbox-badge");
+  expect(app.texts("id:bottom-inbox-badge").join("")).toBe("1");
   await app.press("id:app-toast-worker-1-open");
   expect(app.shows("id:screen-panes")).toBe(true);
 });
@@ -302,7 +306,10 @@ test("desktop: host tabs draw the host's split tree; resize, zoom, rename, reord
   await app.waitFor("id:hpane-w1-p1");
   expect(app.shows("id:hpane-zoomed-w1-p2")).toBe(false);
 
-  // Rename on the host; tab.renamed brings the new label back.
+  // Rename on the host from the tab's right-click menu (no pencil on the active tab); tab.renamed brings the new label back.
+  expect(app.shows("id:htab-rename-w1-t1")).toBe(false);
+  await app.rightClick("id:htab-w1-t1");
+  await app.waitFor("id:htab-rename-w1-t1");
   await app.press("id:htab-rename-w1-t1");
   await app.waitFor("id:htab-dialog");
   await app.type("id:htab-dialog-field-label", "-x");
@@ -329,6 +336,8 @@ test("desktop: read-only mode disables host layout edits", async () => {
   await app.press("id:htab-w1-t1");
   await app.waitFor("id:hpane-w1-p1");
   let refused = "";
+  await app.rightClick("id:htab-w1-t1");
+  await app.waitFor("id:htab-rename-w1-t1");
   try {
     await app.press("id:htab-rename-w1-t1");
   } catch (e) {
@@ -483,4 +492,30 @@ test("sidebar agent rows: the status pill shrinks to a dot only when it would sq
   // Working / done / idle draw no pill: never compact. No task: nothing to give room to.
   expect(compactStatus(200, "worker-2", "Session store", "working")).toBe(false);
   expect(compactStatus(200, "worker-2", undefined, "needs-you")).toBe(false);
+});
+
+test("desktop sidebar: agents keep a stable order (needs you first, then by name) as statuses change", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  const names = ["lead", "worker-1", "worker-2"];
+  const order = () => [...names].sort((a, b) => app.layout(`id:side-agent-${a}`)!.y - app.layout(`id:side-agent-${b}`)!.y);
+  const before = order();
+  expect(before).toEqual([...before].sort((a, b) => a.localeCompare(b)));
+  // worker-2 finishes: done does not move it.
+  await app.press("id:hook-done-w2");
+  await app.waitFor("id:app-toast-worker-2");
+  expect(order()).toEqual(before);
+  // worker-1 needs you: it goes first, the rest keep their order.
+  await app.press("id:hook-block-w1");
+  await app.waitUntil(() => order()[0] === "worker-1");
+  expect(order().slice(1)).toEqual(before.filter((n) => n !== "worker-1"));
+});
+
+test("desktop sidebar: the current project shows branch · count on any screen", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  await app.press("id:side-inbox");
+  await app.waitUntil(() => /main · \d/.test(app.texts("id:side-project-app").join(" ")));
 });

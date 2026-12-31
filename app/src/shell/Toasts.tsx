@@ -1,12 +1,13 @@
 // App-level toasts (docs/design/README.md §4.8): an agent that starts needing
 // you or finishes raises a toast on every screen, desktop and mobile. Pressing
-// the toast (or Open) shows that agent's pane view.
+// the toast (or Open) shows that agent's pane view. Needs-you toasts are amber
+// (v3 Banner + Pill, UI font); red stays for the error toasts below.
 import { cleanup, effect, signal, Text, untracked, View } from "nsh";
-import { Button as BaseButton, Toast as BaseToast, ToastStack } from "nsh/base";
+import { Toast as BaseToast, ToastStack } from "nsh/base";
 import type { Store } from "../store";
 import type { ShellApi } from "../screens";
 import { inboxCounts, isNeedsYou, observeStatuses, paneOf } from "../screens/inbox/model";
-import { Button, IconButton, TEXT_SIZE, TONE_BORDER, TONE_TEXT, type Tone } from "../ui";
+import { ActionButton, Banner, IconButton, Pill, TEXT_SIZE, TONE_BORDER, TONE_TEXT, V3_RADIUS, type BannerTone } from "../ui";
 import { errorText } from "../ui/errors";
 import { currentProjectName } from "./status";
 
@@ -18,8 +19,8 @@ export interface AppToast {
   id: number;
   agent: string;
   title: string;
-  glyph: string;
-  tone: Tone;
+  /** Needs you = amber (attention), finished = blue (info). Never red: red is for failures. */
+  tone: BannerTone;
 }
 
 /** Badge counts the shell shows: needs you and finished (unread). */
@@ -51,8 +52,7 @@ export function AppToasts(props: { store: Store; shell: ShellApi }) {
           id: ++seq,
           agent: c.name,
           title: needs ? `${c.name} needs you` : `${c.name} finished`,
-          glyph: needs ? "●" : "✔",
-          tone: needs ? "error" : "ok",
+          tone: needs ? "amber" : "blue",
         });
       }
       if (fresh.length === 0) return;
@@ -101,21 +101,24 @@ export function AppToasts(props: { store: Store; shell: ShellApi }) {
               accessibilityLabel={t().title}
               swipeDirection={mobile() ? "up" : "right"}
               onDismissRequest={() => dismiss(t().id)}
-              class={`flex-row items-center gap-2 rounded-(--radius) border bg-popover p-3 shadow-md ${TONE_BORDER[t().tone]}`}
+              class={`flex-col bg-background ${V3_RADIUS.row}`}
             >
-              <BaseButton
+              {/* v3 Banner in the UI font: amber "Needs you" pill + title, Open and close at the right. */}
+              <Banner
                 testID={`app-toast-${t().agent}-body`}
-                accessibilityLabel={`Open ${t().agent}`}
+                title={t().title}
+                tone={t().tone}
                 onPress={() => openAgent(t())}
-                class="flex-1 flex-row items-center gap-2"
-              >
-                <Text class={`font-mono ${TEXT_SIZE.sm} ${TONE_TEXT[t().tone]}`}>{t().glyph}</Text>
-                <Text class={`flex-1 font-mono ${TEXT_SIZE.sm} font-semibold text-popover-foreground`}>{t().title}</Text>
-              </BaseButton>
-              <View class="flex-row items-center gap-1">
-                <Button testID={`app-toast-${t().agent}-open`} label="Open" size="sm" variant="outline" onPress={() => openAgent(t())} />
-                <Button testID={`app-toast-${t().agent}-close`} label="×" size="sm" variant="ghost" onPress={() => dismiss(t().id)} />
-              </View>
+                actions={
+                  <>
+                    <If when={t().tone === "amber"}>
+                      <Pill label="Needs you" tone="amber" />
+                    </If>
+                    <ActionButton testID={`app-toast-${t().agent}-open`} label="Open" size="sm" kind={t().tone === "amber" ? "attention" : "neutral"} onPress={() => openAgent(t())} />
+                    <IconButton testID={`app-toast-${t().agent}-close`} icon="close" tone="muted" label="Dismiss" size="sm" onPress={() => dismiss(t().id)} />
+                  </>
+                }
+              />
             </BaseToast>
           )}
         </Each>

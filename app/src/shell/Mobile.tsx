@@ -1,5 +1,6 @@
 // Mobile (< 640pt, design/previews/v3/mobile-01): a floating pill tab bar with
-// Inbox (badge) and Machines, each with its own NavStack; Board and Files are
+// Inbox (a solid red count of agents needing you; done-unseen is the blue dot on
+// Inbox rows, not a chip here) and Machines, each with its own NavStack; Board and Files are
 // reached from a project and open as pushed pages. Settings is a round button
 // at the top right of a tab's root page (Machines draws it beside its title via
 // shell.openSettings). An agent page (LivePane) draws its own
@@ -11,11 +12,11 @@ import { signal, View } from "nsh";
 import { createNavStack, NavPage, NavStack, Tab as BaseTab, Tabs, type NavStackState } from "nsh/base";
 import type { Store } from "../store";
 import { itemLabel, type NavItem, type ShellApi, type ViewId } from "../screens";
-import { CardSheet, Icon, IconButton, Label, Pill, RoundButton, V3_RADIUS } from "../ui";
+import { CardSheet, Icon, IconButton, Label, RoundButton, V3_RADIUS } from "../ui";
 import { ThemeSetting } from "../settings";
 import { counts } from "./status";
 import { ScreenHost } from "./ScreenHost";
-import { toastCounts } from "./Toasts";
+import { CountBadge } from "./CountBadge";
 
 export type MobileTab = "inbox" | "machines";
 export const MOBILE_TABS: { id: MobileTab; label: string }[] = [
@@ -65,11 +66,10 @@ export function createMobileNav(initial: MobileTab): MobileNav {
 
 export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileNav }) {
   const needs = () => counts(props.store).needs;
-  const done = () => toastCounts(props.store).done;
   const settings = signal(false);
-  // A tab root that draws the settings button beside its own large title (Machines) gets openSettings.
+  // A tab root that draws the settings button beside its own large title (Machines, Inbox) gets openSettings.
   const rootShell: ShellApi = { ...props.shell, openSettings: () => settings.set(true) };
-  const ownsSettings = (route: NavItem) => route.kind === "view" && route.view === "machines";
+  const ownsSettings = (route: NavItem) => route.kind === "view" && (route.view === "machines" || route.view === "inbox");
   /** Routes that draw their own header (‹ calls shell.back) and want the whole screen: no page header, no pill nav. */
   const ownsChrome = (route: NavItem) => route.kind === "agent" || (route.kind === "view" && route.view === "files");
   const top = () => {
@@ -136,10 +136,7 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
                 >
                   <Label tone={props.nav.tab() === t().id ? "strong" : "muted"} medium>{t().label}</Label>
                   <If when={t().id === "inbox" && needs() > 0}>
-                    <Pill testID="bottom-inbox-badge" label={String(needs())} tone="red" />
-                  </If>
-                  <If when={t().id === "inbox" && done() > 0}>
-                    <Pill testID="bottom-inbox-done" label={`${done()} done`} tone="blue" />
+                    <CountBadge testID="bottom-inbox-badge" n={needs()} label="need you" />
                   </If>
                 </BaseTab>
               )}

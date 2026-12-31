@@ -4,13 +4,13 @@
 // bottom (harness, name, task, status, age). Docked on desktop (288 wide), an
 // overlay on tablet. Machines that are not connected list the projects seen on
 // them before (kept in Storage), dimmed, with "no agents".
-import { effect, Scroll, signal, Storage, Text, untracked, View, type JSX } from "nsh";
+import { effect, Scroll, signal, Storage, untracked, View, type JSX } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { Store } from "../store";
 import { itemKey, type NavItem, type OpenMode, type ShellApi } from "../screens";
 import { ItemContextMenu } from "../screens/overlays";
-import { HarnessIcon, Icon, type IconName, IconButton, Label, Pill, ProjectRow, SidebarRow, StatusIndicator, v3Status, V3_RADIUS, type V3Status } from "../ui";
-import { toastCounts } from "./Toasts";
+import { HarnessIcon, Icon, type IconName, IconButton, Label, ProjectRow, SidebarRow, StatusIndicator, v3Status, V3_RADIUS, type V3Status } from "../ui";
+import { CountBadge } from "./CountBadge";
 import { agentAge, agentEntries, agentTaskTitle, counts, currentBranch, currentProjectName, harnessOf, shellPanes } from "./status";
 
 export interface SidebarProps {
@@ -116,8 +116,8 @@ function SideAgentRow(props: {
       class={`h-7 flex-row items-center gap-2 px-2 ${V3_RADIUS.row} ${props.selected ? "bg-raised" : "hover:bg-surface"}`}
     >
       <HarnessIcon testID={`${props.testID}-avatar`} harness={props.harness} name={props.name} />
-      <Label tone={idle() ? "muted" : "strong"} medium={!idle()}>{props.name}</Label>
-      <Label class="flex-1" tone={idle() ? "faint" : "muted"} truncate>{props.task ?? ""}</Label>
+      <Label tone={idle() ? "text" : "strong"} medium>{props.name}</Label>
+      <Label class="flex-1" tone="muted" truncate>{props.task ?? ""}</Label>
       <If
         when={compact()}
         else={<StatusIndicator testID={`${props.testID}-status`} status={props.status} showIdle={false} />}
@@ -180,6 +180,17 @@ export function Sidebar(props: SidebarProps) {
     const cur = currentProject();
     const branch = currentBranch(store);
     untracked(() => rememberSpaces(m, projects.map((p) => ({ name: p.name, branch: p.name === cur ? branch : undefined }))));
+  });
+  // The current project's branch for "main · 6" on every screen (not only after Machines or Files read it).
+  const gitAsked = new Set<string>();
+  effect(() => {
+    const m = machine();
+    const cur = currentProject();
+    if (!m || !cur || !store.online() || store.gitStatus()) return;
+    const key = `${m}/${cur}`;
+    if (gitAsked.has(key)) return;
+    gitAsked.add(key);
+    untracked(() => void store.refreshGit().catch(() => {}));
   });
   /** The machine's last known branch of `name`. */
   const knownBranch = (m: string, name: string) => knownSpaces()[m]?.find((p) => p.name === name)?.branch ?? null;
@@ -245,7 +256,7 @@ export function Sidebar(props: SidebarProps) {
                         <ProjectRow
                           testID={`side-project-${slug(p().name)}`}
                           name={p().name}
-                          meta={p().running ? projectMeta(m().name, p().name) : "stopped"}
+                          meta={projectMeta(m().name, p().name)}
                           selected={sel({ kind: "project", name: p().name, machine: m().name })}
                           onPress={() => openProject(m().name, p().name)}
                         />,
@@ -258,11 +269,11 @@ export function Sidebar(props: SidebarProps) {
                     ctx(
                       `project-${slug(m().name)}-${slug(p().name)}`,
                       { kind: "project", name: p().name, machine: m().name },
-                      <View class="opacity-60">
+                      <View>
                         <ProjectRow
                           testID={`side-known-${slug(m().name)}-${slug(p().name)}`}
                           name={p().name}
-                          meta="no agents"
+                          meta={p().branch ? `${p().branch} — no agents` : "no agents"}
                           onPress={() => {
                             store.connect(m().name, p().name).catch(() => {});
                             props.open({ kind: "project", name: p().name, machine: m().name });
@@ -337,10 +348,9 @@ export function Sidebar(props: SidebarProps) {
   );
 }
 
-/** The Inbox row: needs-you count (red pill) and finished-unread count (blue pill). */
+/** The Inbox row: the needs-you count as a solid red circle (done-unseen is the blue dot on Inbox rows). */
 function InboxRow(props: { store: Store; selected: boolean; onPress: () => void }) {
   const needs = () => counts(props.store).needs;
-  const done = () => toastCounts(props.store).done;
   return (
     <BaseButton
       testID="side-inbox"
@@ -351,13 +361,8 @@ function InboxRow(props: { store: Store; selected: boolean; onPress: () => void 
     >
       <NavIcon testID="side-inbox-icon" icon="tray" />
       <Label class="flex-1" tone={props.selected ? "strong" : "text"} truncate>Inbox</Label>
-      <If when={done() > 0}>
-        <Pill testID="side-inbox-done" label={`${done()} done`} tone="blue" />
-      </If>
       <If when={needs() > 0}>
-        <View testID="side-inbox-needs" accessibilityLabel={`${needs()} need you`} class="h-[18px] min-w-[18px] items-center justify-center rounded-full bg-tone-red px-1">
-          <Text class="font-sans text-[11px] leading-[14px] font-bold text-white">{String(needs())}</Text>
-        </View>
+        <CountBadge testID="side-inbox-needs" n={needs()} label="need you" />
       </If>
     </BaseButton>
   );
