@@ -1,10 +1,23 @@
 Real-host end-to-end run of the desktop app
 ===========================================
 
-    scripts/e2e-real/run.sh [--keep] [--only 2,5,9] [--frozen]
-    scripts/e2e-real/run.sh --robust [--minutes N] [--idle] [--keep]
+    scripts/e2e-real/run.sh [--keep] [--only 2,5,9] [--frozen] [--wait]
+    scripts/e2e-real/run.sh --robust [--minutes N] [--idle] [--keep] [--wait]
 
 The first form runs the 14 flows below. The second is the robustness run (see "Robust mode").
+
+One run at a time (lock)
+------------------------
+Never run two of these at once, on this host, in either mode. Every run backs up and restores
+~/.config/jonggrang-desktop (and --frozen rewrites ~/.cache/jg-e2e/frozen), so overlapping runs
+restore each other's stale state; that once put a dead session back into stdio-machines.json
+after the lead had reset it. run.sh enforces it with a global lock: flock on
+$XDG_RUNTIME_DIR/jonggrang-e2e.lock (E2E_LOCK to change; ~/.cache when XDG_RUNTIME_DIR is unset),
+taken before anything else and held through teardown. A second run prints who holds it (pid,
+start time, args, from jonggrang-e2e.lock.owner) and exits with code 3; with --wait it waits for
+the lock instead. Long-lived children (Xvfb, the app, the team's session, the python drivers) do
+not inherit the lock, so a leftover process can't keep it. The lock goes with the process: a
+killed run frees it at once, and there is no stale lock file to delete.
 
 Needs: jonggrang (with candi), claude signed in, nsh, Xvfb, xdotool, ImageMagick (import),
 python3. No other dependencies. It costs a few haiku turns.
@@ -28,7 +41,15 @@ What it does
    PASS/FAIL with its time and a screenshot.
 5. On exit (also on failure or Ctrl+C): the app and Xvfb are stopped by saved PID, the team with
    `jonggrang down --yes`, the project is forgotten and deleted (--keep keeps the folder), and the
-   config folder is restored and sha256-verified. The report says if it differs.
+   config folder is restored file by file, never wholesale (no rm -rf):
+   - a file whose sha equals the backup's is left alone;
+   - a file that differs AND was written after the run started is restored from the backup;
+   - a file that differs but is older than the run start is left as is (someone else put it
+     there) and the backup is kept;
+   - stdio-machines.json is never restored over a changed file: the user or the lead may have
+     reset it during the run. It is logged and the backup kept;
+   - a file removed during the run is put back (except stdio-machines.json); a new file is left.
+   Each decision is a "- config:" line in the console and in the report's Teardown section.
 
 Output: design/stable/e2e-<stamp>/report.md, the shots and app.log (E2E_OUT to change).
 

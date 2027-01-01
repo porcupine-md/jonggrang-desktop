@@ -8,8 +8,13 @@
 # failure or Ctrl+C: the app and Xvfb (by saved PID only), the team (jonggrang down), the project
 # record, and ~/.config/jonggrang-desktop is restored from a backup and sha256-verified.
 #
-# Usage: scripts/e2e-real/run.sh [--keep] [--only 1,2,5] [--frozen]
-#        scripts/e2e-real/run.sh --robust [--minutes N] [--idle] [--keep]
+# One run at a time: a global lock (E2E_LOCK, default $XDG_RUNTIME_DIR/jonggrang-e2e.lock) is
+# taken before anything else and held through teardown; a second run exits with an error, or
+# waits with --wait. At teardown only the config files this run changed are restored (see
+# restore_cfg), never the whole folder, and never stdio-machines.json.
+#
+# Usage: scripts/e2e-real/run.sh [--keep] [--only 1,2,5] [--frozen] [--wait]
+#        scripts/e2e-real/run.sh --robust [--minutes N] [--idle] [--keep] [--wait]
 #   --keep       leave the throwaway project folder (the team is still stopped)
 #   --only LIST  run only these flows (flow 1 always runs: the others need the app open)
 #   --frozen     run a frozen copy of HEAD's app/ + bridge/ (default with --robust)
@@ -17,10 +22,11 @@
 #                then a soak sampled every minute; report in design/stable/soak/<stamp>/
 #   --minutes N  soak length (default 60)
 #   --idle       soak with no prompts and skip the recovery checks (an idle control run)
+#   --wait       if another run holds the lock, wait for it instead of exiting with code 3
 # Env: E2E_BASE (where the throwaway project goes, default $TMPDIR or /tmp),
 #      E2E_APP_DIR (the app to run, default <repo>/app, or the frozen copy), E2E_OUT (output
 #      folder), E2E_FROZEN_DIR (where the frozen copy lives, default ~/.cache/jg-e2e/frozen),
-#      ROBUST_RSS_FAIL_PCT_H / ROBUST_RSS_WARN_PCT_H / ROBUST_RECOVERY_S / ROBUST_SLEEP_S.
+#      E2E_LOCK (the lock file), ROBUST_RSS_FAIL_PCT_H / ROBUST_RSS_WARN_PCT_H / ROBUST_RECOVERY_S / ROBUST_SLEEP_S.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -34,6 +40,8 @@ ROBUST=0
 MINUTES=60
 IDLE=0
 FROZEN=0
+WAIT=0
+ARGS_GIVEN="$*"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -44,7 +52,8 @@ while [ $# -gt 0 ]; do
     --minutes) MINUTES="$2"; shift
       case "$MINUTES" in ''|*[!0-9]*) echo "--minutes needs a whole number" >&2; exit 2 ;; esac ;;
     --idle) IDLE=1 ;;
-    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
+    --wait) WAIT=1 ;;
+    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -52,6 +61,30 @@ done
 if [ "$ROBUST" = 0 ] && { [ "$IDLE" = 1 ] || [ "$MINUTES" != 60 ]; }; then
   echo "--minutes and --idle go with --robust" >&2; exit 2
 fi
+
+# ---- one run at a time ----------------------------------------------------------------------
+# Every run backs up and restores ~/.config/jonggrang-desktop (and --frozen rewrites the frozen
+# copy), so two overlapping runs restore each other's stale state. fd 9 holds the lock until this
+# shell exits, i.e. after teardown. Long-lived children (Xvfb, the app, jonggrang up's session,
+# the python drivers) get `9>&-` so a process that outlives the run cannot keep the lock.
+LOCK="${E2E_LOCK:-${XDG_RUNTIME_DIR:-$HOME/.cache}/jonggrang-e2e.lock}"
+mkdir -p "$(dirname "$LOCK")"
+exec 9>>"$LOCK" || { echo "cannot open the lock file $LOCK" >&2; exit 2; }
+if ! flock -n 9; then
+  holder="$(cat "$LOCK.owner" 2>/dev/null)"
+  if [ "$WAIT" = 1 ]; then
+    printf '[e2e %s] another e2e-real run holds %s (%s); waiting for it to finish\n' \
+      "$(date +%H:%M:%S)" "$LOCK" "${holder:-owner unknown}"
+    flock 9 || { echo "flock failed on $LOCK" >&2; exit 2; }
+  else
+    echo "another scripts/e2e-real run is in progress (${holder:-owner unknown}; lock $LOCK)." >&2
+    echo "Only one run at a time: both back up and restore ~/.config/jonggrang-desktop." >&2
+    echo "Wait for it to finish, or pass --wait to queue behind it." >&2
+    exit 3
+  fi
+fi
+echo "pid $$ started $(date '+%F %T'), args: ${ARGS_GIVEN:-none}" >"$LOCK.owner"
+RUN_START_FILE="$(mktemp "${TMPDIR:-/tmp}/jg-e2e-start.XXXXXX")"  # mtime = run start
 
 if [ "$ROBUST" = 1 ]; then
   NAME="jgrob-${STAMP#20}-$RANDOM"
@@ -96,7 +129,7 @@ fi
 mkdir -p "$OUT"
 TEARDOWN_LOG="$WORK/teardown.txt"
 : > "$TEARDOWN_LOG"
-XVFB_PID="" APP_PID="" TEAM_UP=0 CFG_SAVED=0
+XVFB_PID="" APP_PID="" TEAM_UP=0 CFG_SAVED=0 CFG_KEEP_BACKUP=0
 
 # ---- teardown: runs on every exit ---------------------------------------------------------
 
@@ -117,31 +150,74 @@ teardown() {
   stop_app
   if [ -n "$XVFB_PID" ]; then kill "$XVFB_PID" 2>/dev/null; fi
   if [ "$TEAM_UP" = 1 ]; then
-    jonggrang down --root "$PROJ" --yes >>"$TEARDOWN_LOG" 2>&1 \
+    jonggrang down --root "$PROJ" --yes >>"$TEARDOWN_LOG" 2>&1 9>&- \
       && echo "- team stopped (jonggrang down)" >>"$TEARDOWN_LOG.md" \
       || echo "- **jonggrang down failed**: see the run's console" >>"$TEARDOWN_LOG.md"
-    jonggrang projects forget "$PROJ" >>"$TEARDOWN_LOG" 2>&1 \
+    jonggrang projects forget "$PROJ" >>"$TEARDOWN_LOG" 2>&1 9>&- \
       && echo "- project record forgotten" >>"$TEARDOWN_LOG.md"
   fi
-  if [ "$CFG_SAVED" = 1 ]; then
-    rm -rf "$CFG" && cp -a "$WORK/cfg-backup/jonggrang-desktop" "$CFG"
-    if (cd "$CFG" && sha256sum -c --quiet "$WORK/cfg.sha256") >>"$TEARDOWN_LOG" 2>&1; then
-      echo "- ~/.config/jonggrang-desktop restored, sha256 verified ($(wc -l <"$WORK/cfg.sha256") files)" >>"$TEARDOWN_LOG.md"
-    else
-      echo "- **~/.config/jonggrang-desktop differs from the backup**: tell the lead (backup: $WORK/cfg-backup)" >>"$TEARDOWN_LOG.md"
-      KEEP=1
-    fi
-  fi
+  if [ "$CFG_SAVED" = 1 ]; then restore_cfg; fi
   if [ "$KEEP" = 0 ] && [ -d "$PROJ" ]; then rm -rf "$PROJ"; fi
   if [ -f "$OUT/report.md" ]; then
     { echo; echo "## Teardown"; echo; cat "$TEARDOWN_LOG.md" 2>/dev/null
       echo "- candi session \`$NAME\` is left for the lead to stop (\`jonggrang runtime session stop $NAME\`)"; } >>"$OUT/report.md"
   fi
-  [ "$KEEP" = 0 ] && rm -rf "$WORK/data" "$WORK/cfg-backup"
+  [ "$KEEP" = 0 ] && rm -rf "$WORK/data"
+  [ "$KEEP" = 0 ] && [ "$CFG_KEEP_BACKUP" = 0 ] && rm -rf "$WORK/cfg-backup"
+  rm -f "$RUN_START_FILE" "$LOCK.owner"
   say "report: $OUT/report.md"
   say "SESSION TO STOP (lead): $NAME"
   exit "$rc"
 }
+# Restore ~/.config/jonggrang-desktop file by file, never the whole folder: the user, the lead or
+# another tool may have changed it during the run, and that newer state must win. A file is put
+# back only when its sha differs from the backup's AND it was written after the run started (so
+# this run's app may have written it). stdio-machines.json is never put back over a changed file:
+# it is logged and the backup kept. A file removed during the run is put back; a new file is
+# left and logged.
+restore_cfg() {
+  local f base cur want n_ok=0 n_rest=0 n_left=0
+  local bdir="$WORK/cfg-backup/jonggrang-desktop"
+  say "restoring ~/.config/jonggrang-desktop (only files this run changed)"
+  mkdir -p "$CFG"
+  while read -r want f; do
+    f="${f#\*}"   # sha256sum's binary marker
+    base="$CFG/$f"
+    if [ ! -e "$base" ]; then
+      if [ "$f" = stdio-machines.json ]; then
+        echo "- config: \`$f\` was removed during the run; NOT put back (backup kept: $bdir/$f)" >>"$TEARDOWN_LOG.md"
+        n_left=$((n_left+1)); CFG_KEEP_BACKUP=1
+      else
+        cp -a "$bdir/$f" "$base" && echo "- config: \`$f\` was removed during the run; put back" >>"$TEARDOWN_LOG.md"
+        n_rest=$((n_rest+1))
+      fi
+      continue
+    fi
+    cur="$(sha256sum -- "$base" | cut -d' ' -f1)"
+    if [ "$cur" = "$want" ]; then n_ok=$((n_ok+1)); continue; fi
+    if [ "$f" = stdio-machines.json ]; then
+      echo "- config: \`$f\` changed during the run; NOT restored (never over a newer file). Backup: $bdir/$f" >>"$TEARDOWN_LOG.md"
+      n_left=$((n_left+1)); CFG_KEEP_BACKUP=1
+    elif [ "$base" -nt "$RUN_START_FILE" ]; then
+      cp -a "$bdir/$f" "$base.jg-e2e-tmp" && mv -f "$base.jg-e2e-tmp" "$base" \
+        && echo "- config: \`$f\` written during the run; restored from the backup" >>"$TEARDOWN_LOG.md"
+      n_rest=$((n_rest+1))
+    else
+      echo "- config: \`$f\` differs but was not written during the run (older mtime); left as is. Backup: $bdir/$f" >>"$TEARDOWN_LOG.md"
+      n_left=$((n_left+1)); CFG_KEEP_BACKUP=1
+    fi
+  done <"$WORK/cfg.sha256"
+  for base in "$CFG"/*; do
+    [ -f "$base" ] || continue
+    f="${base##*/}"
+    grep -q "  \*\?$f\$" "$WORK/cfg.sha256" 2>/dev/null || {
+      echo "- config: \`$f\` is new since the backup; left as is" >>"$TEARDOWN_LOG.md"; }
+  done
+  echo "- ~/.config/jonggrang-desktop: $n_ok unchanged, $n_rest restored, $n_left left as is" >>"$TEARDOWN_LOG.md"
+  say "config: $n_ok unchanged, $n_rest restored, $n_left left as is (details in the report's Teardown)"
+  grep '^- config:' "$TEARDOWN_LOG.md" | sed 's/^/[e2e]   /'
+}
+
 trap teardown EXIT
 trap 'exit 130' INT TERM
 
@@ -149,7 +225,9 @@ trap 'exit 130' INT TERM
 
 if [ -d "$CFG" ]; then
   mkdir -p "$WORK/cfg-backup"
-  cp -a "$CFG" "$WORK/cfg-backup/" && (cd "$CFG" && sha256sum -- * >"$WORK/cfg.sha256") && CFG_SAVED=1
+  cp -a "$CFG" "$WORK/cfg-backup/" \
+    && (cd "$WORK/cfg-backup/jonggrang-desktop" && find . -maxdepth 1 -type f -printf '%P\0' \
+          | xargs -0 -r sha256sum -- >"$WORK/cfg.sha256") && CFG_SAVED=1
 fi
 mkdir -p "$WORK/data/dev.jonggrang.app"
 # --robust: the app prints a [jg-diag] line a minute (app/src/store/diag.ts) when this Storage key
@@ -178,12 +256,12 @@ git -C "$PROJ" -c user.name=jg-e2e -c user.email=jg-e2e@localhost commit -qm "e2
 say "starting the team (haiku lead + worker, --ask)"
 TEAM_UP=1
 if ! jonggrang up --root "$PROJ" -s "$NAME" --lead claude:haiku --workers claude:haiku --ask \
-    --no-files --no-git --no-interactive >"$WORK/up.log" 2>&1; then
+    --no-files --no-git --no-interactive >"$WORK/up.log" 2>&1 9>&-; then
   say "jonggrang up failed:"; tail -20 "$WORK/up.log"; exit 1
 fi
 # A reviewer with no pane: a task whose gate passes then waits in `approval`, and the app
 # approves it (flow 10). Nothing answers as this reviewer.
-jonggrang agent register --root "$PROJ" --name reviewer --role reviewer >>"$WORK/up.log" 2>&1
+jonggrang agent register --root "$PROJ" --name reviewer --role reviewer >>"$WORK/up.log" 2>&1 9>&-
 
 # ---- Xvfb + the app -------------------------------------------------------------------------
 
@@ -192,14 +270,14 @@ for n in $(shuf -i 150-250 -n 30); do
   [ -e "/tmp/.X11-unix/X$n" ] || [ -e "/tmp/.X$n-lock" ] || { DNUM=$n; break; }
 done
 [ -n "$DNUM" ] || { say "no free X display"; exit 1; }
-Xvfb ":$DNUM" -screen 0 1440x900x24 -nolisten tcp >"$WORK/xvfb.log" 2>&1 &
+Xvfb ":$DNUM" -screen 0 1440x900x24 -nolisten tcp >"$WORK/xvfb.log" 2>&1 9>&- &
 XVFB_PID=$!
 sleep 1
 PORT=$(( 8900 + DNUM % 100 ))
 
 start_app() {
   (cd "$APP_DIR" && XDG_DATA_HOME="$WORK/data" DISPLAY=":$DNUM" GDK_BACKEND=x11 \
-     exec setsid nsh run --port "$PORT" >>"$WORK/app.log" 2>&1 </dev/null) &
+     exec setsid nsh run --port "$PORT" >>"$WORK/app.log" 2>&1 </dev/null 9>&-) &
   APP_PID=$!
 }
 
@@ -253,9 +331,9 @@ PY
 )"
 if [ "$ROBUST" = 1 ]; then
   say "robust run: ${MINUTES}-minute soak$([ "$IDLE" = 1 ] && echo ' (idle, no recovery checks)')"
-  python3 -I "$HERE/robust.py" "$ARGS"
+  python3 -I "$HERE/robust.py" "$ARGS" 9>&-
 else
-  python3 -I "$HERE/e2e.py" "$ARGS"
+  python3 -I "$HERE/e2e.py" "$ARGS" 9>&-
 fi
 RC=$?
 cp "$WORK/app.log" "$OUT/app.log" 2>/dev/null
