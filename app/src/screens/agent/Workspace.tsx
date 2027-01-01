@@ -114,6 +114,21 @@ export function AgentPanel(props: PanelProps) {
   const canAct = () => s.canAct() && !!c.pane();
   const needs = () => (canAct() ? (view()?.needsInput ?? null) : null);
   const busy = () => view()?.state === "working";
+  /**
+   * A box in the pane reads keys as answers (permission, question, host confirm): text + Enter typed
+   * there would pick an option, so the composer never types into the pane while one is up (the same
+   * rule as the store's prompt queue).
+   */
+  const awaitingAnswer = () => {
+    const v = view();
+    if (v?.needsInput || v?.confirm) return true;
+    const ps = (c.pane() as { program_status?: { state?: string; kind?: string } | null } | null)?.program_status;
+    return ps?.state === "blocked" && (ps.kind === "permission" || ps.kind === "question");
+  };
+  const typeToTerminal = async (t: string) => {
+    if (awaitingAnswer()) throw new Error(`${name()} is waiting for an answer: answer its prompt first`);
+    await s.typeToPane(name(), t);
+  };
   const task = () => view()?.task ?? c.task();
   const queued = () => s.queue()[name()] ?? null;
   const since = () => s.attention().find((x) => x.agent === name() && x.needsInput)?.since ?? null;
@@ -182,7 +197,7 @@ export function AgentPanel(props: PanelProps) {
         draft={editDraft}
         onDraftTaken={() => editDraft.set(null)}
         send={(t) => s.prompt(name(), t)}
-        typeToTerminal={(t) => s.typeToPane(name(), t)}
+        typeToTerminal={typeToTerminal}
         stop={() => void s.stopAgent(name()).catch(() => undefined)}
         files={files}
       />

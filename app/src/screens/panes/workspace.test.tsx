@@ -152,6 +152,21 @@ test("desktop: @ picks a file as a chip; a refused prompt shows the error", asyn
   await app.waitFor("id:composer-error");
 });
 
+test("desktop: with worker-1's permission box up, a slash command or Type never reaches the pane", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:approval-card");
+  await app.type("id:composer-input", "/help");
+  await app.press("id:composer-send");
+  await app.waitFor("id:composer-error");
+  expect(app.texts("id:composer-error").join("")).toContain("answer its prompt first");
+  await app.press("id:tab-terminal");
+  await app.waitFor("id:workspace-terminal");
+  await app.type("id:composer-input", "/help");
+  await app.press("id:composer-type");
+  await app.waitFor("id:composer-error");
+  expect(calls(app)).not.toContain("paneSend");
+});
+
 test("desktop: only raw output shows the Live terminal notice; its link opens the Terminal tab", async () => {
   const app = await open(ENTRY, DESK);
   await app.press("id:pick-lead");
@@ -175,9 +190,13 @@ test("desktop: Terminal tab frames the live pane; the prompt bar sends keys; ⌘
   await app.waitFor("id:prompt-bar");
   await app.press("id:prompt-bar-deny");
   await app.waitUntil(() => calls(app).includes('paneKeys["w1:p2",["Escape"]]'));
+  // The mock's box stays up, so Type goes to an idle agent (lead): no box, straight into its pane.
+  await app.press("id:pick-lead");
+  await app.press("id:tab-terminal");
+  await app.waitFor("id:workspace-terminal");
   await app.type("id:composer-input", "/compact");
   await app.press("id:composer-type");
-  await app.waitUntil(() => calls(app).includes('paneSend["w1:p2","/compact",true]'));
+  await app.waitUntil(() => /paneSend\["[^"]+","\/compact",true\]/.test(calls(app)));
   await app.press("id:tab-conversation");
   await app.waitFor("id:conversation");
 });
