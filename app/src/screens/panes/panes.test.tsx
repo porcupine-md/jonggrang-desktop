@@ -452,7 +452,8 @@ test("stream: live pane over the stream, marked seen, older output paged in", as
   let log = await calls(app);
   expect(log).toContain('paneStream(["w1:p2",1000])');
   expect(log).toContain('markSeen([{"pane":"w1:p2"}])');
-  expect(log).not.toContain('paneRead(["w1:p2"');
+  // Not polled: the store's needs-input check may read its screen once (`…,true]`), nothing else.
+  expect(log.split("|").filter((c) => c.startsWith('paneRead(["w1:p2"') && !c.endsWith(",true])"))).toEqual([]);
   // Wrap off: the grid is the host's 120 columns.
   await desktopMenu(app, "wrap");
   await app.waitUntil(() => grid(app)?.need === 120);

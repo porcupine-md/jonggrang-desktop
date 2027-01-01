@@ -1,0 +1,279 @@
+// The v4 agent model: status priority, attention items, the incremental
+// transcript, needs-input detection (debounced, self-clearing), the prompt
+// queue, notifications / badge hooks and the v4 actions, over MockBackend.v4().
+import { expect, test } from "nsh/test";
+import {
+  agentStatesOf,
+  attentionItemsOf,
+  createStore,
+  MockBackend,
+  nativeParsers,
+  TranscriptCache,
+  V4_AGENTS,
+  V4_SCREENS,
+  type AgentNotice,
+  type AgentView,
+  type Pane,
+  type TranscriptItem,
+} from "./index";
+
+const FAST = { teamDebounceMs: 10, paneTickMs: 20, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 20 };
+
+async function until(cond: () => boolean, ms = 3000): Promise<void> {
+  const end = Date.now() + ms;
+  while (!cond()) {
+    if (Date.now() > end) throw new Error("timed out waiting for condition");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function v4(extra: { workingWindowMs?: number; quietMs?: number } = {}) {
+  const mock = MockBackend.v4();
+  const notices: AgentNotice[] = [];
+  const badges: number[] = [];
+  const store = createStore(mock, {
+    ...FAST,
+    model: {
+      quietMs: extra.quietMs ?? 30,
+      tickMs: 20,
+      recheckMs: 60,
+      workingWindowMs: extra.workingWindowMs ?? 300,
+      notify: (n) => notices.push(n),
+      setBadge: (n) => badges.push(n),
+    },
+  });
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", "app");
+  await until(() => store.online() && store.board() !== null && store.panes().length === 9);
+  // The snapshot parses every agent pane once: worker-2's question shows up.
+  await until(() => store.agentView("worker-2")?.needsInput != null);
+  await until(() => store.reviewQueue() !== null && store.confirms().length === 1);
+  return { mock, store, notices, badges };
+}
+
+const statesOf = (views: AgentView[]) => Object.fromEntries(views.map((v) => [v.name, v.state]));
+
+// ---------------------------------------------------------------- pure
+
+test("status priority: needs-you > failed > blocked > working > idle > done", () => {
+  const now = 10_000;
+  const pane = (state: string, kind?: string): Pane => ({ id: "p", focused: false, program_status: { state, seen: true, source: "agent", kind } });
+  const needs = { kind: "permission" as const, title: "Bash command", question: "Do you want to proceed?", options: [], raw_box: "" };
+  expect(agentStatesOf({ now, needsInput: needs, task: { id: "t", title: "t", status: "review" }, pane: pane("working") })).toEqual(["needs-you", "failed", "working"]);
+  expect(agentStatesOf({ now, task: { id: "t", title: "t", status: "review" }, pane: pane("working") })).toEqual(["failed", "working"]);
+  expect(agentStatesOf({ now, task: { id: "t", title: "t", status: "waiting" }, lastOutputAt: now - 1000 })).toEqual(["blocked", "working"]);
+  // Output older than the window is not working.
+  expect(agentStatesOf({ now, agentStatus: "idle", lastOutputAt: now - 6000 })).toEqual(["idle"]);
+  expect(agentStatesOf({ now, agentStatus: "idle", lastOutputAt: now - 6000, workingWindowMs: 7000 })).toEqual(["working"]);
+  expect(agentStatesOf({ now, task: { id: "t", title: "t", status: "done" } })).toEqual(["done"]);
+  expect(agentStatesOf({ now, agentStatus: "stopped" })).toEqual(["done"]);
+  // program_status blocked on a permission is needs-you; an error exit is failed.
+  expect(agentStatesOf({ now, pane: pane("blocked", "permission") })[0]).toBe("needs-you");
+  expect(agentStatesOf({ now, pane: pane("error") })[0]).toBe("failed");
+  expect(agentStatesOf({ now, reviewForUser: true, task: { id: "t", title: "t", status: "approval" } })).toEqual(["needs-you", "done"]);
+});
+
+test("attention items come in §3.5 section order and keep their first-seen age", () => {
+  const view = (name: string, state: AgentView["state"], extra: Partial<AgentView> = {}): AgentView => ({
+    id: name, name, role: "worker", harness: "claude", pane: `p-${name}`, task: null, state, states: [state],
+    needsInput: null, confirm: null, unseen: false, lastOutputAt: null, activity: null, ...extra,
+  });
+  const items = attentionItemsOf({
+    views: [
+      view("done-1", "done", { unseen: true }),
+      view("ask", "needs-you", { needsInput: { kind: "question", title: "q", question: "Which?", options: [], raw_box: "" } }),
+    ],
+    tasks: [{ id: "t9", title: "Broken", status: "review", assignee: "x" }],
+    reviewQueue: { approvals: [{ task: "t8", title: "Ready", assignee: "y", lanes: [{ lane: "product", approved: false }] }], reviewers: [] },
+    confirms: [{ id: "c", tool: "pane_keys", why: null, pane: "p-ask", client: null, until: null }],
+    leaseRequests: [{ id: "l1", from: "z", glob: "src/**" }],
+    firstSeen: { "question:ask": 5 },
+    now: 100,
+  });
+  expect(items.map((x) => x.id)).toEqual(["question:ask", "confirm:c", "lease:l1", "review:t8", "failed:t9", "done:done-1"]);
+  expect(items.map((x) => x.section)).toEqual(["needs-you", "needs-you", "needs-you", "reviews", "failed", "done"]);
+  expect(items[0].since).toBe(5);
+  expect(items[1].since).toBe(100);
+  expect(items[1].agent).toBe("ask");
+  expect(items[0].verb).toBe("asks you");
+  expect(items[4].verb).toBe("gate failed");
+});
+
+test("the bridge parsers find each prompt kind on the fixture screens", () => {
+  const perm = nativeParsers.detectNeedsInput(V4_SCREENS.permission, "claude");
+  expect(perm?.kind).toBe("permission");
+  expect(perm?.command).toBe("rm -rf target/ node_modules/.cache");
+  expect(perm?.options.map((o) => o.key)).toEqual(["1", "2", "3"]);
+  expect(nativeParsers.detectNeedsInput(V4_SCREENS.question, "claude")?.kind).toBe("question");
+  expect(nativeParsers.detectNeedsInput(V4_SCREENS.yesNo, "pi")?.kind).toBe("yes_no");
+  expect(nativeParsers.detectNeedsInput(V4_SCREENS.working, "claude")).toBe(null);
+  const items = nativeParsers.parseTranscript(V4_SCREENS.working, "claude");
+  expect(items.some((i) => i.type === "tool" && i.name === "Update")).toBe(true);
+});
+
+test("the transcript cache parses only the new tail, follows a sliding window and restarts on a clear", () => {
+  const seen: string[] = [];
+  const cache = new TranscriptCache((t) => {
+    seen.push(t);
+    return t
+      .split("\n")
+      .filter((l) => l.startsWith("● "))
+      .map((l): TranscriptItem => ({ type: "assistant", text: l.slice(2) }));
+  });
+  const a = "● one\n  more\n● two\n";
+  expect(cache.update(a).map((x) => (x as { text: string }).text)).toEqual(["one", "two"]);
+  expect(cache.update(a)).toBe(cache.update(a)); // unchanged text: no work, same array
+  const parses = cache.parses;
+  const b = a + "  two more\n● three\n";
+  expect(cache.update(b).map((x) => (x as { text: string }).text)).toEqual(["one", "two", "three"]);
+  // Only the tail since the last block start was parsed, never `● one` again.
+  expect(seen.slice(-2).some((t) => t.includes("● one"))).toBe(false);
+  expect(cache.parses - parses).toBe(2);
+  // A sliding window (pane_read's last N lines) still appends.
+  const slid = b.split("\n").slice(2).join("\n") + "● four\n";
+  expect(cache.update(slid).map((x) => (x as { text: string }).text)).toEqual(["one", "two", "three", "four"]);
+  // A cleared pane starts over.
+  expect(cache.update("● fresh\n").map((x) => (x as { text: string }).text)).toEqual(["fresh"]);
+});
+
+// ---------------------------------------------------------------- over the store
+
+test("every fixture agent shows its §2 state; the inbox has every section", async () => {
+  const { store, mock } = await v4();
+  expect(statesOf(store.agentViews())).toEqual({ ...V4_AGENTS });
+  const w1 = store.agentView("worker-1")!;
+  expect(w1.needsInput?.kind).toBe("permission");
+  expect(w1.confirm?.id).toBe("c1");
+  expect(w1.activity).toBe("wants to run rm -rf target/ node_modules/.cache");
+  expect(store.agentView("worker-4")?.task?.id).toBe("billing");
+  expect(store.agentView("worker-4")?.harness).toBe("pi");
+  const kinds = store.attention().map((x) => `${x.section}/${x.kind}/${x.agent}`);
+  expect(kinds).toEqual([
+    "needs-you/permission/worker-1",
+    "needs-you/question/worker-2",
+    "needs-you/confirm/worker-1",
+    "reviews/review/worker-7",
+    "failed/failed/worker-4",
+    "done/done/worker-6",
+  ]);
+  expect(store.attentionCount()).toBe(5);
+  expect(store.attentionCounts()).toEqual({ needsYou: 3, reviews: 1, failed: 1, done: 1, all: 5 });
+  expect(store.attentionIn("reviews")[0].lanes).toEqual(["product"]);
+  // The screen was read with screen=true, not on every frame.
+  expect(mock.callsOf("paneRead").filter((c) => c[2] === true).length).toBeGreaterThan(0);
+  // The failed item's log comes from gate_log.
+  const log = await store.gateLog("billing");
+  expect(log.text).toContain("gate failed: exit 1");
+  store.stop();
+});
+
+test("a prompt clears itself once it leaves the screen; approve sends the exact key", async () => {
+  const { store, mock } = await v4();
+  await store.approve("worker-1", "2");
+  expect(mock.callsOf("paneKeys").at(-1)).toEqual(["w1:p2", ["2"]]);
+  // The answer in the terminal: the box goes away, output follows.
+  mock.setPaneText("w1:p2", V4_SCREENS.working);
+  mock.appendPane("w1:p2", "● Cleared.\n");
+  await until(() => store.agentView("worker-1")?.needsInput === null);
+  expect(store.attention().some((x) => x.id === "permission:worker-1")).toBe(false);
+  // worker-2 answers in its own terminal (no event at all): the re-check clears it.
+  mock.setPaneText("w1:p3", V4_SCREENS.idle);
+  await until(() => store.agentView("worker-2")?.needsInput === null);
+  store.stop();
+});
+
+test("output is debounced: a burst reads the screen once, marks working, then goes idle", async () => {
+  const { store, mock } = await v4({ workingWindowMs: 250, quietMs: 60 });
+  const screenReads = () => mock.callsOf("paneRead").filter((c) => c[0] === "w1:p1" && c[2] === true).length;
+  await sleep(80);
+  const before = screenReads();
+  for (let i = 0; i < 5; i++) mock.appendPane("w1:p1", `line ${i}\n`);
+  await until(() => store.agentView("lead")?.state === "working");
+  await until(() => screenReads() === before + 1);
+  await sleep(150);
+  expect(screenReads()).toBe(before + 1);
+  // No output for longer than the window: back to idle.
+  await until(() => store.agentView("lead")?.state === "idle", 2000);
+  store.stop();
+});
+
+test("prompt queue: a busy agent gets one chip, edits replace it, and it sends on idle", async () => {
+  const { store, mock } = await v4();
+  expect(await store.prompt("worker-3", "add a test")).toBe("queued");
+  expect(await store.prompt("worker-3", "add two tests")).toBe("queued");
+  expect(Object.keys(store.queue())).toEqual(["worker-3"]);
+  expect(store.queue()["worker-3"].text).toBe("add two tests");
+  expect(store.queue()["worker-3"].volatile).toBe(true);
+  store.editQueued("worker-3", "add three tests");
+  expect(mock.callsOf("agentPrompt")).toHaveLength(0);
+  // worker-3 finishes its turn.
+  mock.emit({ type: "pane_change", what: "program_status_changed", pane: "w1:p4", raw: { program_status: { state: "idle", seen: true, source: "agent" } } });
+  await until(() => mock.callsOf("agentPrompt").length === 1);
+  expect(mock.callsOf("agentPrompt")[0].slice(0, 2)).toEqual(["worker-3", "add three tests"]);
+  await until(() => store.queue()["worker-3"] === undefined);
+  // An idle agent gets the prompt at once; remove and send-now work on a chip.
+  expect(await store.prompt("lead", "plan search")).toBe("sent");
+  store.queuePrompt("worker-5", "later");
+  store.removeQueued("worker-5");
+  expect(store.queue()["worker-5"]).toBe(undefined);
+  store.queuePrompt("worker-1", "now please");
+  await store.sendQueuedNow("worker-1");
+  expect(mock.callsOf("agentPrompt").some((c) => c[0] === "worker-1" && c[1] === "now please")).toBe(true);
+  store.stop();
+});
+
+test("notifications for needs-you / failed / review-ready unless that agent is focused; badge follows the count", async () => {
+  const { store, mock, notices, badges } = await v4();
+  await until(() => badges.length > 0);
+  expect(badges.at(-1)).toBe(5);
+  store.setFocusedAgent("worker-5");
+  // worker-5 gets a prompt while focused: no notification.
+  mock.setPaneText("w1:p6", V4_SCREENS.permission);
+  await store.checkNeedsInput("w1:p6");
+  await until(() => store.agentView("worker-5")?.state === "needs-you");
+  store.evaluateAttention();
+  expect(notices.some((n) => n.agent === "worker-5")).toBe(false);
+  // worker-3 fails its gate while nobody looks at it.
+  mock.setTaskStatus("api-routes", "review");
+  await until(() => store.agentView("worker-3")?.state === "failed");
+  await until(() => notices.some((n) => n.agent === "worker-3" && n.kind === "failed"));
+  // A new task waits for the user's review.
+  mock.data.reviewQueue!.approvals.push({ task: "search", title: "Search", assignee: "lead", lanes: [{ lane: "product", approved: false }] });
+  await store.refreshReviewQueue();
+  await until(() => notices.some((n) => n.kind === "review" && n.id === "review:search"));
+  await until(() => badges.at(-1) === 8);
+  store.stop();
+});
+
+test("actions: stop is Escape, typeToPane sends text, new task prompts the lead", async () => {
+  const { store, mock } = await v4();
+  await store.stopAgent("worker-3");
+  expect(mock.callsOf("paneKeys").at(-1)).toEqual(["w1:p4", ["Escape"]]);
+  await store.typeToPane("worker-2", "mock the API");
+  expect(mock.callsOf("paneSend").at(-1)).toEqual(["w1:p3", "mock the API", true]);
+  await store.newTask("Add CSV export");
+  expect(mock.callsOf("agentPrompt").at(-1)?.slice(0, 2)).toEqual(["lead", "Add CSV export"]);
+  expect(store.leadAgent()?.name).toBe("lead");
+  await store.taskRetry("billing");
+  expect(mock.callsOf("taskRetry").at(-1)).toEqual(["billing"]);
+  await store.reviewReject("api-auth", "copy is wrong");
+  expect(mock.callsOf("reviewReject").at(-1)).toEqual(["api-auth", "copy is wrong"]);
+  store.stop();
+});
+
+test("transcript: parsed from the watched scrollback, updated as it grows", async () => {
+  const { store, mock } = await v4();
+  const stop = store.watchTranscript("worker-3");
+  await until(() => store.transcript("worker-3").length > 0);
+  expect(store.transcript("worker-3").some((i) => i.type === "tool" && i.name === "Update")).toBe(true);
+  mock.appendPane("w1:p4", "\n● Bash(npm test)\n  ⎿  Error: Exit code 1\n");
+  await until(() => store.transcript("worker-3").some((i) => i.type === "tool" && i.name === "Bash"));
+  const bash = store.transcript("worker-3").find((i) => i.type === "tool" && i.name === "Bash") as Extract<TranscriptItem, { type: "tool" }>;
+  expect(bash.exit_code).toBe(1);
+  stop();
+  store.disconnect();
+  expect(store.transcript("worker-3")).toEqual([]);
+  store.stop();
+});

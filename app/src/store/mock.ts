@@ -35,10 +35,12 @@ import type {
   TaskDetail,
   TaskSummary,
   Workspace,
+  ReviewQueue,
 } from "./types";
 import { demoData, type MockExtras } from "./mock-data/demo";
 import { runLive } from "./mock-data/live";
 import * as v48 from "./mock-data/v048";
+import { v4Data } from "./mock-data/v4";
 
 /** Pane scrollback the mock keeps (older lines are dropped). */
 const MAX_PANE_LINES = 3000;
@@ -72,9 +74,14 @@ export interface MockData {
   /** Host confirms already pending when the app connects (`pendingConfirms`); kept
    * current by emitted host.confirm_pending / host.confirm_resolved events. */
   confirms?: PendingConfirm[];
+  /** gate_log text by task id (0.49). */
+  gateLogs?: Record<string, string>;
+  /** review_list as the host answers it; derived from the board when absent. */
+  reviewQueue?: ReviewQueue;
 }
 
 export { demoData, type MockExtras };
+export { v4Data, V4_AGENTS, V4_SCREENS } from "./mock-data/v4";
 
 /** The built-in "This computer" entry (listed, unsaved, while a local jonggrang is found). */
 export const MOCK_LOCAL: Machine = {
@@ -247,6 +254,14 @@ export class MockBackend implements Backend {
     return m;
   }
 
+  /** The v4 fixture host: an agent in every §2 state, a user review lane, a host
+   * confirm and gate logs (mock-data/v4.ts). No live clock; `pane.output` on. */
+  static v4(): MockBackend {
+    const m = new MockBackend(v4Data());
+    m.outputEvents = true;
+    return m;
+  }
+
   /** Starts the live clock (panes grow, statuses change); idempotent. */
   startLive(tickMs = 1500): void {
     if (!this.stopLive) this.stopLive = runLive(this, tickMs);
@@ -287,10 +302,17 @@ export class MockBackend implements Backend {
     this.data.paneText[pane] = text;
   }
 
+  /** Whether `appendPane` emits `pane.output` as a 0.48 host does (off by default: older tests count events). */
+  outputEvents = false;
+
   /** Appends output to a pane (keeps the last MAX_PANE_LINES lines). */
   appendPane(pane: string, text: string): void {
     const next = (this.data.paneText[pane] ?? "") + text;
     this.data.paneText[pane] = tail(next, MAX_PANE_LINES);
+    if (this.outputEvents) {
+      const p = this.data.panes.find((x) => x.id === pane);
+      this.emit({ type: "pane_change", what: "output", pane, tab: p?.tab ?? null, workspace: p?.workspace ?? null, project: p?.project ?? null, raw: {} });
+    }
     const raw = v48.colorize(text).replace(/\n/g, "\r\n");
     for (const fn of [...(this.streams.get(pane) ?? [])]) fn({ type: "data", text: raw });
   }
@@ -1095,7 +1117,16 @@ export class MockBackend implements Backend {
     });
   }
   reviewList() {
-    return this.call("reviewList", [], () => (this.needs("review_list"), v48.reviewQueueOf(this.data.board)));
+    return this.call("reviewList", [], () => (this.needs("review_list"), this.data.reviewQueue ?? v48.reviewQueueOf(this.data.board)));
+  }
+  gateLog(task: string, maxBytes?: number) {
+    return this.call("gateLog", [task, maxBytes], () => {
+      this.needs("gate_log");
+      const text = this.data.gateLogs?.[task];
+      if (text === undefined) throw new Error(`no gate log for task ${task}`);
+      const cut = maxBytes && text.length > maxBytes ? text.slice(text.length - maxBytes) : text;
+      return { task, path: `.jonggrang/gate/${task}.log`, bytes: text.length, truncated: cut.length < text.length, text: cut };
+    });
   }
   hostInfo() {
     return this.call("hostInfo", [], () => (this.online(), this.needs("host_info"), v48.hostInfoOf(this.state.machine ?? "devbox", this.state.mode)));
@@ -1233,7 +1264,7 @@ export const MOCK_TOOLS = [
   "layout_apply", "layout_get", "split_resize", "tab_rename", "tab_move", "mark_seen", "files_read", "files_list",
   "grep", "diff", "git_status", "git_log", "git_branches", "git_diff", "git_stage", "git_unstage", "git_commit",
   "git_branch_switch", "host_info", "session_list", "session_create", "session_rename", "session_kill",
-  "memory_search", "memory_get", "report", "events_wait", "events_history",
+  "memory_search", "memory_get", "report", "events_wait", "events_history", "gate_log",
 ];
 
 const MOCK_KEY_NAMES = [

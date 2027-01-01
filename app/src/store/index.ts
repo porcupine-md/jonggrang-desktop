@@ -20,7 +20,37 @@ export { applyDelta } from "./delta";
 export { findProject, isProjectAmbiguous, liveAgents, paneInProject, projectOfPane, projectWorkspace, type ProjectTeam } from "./scope";
 export { MOCK_TOOLS } from "./mock";
 export { realHostBackend, REAL_PROJECTS } from "./realHost";
-export { MockBackend, mockData, demoData, kindOf, type MockData, type MockExtras } from "./mock";
+export { MockBackend, mockData, demoData, kindOf, v4Data, V4_AGENTS, V4_SCREENS, type MockData, type MockExtras } from "./mock";
+export {
+  agentStateOf,
+  agentStatesOf,
+  attentionCountOf,
+  attentionItemsOf,
+  harnessOf,
+  nativeParsers,
+  paneOfAgent,
+  taskOfAgent,
+  userLanesPending,
+  ATTENTION_SECTIONS,
+  QUEUE_IS_VOLATILE,
+  STATE_PRIORITY,
+  TranscriptCache,
+  type AgentModel,
+  type AgentModelOptions,
+  type AgentNotice,
+  type AgentState,
+  type AgentStateInput,
+  type AgentView,
+  type AttentionItem,
+  type AttentionKind,
+  type AttentionSection,
+  type InputOption,
+  type LeaseRequest,
+  type NeedsInput,
+  type Parsers,
+  type QueuedPrompt,
+  type TranscriptItem,
+} from "./agentModel";
 export {
   createStore,
   EVENT_KINDS,

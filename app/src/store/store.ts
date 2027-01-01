@@ -13,6 +13,7 @@
 
 import { batch, computed, signal } from "nsh";
 import type { Backend } from "./backend";
+import { createAgentModel, type AgentModelOptions } from "./agentModel";
 import { applyDelta, deltaOf } from "./delta";
 import { handled } from "./promise";
 import { isProjectAmbiguous, liveAgents, type ProjectTeam } from "./scope";
@@ -69,6 +70,8 @@ export interface StoreOptions {
   eventBuffer?: number;
   /** Shortest gap between two reads of every project's team (refreshProjectTeams, ms). */
   projectTeamsMinMs?: number;
+  /** The v4 agent model's timings, parsers and notification hooks. */
+  model?: AgentModelOptions;
 }
 
 const DEFAULTS: Required<StoreOptions> = {
@@ -80,6 +83,7 @@ const DEFAULTS: Required<StoreOptions> = {
   paneLines: 200,
   eventBuffer: 200,
   projectTeamsMinMs: 10000,
+  model: {},
 };
 
 /** Called with each batch of events the loop receives (never empty, never a reset)
@@ -198,6 +202,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   const watched = new Map<string, number>(); // pane → watchers
   const reading = new Set<string>();
   const listeners = new Set<StoreEventListener>();
+  let afterSnapshot: () => void = () => undefined; // set once the agent model exists
   let recent: ReceivedBatch[] = []; // ring buffer of the last `eventBuffer` batches
   // Confirm ids seen live while a seed is in flight: the seed is older than them.
   let seeding = 0;
@@ -423,6 +428,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       refreshHost(),
     ]);
     loading.set(false);
+    afterSnapshot();
     const bad = results.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
     if (bad) fail(bad.reason);
   }
@@ -665,7 +671,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     }
   }
 
-  return {
+  const store = {
     backend,
     // signals (read: call; screens should not set them directly)
     conn,
@@ -970,5 +976,48 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     sessionCreate: (name: string) => act("sessionCreate", () => backend.sessionCreate(name)),
     sessionRename: (session: string, name: string) => act(`sessionRename:${session}`, () => backend.sessionRename(session, name)),
     sessionKill: (session: string, deleteState?: boolean) => act(`sessionKill:${session}`, () => backend.sessionKill(session, deleteState)),
+    /** `gate_log` (0.49): the end of a task's newest gate log (rejects `no gate log …` or `unsupported:`). */
+    gateLog: (task: string, maxBytes?: number) => backend.gateLog(task, maxBytes),
+  };
+
+  // --- v4 agent model (agentModel.ts): status, needs-input, transcript, attention, queue ---
+  const model = createAgentModel(
+    {
+      agents,
+      tasks,
+      panes,
+      paneText,
+      visiblePanes,
+      confirms,
+      reviewQueue,
+      online,
+      canAct,
+      onEvents: store.onEvents,
+      watchPane: store.watchPane,
+      paneRead: (p, l, s) => backend.paneRead(p, l, s),
+      paneKeys: store.paneKeys,
+      paneSend: store.paneSend,
+      agentPrompt: store.agentPrompt,
+      fail,
+    },
+    opt.model,
+  );
+  afterSnapshot = () => model.checkAll();
+  const { startModel, stopModel, clearModel, ...modelApi } = model;
+  return {
+    ...store,
+    ...modelApi,
+    start(): void {
+      store.start();
+      startModel();
+    },
+    stop(): void {
+      stopModel();
+      store.stop();
+    },
+    disconnect(): void {
+      store.disconnect();
+      clearModel();
+    },
   };
 }

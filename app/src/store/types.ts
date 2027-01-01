@@ -674,3 +674,12 @@ export interface PairHandle {
   done: Promise<Machine>;
   cancel(): void;
 }
+
+/** `gate_log` (0.49): the end of a task's newest gate log. */
+export interface GateLog {
+  task: string;
+  path: string;
+  bytes: number;
+  truncated: boolean;
+  text: string;
+}
