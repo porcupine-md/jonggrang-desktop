@@ -1,0 +1,183 @@
+# v6 performance profile: why the app feels slow
+
+**Setup (2027-01-01, worker-1).** I ran a HEAD snapshot of the app, built outside the checkout, with throwaway
+instrumentation:
+
+- Every `Backend` call was logged with its start time, its duration and the number of calls in flight.
+- A 50 ms timer measured how late the JS thread ran (lag).
+- Counters tracked how often `agentModel` `views`/`items` recompute.
+- `store.apply` was timed.
+
+The host was the local jonggrang 0.51.0 over stdio, with 80 panes in all sessions on the machine. The app ran on Xvfb
+at 1440×900. I used a throwaway project `perfw1x7` with a claude:haiku lead and worker in `--ask` mode. The lead added
+about 100 tasks with `task_add` while the worker ran them, so the board changed every few seconds. Clicks were sent
+with xdotool. "Response" means the first change to the window's pixels, polled every 60 ms, so read it as ±60 ms. No
+repo code was changed. Teardown: session stopped, project forgotten, snapshot deleted.
+
+## 1. Numbers
+
+### Click → first visible response
+
+| Action | Light load | 81–99 tasks, 2 busy agents |
+|---|---|---|
+| Open app (first run → board) | 188 ms first paint, board filled ≈1.6 s | — |
+| Open an agent (sidebar row) | 165–190 ms | 190 ms |
+| Go to Board | 186 ms | 271 ms |
+| Send the goal (Board composer) | 172 ms ("Sent to the lead" at 435 ms). `agent_prompt` itself took 316 ms | — |
+| Approve a prompt (card button) | 125 ms card gone. `pane_keys` took **282–335 ms**, queued behind `pane_read` | — |
+| Toggle Kanban → List / List → Kanban | — | **537 / 428 ms** |
+| Open the palette (Ctrl+K) | — | **0.5–1.0 s**, then the **JS thread freezes 3–8 s at a time while it is open** (below) |
+| Open a task drawer | — | the click landed on another card, because Queued re-sorted under the pointer (F5); a 5.2 s freeze followed |
+
+Switch project: not measured. The only other projects were real user teams, and switching the machine's session is
+off limits in real-host tests.
+
+### Palette freeze (the biggest single finding)
+I opened Ctrl+K on the 90-task board, waited, then pressed Escape at +22.4 s. JS lag per 50 ms tick (ms after opening →
+lag):
+
+```
++0.8 s 554   +4.0 s 3137   +4.6 s 565   +5.2 s 552   +11.9 s 6634   +12.5 s 546   +20.4 s 7806   +27.8 s 7401 (after Esc)
+```
+
+With the palette closed, lag never went above 160 ms in the whole run: 8 ticks over 300 ms in 10 minutes, all of them
+while the palette was open or just after it. Escape itself was handled about 5 s late.
+
+### Host event → app
+- **`events_wait` returns every ≈575 ms** on stdio, even for a batch of one event (70 polls in 43 s: p50 577 ms, p90
+  681 ms). Any host event (agent status, task claimed/done, needs_input) therefore reaches the app **0–600 ms late
+  (≈300 ms on average)** before the app does any work. The app then applies the batch in ≤1 ms (`PERF apply` showed
+  deliver 0–1 ms, apply 0–1 ms). Most batches are `pane_change:output` of the board TUI pane and the agent panes.
+- A task claimed/done moves its Board card on the next `team_status`, 250 ms debounce plus 4–55 ms for the call:
+  **≈0.3–0.9 s after the host event in total**.
+- A permission prompt reaches the sidebar with the agent_state event (same 0–600 ms). The card's text comes from a
+  screen parse after 1.2 s of quiet output (`quietMs`), and the first text shown was "Claude needs your permission"
+  (F6).
+
+### Operator calls (app request log)
+
+| Phase | Calls/s | Breakdown |
+|---|---|---|
+| First-run screen (connect + project list, 14 running projects) | 1.8 | `teamStatusOf` ×14 p50 471 ms (max 4.9 s); `panes` 5.4 s; `taskLedger`/`reviewList`/`agentFeatures`/`pendingConfirms`/`hostInfo` all ≈4.85 s: **queued behind the sweep** |
+| Open app → board, first 6 s | 7.5 | `teamStatusOf` ×14 again (2.3/s), snapshot calls 40–260 ms |
+| Board, lead working | 2.2 | `nextEvents` 1.6/s; `paneRead` 0.33/s (**the hidden board-TUI pane `w1:p2`: 8 of 14**) |
+| Lead Conversation open | **5.8** | **`paneRead` 4.1/s of the lead pane, 400 lines** (p50 49 ms, p90 238 ms, max 957 ms), even though 0.50+ transcripts come from `agent_transcript`; `nextEvents` 1.5/s |
+
+Cost of each call on the host itself (measured alone with a JSON-RPC bench; the stdio server answers one at a time):
+`team_status` 2 ms, `agent_transcript` 2 ms, `review_list` 2 ms, `events_history` 28 ms, `pane_read` 15 ms (400 lines or
+screen), `workspace_list`/`tab_list` 15 ms, **`pane_list {all_sessions}` 160 ms and 74 KB** (80 panes on this machine).
+Six `pane_read`s sent together finish at 16/31/46/62/77/93 ms: fully serial. A `team_status` sent behind a pending
+`events_wait` on the same child waits until it ends (1030 ms; gap 28). The bridge avoids this by putting `events_wait`
+on a second child.
+
+### App-side compute
+- `agentModel.views` recomputes **≈9×/s** while agents work (1192 → 1237 in 5 s). Each run costs ≈0.2 ms, so the
+  compute is cheap; the cost is in what it sets off. Every recompute rebuilds every `AgentView` object, and each
+  dependent (sidebar rows, Inbox, board header, palette) renders again.
+- JS lag with the palette closed: ≤160 ms. The worst was at startup (157 ms).
+- Startup: the dev host was already built, and the first backend call came 2.5 s after `nsh run` started. With a saved
+  project, the connect screen showed "Reopening perfw1x7" and then failed ("This computer did not list its projects in
+  time"). On a cold first run, the board was usable ≈1.6 s after Open app. Before that, the first-run screen waited
+  about 5 s for the project sweep (above).
+
+## 2. Causes ranked by impact, with a fix for each
+
+### C1. The palette rebuilds every entry on every store change (multi-second freezes). Fix now, S
+`screens/overlays/GoToAnything.tsx`: `all = () => paletteEntries(props)` and `shown = () => visibleEntries(...)` are
+plain functions that `items={shown()}` reads. Each store change (views 9×/s, `task.added`, `team_status`) rebuilds
+every command, agent and task entry, matches them again, and renders the whole list again in `V3Palette`.
+**Fix:**
+- Make `all` a `computed`. Build it once when the palette opens (`untracked` snapshot) and refresh it at most every 1 s.
+- Make `shown` a `computed` of `all` + `query`, and cap the rows it renders (e.g. 50, with "N more").
+- Key the `Each` rows by entry id, so a new task adds one row instead of rebuilding the list.
+
+**Expected:** the 3–8 s freezes go away. Opening takes <100 ms.
+
+### C2. Every host event waits up to 600 ms in `events_wait`. Needs 0.52 (push), part fixable now
+The stdio `events_wait` answers about every 575 ms however early the event came. **Now:** nothing the app can do on
+the host. Make sure no UI reaction adds more waiting on top:
+- The `team_status` debounce is 250 ms. Apply `data.delta` where it is present (it already does) and drop the debounce
+  to 50 ms.
+- Don't wait `quietMs` 1.2 s before the first screen parse of a new needs_input (parse at once, then again when quiet).
+
+**0.52:** the operator push events (`capabilities.experimental."jonggrang/events"`) or concurrent stdio requests remove
+the poll cadence. **Expected:** event → UI goes from ≈0.3–0.9 s to <100 ms.
+
+### C3. The Conversation polls 400 lines of the pane at 4 Hz on a serial server. Fix now, M
+While an agent's Conversation is open, the store reads its pane at 4 Hz (`store.ts` `paneTickMs: 250`,
+`paneLines: 400`). That is 245 reads a minute, and it is the reason `pane_keys` (the user's Allow click) waited
+282–335 ms and `pane_read` reached p90 238 ms.
+**Fix:**
+- When `features.transcript` is on, the Conversation is built from `agent_transcript`. Only the needs-input detector
+  needs the screen, and it reads it itself (`checkPane`). So don't `watchPane` the agent pane in Conversation
+  (`agentModel.ts` ~1484 already does this only as a fallback; find the caller that still registers the pane as
+  visible: `panes/controller.ts:76 setVisiblePanes` from the hidden LivePane).
+- Otherwise drop to 1 Hz with `pane_read {offset}` deltas.
+
+**Expected:** about 4 fewer calls/s, and user actions no longer queue. An Allow or Send answers in ≈20 ms instead of
+≈300 ms.
+
+### C4. `pane_list {all_sessions}` (160 ms, 74 KB) runs again on every pane/process event. Fix now, S
+`store.ts apply()`: every `pane` event and every `pane_change` with `what: process` sets `pn`, which calls
+`refreshPanes()`. On this machine that is a 160 ms call, serialized ahead of everything else, and it returns every
+pane of every session (80).
+**Fix:**
+- Debounce `refreshPanes` (500 ms, trailing).
+- Patch the one pane the event names where possible (`process` carries the pane id).
+- Ask only for the open project's session plus the sessions of agent panes, or `all_sessions` only when the Machine
+  view is open.
+
+**Expected:** −160 ms of serial host time per pane event. The big JSON parse leaves the JS thread too.
+
+### C5. The first run and project open sweep every project's team (14×) and block the snapshot. Fix now, S
+`refreshProjectTeams(true)` runs inside `refreshAll`, once on connect and again on open. Its 14 `teamStatusOf` calls
+(p50 471 ms on busy projects) run before `taskLedger`, `reviewList`, `agentFeatures` and `pendingConfirms` on the same
+serial child, so those took ≈4.9 s on the first-run screen.
+**Fix:**
+- Run the open project's snapshot first.
+- Start `refreshProjectTeams` after `afterSnapshot()`, 2 at a time.
+- Skip the forced second sweep on Open app when the first one is under 10 s old.
+
+**Expected:** the board is ready ≈1–4 s sooner on a machine with many projects.
+
+### C6. `views` recomputes 9×/s and rebuilds every agent's object. Fix now, M
+`agentModel.ts`:
+- The `clock` ticks every 1 s while any output is recent.
+- `lastOutput` is copied on every `pane_change:output` batch, once per `events_wait`.
+- Both are inputs of `views`, which builds new `AgentView` objects, so every consumer renders again even when nothing
+  visible changed.
+
+**Fix:**
+- Split the time-dependent part (working → idle after `workingWindowMs`) into a small per-agent `computed`.
+- Keep `views` structurally stable: reuse the previous object when its fields are equal.
+- Record `lastOutput` only for agent panes of the open project (today every pane's output is recorded and
+  `scheduleCheck`ed, including the board TUI pane: the 8 hidden `w1:p2` reads).
+
+**Expected:** fewer renders in the sidebar, the Inbox and the board header. This reduces jank; it does not stop a
+freeze.
+
+### C7. Kanban/List toggle 430–540 ms on 90 tasks. Fix now, M
+Both layouts render every card. Queued held 77–93 cards.
+**Fix:** render the first ≈30 cards per column and load more as the user scrolls (or "Show 63 more"), and key `Each`
+by task id so a `task.added` adds one card.
+**Expected:** the toggle takes <150 ms, and `task.added` no longer rebuilds the column.
+
+### C8. Lists move under the pointer (seen again: F5)
+The sidebar re-sorted between two clicks and opened the wrong agent twice. The board's Queued column shifted when
+t005 finished, so a click meant for one card hit the next one. This is not raw speed, but users read it as lag or
+misfire. See `v6-FRICTION.md` F5 for the fix.
+
+## 3. What needs jonggrang 0.52 and what the app can fix now
+
+| Item | Now, in the app | Needs 0.52 (stdio concurrent requests + pane stream) |
+|---|---|---|
+| C1 palette freeze | ✅ all of it | — |
+| C2 event latency | a shorter debounce and parsing at once save 0.2–1.2 s | push events / concurrent stdio remove the ≈575 ms cadence |
+| C3 pane polling | ✅ stop watching with transcripts; 1 Hz deltas | pane stream (gap 27/44) replaces polling entirely |
+| C4 pane_list refetch | ✅ debounce, patch, scope | — |
+| C5 startup sweep | ✅ reorder and defer | concurrent stdio lets the sweep run beside the snapshot |
+| C6 views churn | ✅ | — |
+| C7 long board lists | ✅ | — |
+| Serial queueing in general (gap 28) | C3–C5 cut the queue a lot | concurrent requests make a click independent of polls |
+
+**Suggested order:** C1 (S, the worst user-visible freeze), C3 + C4 (the serial queue), C5, then C6/C7.
