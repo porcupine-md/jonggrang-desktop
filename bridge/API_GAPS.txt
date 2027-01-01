@@ -1,7 +1,19 @@
 jg-bridge: gaps in jonggrang-sdk / the operator API for a fully native UI
 ==========================================================================
 
-Status against jonggrang-sdk 0.52.0 (git rev b312b4fb, the v0.52.0 tag).
+Status against jonggrang-sdk 0.53.0 (git rev d3a4053e, the v0.53.0 tag).
+0.53 closed in the bridge (sdk-053): 7 (pane.process has no exit_code:
+nothing reads it), 13 (project.opened/closed -> Event::Project; candi
+toasts as host.notify source "candi"), 17 (data.code: Error::code() stable,
+`detail` finer; the native module maps them to the app's kinds, never the
+text), 20 (typed files/git/host_info/session_* from the SDK, re-exported
+under the old names), 16 (uptime on macOS), 30 (`jonggrang machine install`,
+CLI only), 41 latency (Remote::host_ping / native ping: `ping` tool, older
+hosts time host_info), 42 (pane_resize), 43 (pane_write), 47 (panes opened
+with pane_open_shell need no confirm), 48 (agent_* resolve the project's
+session), 49 (--ask pre-allows mcp__jonggrang__*), 45 partly (tab_create
+takes project). The app side (store/screens) of ping, project events and
+the terminal is not wired yet. Still OPEN: 50 (NeedsInput.pending).
 0.52 closed items 24, 25, 27, 28, 35, 36, 40, 41 and 44 in the bridge; the
 app side of 35, 36, 40 and 41 (the new fields and calls in the store and
 UI) is done (t7). Items 1-30 were checked against 0.48.0, 31-38 against

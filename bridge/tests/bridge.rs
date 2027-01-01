@@ -164,7 +164,7 @@ async fn typed_calls_fill_the_project_and_decode() {
 async fn snapshot_lists_tool_failures_but_fails_on_connection_errors() {
     let mock = MockTransport::new();
     mock.reply_json("projects_list", json!({"projects": [{"name": "app", "path": "/p", "running": true}]}))
-        .fail("team_status", || Error::Tool { tool: "team_status".into(), message: "several projects".into(), code: None })
+        .fail("team_status", || Error::Tool { tool: "team_status".into(), message: "several projects".into(), code: None, detail: None })
         .reply_json("workspace_list", json!({"workspaces": [{"id": "w1", "focused": true}]}))
         .reply_json("tab_list", json!({"tabs": []}))
         .reply_json("pane_list", json!({"panes": [{"id": "w1:p1", "kind": "agent"}]}));

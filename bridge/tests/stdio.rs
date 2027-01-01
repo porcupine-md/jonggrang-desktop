@@ -88,8 +88,11 @@ async fn concurrent_calls_are_matched_by_id() {
 async fn tool_errors_keep_the_host_code() {
     let t = open(local(&[])).await.unwrap();
     match t.call_text("fail", json!({})).await {
-        Err(Error::Tool { code, message, .. }) => {
-            assert_eq!(code.as_deref(), Some("project_not_found"));
+        // A 0.52 host sends only the finer jonggrang.code: mapped onto the
+        // stable set, the finer one kept as detail (as the SDK does).
+        Err(Error::Tool { code, detail, message, .. }) => {
+            assert_eq!(code.as_deref(), Some("not_found"));
+            assert_eq!(detail.as_deref(), Some("project_not_found"));
             assert_eq!(message, "no such project");
         }
         other => panic!("{other:?}"),

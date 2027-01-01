@@ -171,6 +171,7 @@ async fn new_tools_send_their_arguments_and_decode() {
         tool: "grep".into(),
         message: "unknown tool: grep".into(),
         code: None,
+        detail: None,
     });
     let r = remote(&t);
     let s = r.git_status().await.unwrap();
@@ -178,7 +179,7 @@ async fn new_tools_send_their_arguments_and_decode() {
     let h = r.host_info().await.unwrap();
     assert_eq!((h.version.as_str(), h.uptime_secs), ("0.48.0", None));
     let f = r.files_list(Some("src"), Some(1), None, None, false).await.unwrap();
-    assert_eq!(f.entries[0].kind, "file");
+    assert_eq!(f.entries[0].r#type, "file");
     assert_eq!(t.calls_of("files_list")[0]["project"], "app");
     let l = r.layout_get("w1:t1").await;
     assert!(l.is_ok(), "{l:?}");
@@ -295,6 +296,7 @@ async fn pending_confirms_seed_from_events_history_unscoped() {
         tool: "events_history".into(),
         message: "unknown tool: events_history".into(),
         code: Some("unknown_tool".into()),
+        detail: None,
     });
     assert!(is_unsupported(&remote(&old).pending_confirms().await.unwrap_err()));
 }

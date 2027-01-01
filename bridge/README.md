@@ -63,6 +63,20 @@ Candi session, like `jonggrang attach --remote <target> -s S`:
   fails with `VersionMismatch` (`is_unsupported`) so the app polls `pane_read`.
 - 0.52 lease requests: `Remote::lease_requests` / `lease_release` /
   `lease_keep` (native `lease_requests`, `lease_release`, `lease_keep`).
+- 0.53 (`Features::shell` / `ping` / `v053`): the interactive terminal
+  `Remote::pane_open_shell` / `pane_write` (utf8, or `pane_write_bytes`
+  base64; 64 KiB calls) / `pane_resize` / `pane_close` (native
+  `pane_open_shell`, `pane_write`, `pane_resize`, `pane_close`; owned panes
+  need no confirm), `Remote::host_ping` (native `ping`: `{rtt_ms,
+  server_time_ms, version, via}`, `host_info` on older hosts),
+  `Event::Project` (`project.opened` / `project.closed`), typed results
+  (the SDK's `FilesList`, `GitStatus`, `HostInfo`, `Session*` …
+  re-exported) and error codes: `Error::code()` is the stable `data.code`,
+  `Error::Tool::detail` the finer one; the native module's `[kind]` prefix
+  is the finer one when the app knows it (`project_ambiguous`), else the
+  stable one mapped (`invalid_args` -> `bad_argument`, `busy` ->
+  `rate_limited`, `internal` / `not_running` -> `failed`, `conflict` ->
+  `refused`). The stdio transport reads `data.code` itself.
 - The local binary: an override (`Bridge::with_jonggrang_path`), else
   `jonggrang` on `PATH`, else `~/.local/bin/jonggrang`. On the ssh host the
   remote command tries `PATH` (login shell), then `~/.local/bin`.
@@ -86,10 +100,10 @@ Candi session, like `jonggrang attach --remote <target> -s S`:
 `jonggrang-sdk` comes from git, pinned to a public rev:
 
 ```toml
-jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "b312b4fb25564b169a1fbf52aee216346fd92fb2" } # v0.52.0 tag
+jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "d3a4053ead963327daa64d8f5c5a540b7d5705d1" } # v0.53.0 tag
 ```
 
-The v0.52.0 tag is `b312b4fb`.
+The v0.53.0 tag is `d3a4053e`.
 `spikes/mobile-sdk/Cargo.toml` should use the same rev (it still names the
 0.48 rev `4a5dd289` until a task that leases it bumps it). To bump it,
 change `rev` in both, then refresh the lockfiles:

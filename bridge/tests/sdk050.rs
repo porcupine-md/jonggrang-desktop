@@ -170,6 +170,7 @@ async fn interrupt_falls_back_to_esc_on_a_049_host() {
         tool: "agent_interrupt".into(),
         message: "unknown tool: agent_interrupt".into(),
         code: Some("unknown_tool".into()),
+        detail: None,
     });
     t.reply("pane_keys", "sent");
     let r = Remote::new(Arc::new(t.clone()));
@@ -204,7 +205,7 @@ async fn harness_status_and_host_info_path() {
     assert!(t.calls_of("harness_status")[0].get("project").is_none());
     let hi = r.host_info().await.unwrap();
     assert_eq!(hi.path.as_deref(), Some("/home/me/.local/bin/jonggrang"));
-    assert!(hi.harnesses.is_some());
+    assert!(!hi.harnesses.is_empty());
 }
 
 #[test]

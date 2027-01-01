@@ -24,11 +24,16 @@ use crate::transport::PaneWatch;
 pub fn is_unsupported(e: &Error) -> bool {
     match e {
         Error::VersionMismatch(_) => true,
-        Error::Tool { message, code, .. } => {
-            matches!(code.as_deref(), Some("unknown_tool"))
+        // `unknown_tool` is the finer code (0.53 `detail`; older hosts sent it
+        // as the code); 0.53 `unsupported` is a candi too old for the tool.
+        Error::Tool { message, code, detail, .. } => {
+            matches!(code.as_deref(), Some("unknown_tool" | "unsupported"))
+                || detail.as_deref() == Some("unknown_tool")
                 || message.starts_with("unknown tool")
         }
-        Error::Rpc { code, .. } => *code == -32601,
+        Error::Rpc { code, host_code, .. } => {
+            *code == -32601 || host_code.as_deref() == Some("unsupported")
+        }
         _ => false,
     }
 }
@@ -93,36 +98,6 @@ pub fn is_valid_key(key: &str) -> bool {
         || key.rsplit('+').next().is_some_and(|b| b.chars().count() == 1)
 }
 
-/// `host_info`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct HostInfo {
-    #[serde(default)]
-    pub host: String,
-    #[serde(default)]
-    pub version: String,
-    /// The jonggrang binary's canonical path (0.50; `None` before).
-    #[serde(default)]
-    pub path: Option<String>,
-    #[serde(default)]
-    pub os: String,
-    #[serde(default)]
-    pub arch: String,
-    /// `None` where the OS does not say (Linux only in 0.48).
-    #[serde(default)]
-    pub uptime_secs: Option<u64>,
-    #[serde(default)]
-    pub mode: Option<String>,
-    /// This device, as the host names it (control and full mode).
-    #[serde(default)]
-    pub device: Option<String>,
-    /// The other paired devices (control and full mode).
-    #[serde(default)]
-    pub paired_devices: Vec<String>,
-    /// `harness_status` summarised (0.50): as the host sends it.
-    #[serde(default)]
-    pub harnesses: Option<Value>,
-}
-
 /// `gate_log`: the end of a task's newest gate log (0.49). A task whose
 /// gate never ran answers `no gate log for task …` as an error.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -143,220 +118,15 @@ pub struct GateLog {
     pub text: String,
 }
 
-/// One entry of `files_list`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct FileEntry {
-    pub path: String,
-    #[serde(default)]
-    pub name: String,
-    /// `file`, `dir` or `symlink`.
-    #[serde(default, rename = "type")]
-    pub kind: String,
-    #[serde(default)]
-    pub size: Option<u64>,
-    #[serde(default)]
-    pub mtime: Option<i64>,
-    /// git's two-letter status (`" M"`, `"??"` …).
-    #[serde(default)]
-    pub git: Option<String>,
-    /// A folder holding a change.
-    #[serde(default)]
-    pub git_changed: bool,
-}
-
-/// `files_list`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct FileList {
-    #[serde(default)]
-    pub path: String,
-    #[serde(default)]
-    pub depth: u64,
-    #[serde(default)]
-    pub total: u64,
-    #[serde(default)]
-    pub offset: u64,
-    #[serde(default)]
-    pub entries: Vec<FileEntry>,
-    #[serde(default)]
-    pub next_offset: Option<u64>,
-    /// The walk stopped at 20000 entries.
-    #[serde(default)]
-    pub capped: bool,
-}
-
-/// One `grep` match.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct GrepMatch {
-    pub path: String,
-    pub line: u64,
-    #[serde(default)]
-    pub text: String,
-}
-
-/// `grep`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct GrepResult {
-    #[serde(default)]
-    pub pattern: String,
-    #[serde(default)]
-    pub path: String,
-    #[serde(default)]
-    pub matches: Vec<GrepMatch>,
-    /// More matches than `max`.
-    #[serde(default)]
-    pub truncated: bool,
-}
-
-/// A changed path in [`GitStatus`].
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct GitChange {
-    pub path: String,
-    /// modified, added, deleted, renamed, copied or typechange.
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub from: Option<String>,
-}
-
-/// `git_status`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct GitStatus {
-    #[serde(default)]
-    pub branch: Option<String>,
-    #[serde(default)]
-    pub detached: bool,
-    #[serde(default)]
-    pub commit: Option<String>,
-    #[serde(default)]
-    pub upstream: Option<String>,
-    #[serde(default)]
-    pub ahead: u64,
-    #[serde(default)]
-    pub behind: u64,
-    #[serde(default)]
-    pub staged: Vec<GitChange>,
-    #[serde(default)]
-    pub unstaged: Vec<GitChange>,
-    #[serde(default)]
-    pub untracked: Vec<String>,
-    #[serde(default)]
-    pub conflicted: Vec<String>,
-}
-
-/// One commit of `git_log`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct GitCommit {
-    pub commit: String,
-    #[serde(default)]
-    pub short: String,
-    #[serde(default)]
-    pub author: String,
-    /// Author date, ISO 8601.
-    #[serde(default)]
-    pub date: String,
-    #[serde(default)]
-    pub parents: Vec<String>,
-    #[serde(default)]
-    pub subject: String,
-}
-
-/// `git_log`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct GitLog {
-    #[serde(default)]
-    pub offset: u64,
-    #[serde(default)]
-    pub commits: Vec<GitCommit>,
-    #[serde(default)]
-    pub next_offset: Option<u64>,
-}
-
-/// One branch of `git_branches`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct GitBranch {
-    pub name: String,
-    #[serde(default)]
-    pub remote: bool,
-    #[serde(default)]
-    pub current: bool,
-    #[serde(default)]
-    pub commit: Option<String>,
-    #[serde(default)]
-    pub upstream: Option<String>,
-    #[serde(default)]
-    pub upstream_gone: bool,
-    #[serde(default)]
-    pub ahead: u64,
-    #[serde(default)]
-    pub behind: u64,
-    #[serde(default)]
-    pub date: Option<String>,
-    #[serde(default)]
-    pub subject: Option<String>,
-}
-
-/// `git_branches`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct GitBranches {
-    /// `None` when detached.
-    #[serde(default)]
-    pub current: Option<String>,
-    #[serde(default)]
-    pub branches: Vec<GitBranch>,
-}
-
-/// A hunk of a [`GitDiffFile`].
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct GitHunk {
-    #[serde(default)]
-    pub header: String,
-    #[serde(default)]
-    pub old_start: u64,
-    #[serde(default)]
-    pub old_lines: u64,
-    #[serde(default)]
-    pub new_start: u64,
-    #[serde(default)]
-    pub new_lines: u64,
-    /// Each keeps its ` `/`+`/`-` prefix.
-    #[serde(default)]
-    pub lines: Vec<String>,
-}
-
-/// One file of `git_diff`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct GitDiffFile {
-    pub path: String,
-    #[serde(default)]
-    pub from: Option<String>,
-    #[serde(default)]
-    pub status: String,
-    #[serde(default)]
-    pub binary: bool,
-    #[serde(default)]
-    pub additions: u64,
-    #[serde(default)]
-    pub deletions: u64,
-    #[serde(default)]
-    pub hunks: Vec<GitHunk>,
-    #[serde(default)]
-    pub truncated: bool,
-}
-
-/// `git_diff`: one page of whole files.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct GitDiff {
-    #[serde(default)]
-    pub against: Option<String>,
-    #[serde(default)]
-    pub total_files: u64,
-    #[serde(default)]
-    pub offset: u64,
-    #[serde(default)]
-    pub files: Vec<GitDiffFile>,
-    #[serde(default)]
-    pub next_offset: Option<u64>,
-}
+// 0.53: files_list, grep, git_status/log/branches/diff, host_info and the
+// session_* tools are typed in the SDK (generated from the spec's output
+// schemas). The bridge re-exports them under its old names; hosts 0.48-0.52
+// send the same JSON, so they decode the same way.
+pub use jonggrang_sdk::api::{
+    FileEntry, FilesList as FileList, GitBranch, GitBranches, GitCommit, GitDiff, GitDiffFile,
+    GitDiffHunk as GitHunk, GitFileChange as GitChange, GitLog, GitStatus, GrepMatch, GrepResult,
+    HostInfo, SessionCreated, SessionKilled, SessionRenamed,
+};
 
 /// How `pane_read` reads ([`Remote::pane_read_with`]).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -492,7 +262,7 @@ impl Remote {
         a.offset = offset;
         a.limit = limit;
         a.include_hidden = include_hidden.then_some(true);
-        self.run_json(a).await
+        self.run(a).await
     }
 
     /// `grep` the project (`fixed`: a plain string, not a regex).
@@ -509,12 +279,12 @@ impl Remote {
         a.fixed = fixed.then_some(true);
         a.ignore_case = ignore_case.then_some(true);
         a.max = max;
-        self.run_json(a).await
+        self.run(a).await
     }
 
     /// `git_status`.
     pub async fn git_status(&self) -> Result<GitStatus> {
-        self.run_json(GitStatusArgs::new()).await
+        self.run(GitStatusArgs::new()).await
     }
 
     /// `git_log`: `n` commits from `offset`, optionally of one path.
@@ -523,14 +293,14 @@ impl Remote {
         a.n = n;
         a.offset = offset;
         a.path = path.map(str::to_owned);
-        self.run_json(a).await
+        self.run(a).await
     }
 
     /// `git_branches` (`remotes`: remote-tracking ones too).
     pub async fn git_branches(&self, remotes: bool) -> Result<GitBranches> {
         let mut a = GitBranchesArgs::new();
         a.remotes = remotes.then_some(true);
-        self.run_json(a).await
+        self.run(a).await
     }
 
     /// `git_diff`: structured and paged; `against` the index, HEAD, … (the
@@ -547,7 +317,7 @@ impl Remote {
         a.path = path.map(str::to_owned);
         a.offset = offset;
         a.max_bytes = max_bytes;
-        self.run_json(a).await
+        self.run(a).await
     }
 
     /// `git_stage` (control mode).
@@ -612,22 +382,22 @@ impl Remote {
 
     /// `host_info`: host name, jonggrang version, OS, uptime, paired devices.
     pub async fn host_info(&self) -> Result<HostInfo> {
-        self.run_json(HostInfoArgs::new()).await
+        self.run(HostInfoArgs::new()).await
     }
 
     /// `session_create`: a new candi session.
-    pub async fn session_create(&self, name: &str) -> Result<Value> {
+    pub async fn session_create(&self, name: &str) -> Result<SessionCreated> {
         self.run(SessionCreateArgs::new(name)).await
     }
 
     /// `session_rename`.
-    pub async fn session_rename(&self, session: &str, name: &str) -> Result<Value> {
+    pub async fn session_rename(&self, session: &str, name: &str) -> Result<SessionRenamed> {
         self.run(SessionRenameArgs::new(name, session)).await
     }
 
     /// `session_kill` (always confirmed in control mode); `delete` also
     /// removes its saved state.
-    pub async fn session_kill(&self, session: &str, delete: bool) -> Result<Value> {
+    pub async fn session_kill(&self, session: &str, delete: bool) -> Result<SessionKilled> {
         let mut a = SessionKillArgs::new(session);
         a.delete = delete.then_some(true);
         self.run(a).await

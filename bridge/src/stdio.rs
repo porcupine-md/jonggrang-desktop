@@ -642,6 +642,7 @@ impl Child {
                     Some(e) => Err(Error::Rpc {
                         code: e.get("code").and_then(Value::as_i64).unwrap_or(0),
                         message: e.get("message").and_then(Value::as_str).unwrap_or("").to_owned(),
+                        host_code: e.pointer("/data/code").and_then(Value::as_str).map(str::to_owned),
                     }),
                     None => Ok(msg.get("result").cloned().unwrap_or(Value::Null)),
                 };
@@ -883,10 +884,12 @@ fn tool_text(tool: &str, r: &Value) -> Result<String> {
     if !r.get("isError").and_then(Value::as_bool).unwrap_or(false) {
         return Ok(text);
     }
-    let code = r
-        .pointer("/jonggrang/code")
-        .and_then(Value::as_str)
-        .map(str::to_owned);
+    // 0.53: `data.code` is the stable code, `jonggrang.code` the finer one
+    // (older hosts send only that: mapped onto the stable set, as the SDK does).
+    let at = |p: &str| r.pointer(p).and_then(Value::as_str).map(str::to_owned);
+    let detail = at("/jonggrang/code");
+    let code = at("/data/code")
+        .or_else(|| detail.as_deref().map(|d| jonggrang_sdk::host_code_of_detail(d).to_owned()));
     if code.as_deref() == Some("mode") || text.contains("runs in read-only mode") {
         return Err(Error::ModeTooLow(text));
     }
@@ -894,6 +897,7 @@ fn tool_text(tool: &str, r: &Value) -> Result<String> {
         tool: tool.to_owned(),
         message: text,
         code,
+        detail,
     })
 }
 

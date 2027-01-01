@@ -17,7 +17,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use jg_bridge::api::{
-    AgentAddArgs, LayoutApplyArgs, PaneCloseArgs, PaneFocusArgs, PaneSplitArgs, PaneZoomArgs,
+    AgentAddArgs, LayoutApplyArgs, PaneFocusArgs, PaneSplitArgs, PaneZoomArgs,
     ReportArgs, TabCreateArgs, TabFocusArgs, TaskAddArgs, WorkspaceFocusArgs,
 };
 use jg_bridge::{Bridge, ConnState, ConnectOptions, Connection, EventFilter, Remote};
@@ -765,10 +765,42 @@ impl Jg {
         json_call(move |r| async move { r.run(a).await }).await
     }
 
-    /// `pane_close`: closes `pane` (control mode may ask the user to confirm
-    /// on the host for a shell pane).
+    /// `pane_close`: closes `pane`. Control mode may ask the user to confirm
+    /// on the host for a shell pane, except one this connection opened with
+    /// `pane_open_shell` (0.53). Errors carry their `[kind]`.
     pub async fn pane_close(pane: String) -> Result<String, String> {
-        json_call(move |r| async move { r.run(PaneCloseArgs::new(pane)).await }).await
+        tool_call(move |r| async move { r.pane_close(&pane).await }).await
+    }
+
+    /// `pane_open_shell` (0.53, control): an interactive shell pane in the
+    /// scoped project's workspace (a new tab, or a split of `tab`), in `cwd`
+    /// (relative to the project root; default the root), with `command`
+    /// typed into it. This connection owns it: `pane_write`, `pane_resize`
+    /// and `pane_close` need no host confirm. JSON `{pane, qualified_id,
+    /// session, tab, cwd, owned}`; pass `qualified_id` to the other pane
+    /// calls. A 0.52 host rejects with `unsupported: …`.
+    pub async fn pane_open_shell(
+        cwd: Option<String>,
+        command: Option<String>,
+        tab: Option<String>,
+    ) -> Result<String, String> {
+        tool_call(move |r| async move { r.pane_open_shell(cwd.as_deref(), command.as_deref(), tab.as_deref()).await })
+            .await
+    }
+
+    /// `pane_write` (0.53, control): `data` to the pane's pty exactly as the
+    /// terminal emits it (`\r` is Enter, `\u0003` ctrl+c, escape sequences and
+    /// mouse reports as is), in 64 KiB calls. No confirm for an owned pane or
+    /// an agent's pane. A 0.52 host rejects with `unsupported: …`.
+    pub async fn pane_write(pane: String, data: String) -> Result<String, String> {
+        tool_call(move |r| async move { r.pane_write(&pane, &data).await }).await
+    }
+
+    /// `pane_resize` (0.53, control): sizes a pane this connection opened
+    /// (`pane_open_shell`) to `cols` x `rows`; any other pane is refused
+    /// (`[refused]`: it is shared with the host's own UI).
+    pub async fn pane_resize(pane: String, cols: u32, rows: u32) -> Result<String, String> {
+        tool_call(move |r| async move { r.pane_resize(&pane, cols as u64, rows as u64).await }).await
     }
 
     /// `tab_focus`.
@@ -1016,6 +1048,14 @@ impl Jg {
         tool_call(move |r| async move { r.host_info().await }).await
     }
 
+    /// The connection's health check: `ping` on a 0.53 host (cheap), timed;
+    /// older hosts are timed with `host_info`. JSON `{rtt_ms,
+    /// server_time_ms, version, via}` (`server_time_ms` null and `via`
+    /// `host_info` before 0.53).
+    pub async fn ping() -> Result<String, String> {
+        tool_call(move |r| async move { r.host_ping().await }).await
+    }
+
     /// Host confirms pending now, including those that started before this
     /// app connected (`events_history`): JSON `[{id, tool, why, pane, client,
     /// secs, at_ms}]`. A host before 0.48 rejects with `unsupported: …`.
@@ -1134,15 +1174,43 @@ impl Jg {
 
 /// A tool error. A host before 0.48 gives `unsupported: …` so the UI can
 /// hide the feature. Any other error keeps its machine code as
-/// `[code] tool: message` (files/model.ts `errorInfo` parses it), except an
+/// `[kind] tool: message` (ui/errors.ts `parseError` reads it), except an
 /// [`jg_bridge::Error::Tool`] from a host that sent no code: plain message.
 fn tool_err(e: jg_bridge::Error) -> String {
     if jg_bridge::is_unsupported(&e) {
         return format!("unsupported: {e}");
     }
     match &e {
-        jg_bridge::Error::Tool { code: None, .. } => e.to_string(),
-        _ => format!("[{}] {e}", e.code()),
+        jg_bridge::Error::Tool { code: None, detail: None, .. } => e.to_string(),
+        _ => format!("[{}] {e}", error_kind(&e)),
+    }
+}
+
+/// The app's error kinds (ui/errors.ts `ERROR_CODES`): the host's finer codes.
+const APP_KINDS: &[&str] = &[
+    "unknown_tool", "mode", "confirm_denied", "confirm_timeout", "confirm_nobody",
+    "project_not_found", "project_ambiguous", "no_board", "out_of_scope", "refused",
+    "bad_argument", "not_found", "rate_limited", "failed",
+];
+
+/// The app's kind of `e`, from its structured codes, never its text. 0.53
+/// hosts send the stable `data.code` plus the finer `detail`
+/// (`project_ambiguous` under `invalid_args`): the finer one is the app's
+/// kind when it knows it. Otherwise the stable code, mapped onto the app's
+/// set (`not_running` and `conflict` have no kind of their own yet: their
+/// text says what happened).
+fn error_kind(e: &jg_bridge::Error) -> &str {
+    if let jg_bridge::Error::Tool { detail: Some(d), .. } = e {
+        if APP_KINDS.contains(&d.as_str()) {
+            return d;
+        }
+    }
+    match e.code() {
+        "invalid_args" => "bad_argument",
+        "busy" => "rate_limited",
+        "internal" | "not_running" => "failed",
+        "conflict" => "refused",
+        c => c,
     }
 }
 
@@ -1530,6 +1598,7 @@ mod tests {
             tool: "git_commit".into(),
             message: "denied by the user".into(),
             code: code.map(Into::into),
+            detail: None,
         };
         assert_eq!(
             tool_err(tool(Some("confirm_denied"))),
@@ -1544,6 +1613,30 @@ mod tests {
             tool_err(jg_bridge::Error::ModeTooLow("read-only".into())),
             "[mode] mode too low: read-only"
         );
+    }
+
+    #[test]
+    fn tool_err_maps_0_53_codes_to_the_app_kinds() {
+        let e = |code: &str, detail: Option<&str>| jg_bridge::Error::Tool {
+            tool: "team_status".into(),
+            message: "pass project: a or b".into(),
+            code: Some(code.into()),
+            detail: detail.map(Into::into),
+        };
+        // The finer detail is the app's kind.
+        assert_eq!(tool_err(e("invalid_args", Some("project_ambiguous"))), "[project_ambiguous] team_status: pass project: a or b");
+        assert_eq!(tool_err(e("not_found", Some("project_not_found"))), "[project_not_found] team_status: pass project: a or b");
+        // Without one, the stable code mapped onto the app's set.
+        assert_eq!(tool_err(e("confirm_nobody", None)), "[confirm_nobody] team_status: pass project: a or b");
+        assert_eq!(tool_err(e("invalid_args", None)), "[bad_argument] team_status: pass project: a or b");
+        assert_eq!(tool_err(e("busy", None)), "[rate_limited] team_status: pass project: a or b");
+        assert_eq!(tool_err(e("not_running", Some("not_running"))), "[failed] team_status: pass project: a or b");
+        // unknown_tool (0.53: not_found + detail) and unsupported hide the feature.
+        assert!(tool_err(e("not_found", Some("unknown_tool"))).starts_with("unsupported: "));
+        assert!(tool_err(e("unsupported", Some("unsupported"))).starts_with("unsupported: "));
+        // A JSON-RPC error with data.code.
+        let rpc = jg_bridge::Error::Rpc { code: -32602, message: "bad".into(), host_code: Some("invalid_args".into()) };
+        assert_eq!(tool_err(rpc), "[bad_argument] JSON-RPC error -32602: bad");
     }
 
     /// Dials a mock transport every time.
@@ -1695,7 +1788,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(tc["root_pane"]["pane_id"], "w1:p10");
-        assert_eq!(mock.calls_of("tab_create")[0], json!({"label": "shell", "cwd": "/p", "focus": true}));
+        // 0.53: tab_create resolves the project's session (older hosts ignore it).
+        assert_eq!(mock.calls_of("tab_create")[0], json!({"label": "shell", "cwd": "/p", "focus": true, "project": "app"}));
         block(Jg::pane_close("w1:p9".into())).unwrap();
         assert_eq!(mock.calls_of("pane_close")[0], json!({"pane": "w1:p9", "project": "app"}));
 

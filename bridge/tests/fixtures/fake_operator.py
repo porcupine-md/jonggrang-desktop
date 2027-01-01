@@ -31,6 +31,15 @@ arguments (the ssh target), so one script covers every case:
   (pane `early`: the snapshot comes before the reply); `state` answers
   `{cancelled, unsubscribed}`; `task_list` answers `[]`.
 
+- `v053`: a 0.53 host (implies `v052`): every error result carries the
+  stable `data.code` besides the finer `jonggrang.code`, JSON-RPC errors
+  carry `error.data.code`; lists and answers `ping` ({server_time_ms,
+  version}), `pane_open_shell` (owned pane `w1:p7`, echoing cwd/command),
+  `pane_write` (records `{pane, data, encoding}`, read back with `writes`)
+  and `pane_resize` (only `w1:p7`; other panes refused); pushes a
+  `project.opened` event and a `pane.process` `exited` event with no
+  `exit_code` after the `task.done` of `events/subscribe`.
+
 Tools: `echo` (returns its arguments), `slow` (sleeps `ms`, answered on a
 thread so later requests overtake it), `fail` (isError with a code),
 `die` (exits 3 at once), `pid` (this process id), `argv` (its
@@ -44,7 +53,8 @@ import threading
 import time
 
 args = " ".join(sys.argv[1:])
-V052 = "v052" in args
+V053 = "v053" in args
+V052 = "v052" in args or V053
 V051 = "v051" in args or V052
 V050 = "v050" in args or V051
 V050_TOOLS = ["agent_transcript", "agent_prompt_list", "agent_prompt_cancel",
@@ -56,6 +66,12 @@ UNSUB = []
 WAITS = {}
 PUSH = False
 NSTREAM = [0]
+WRITES = []
+# The stable data.code of each finer jonggrang.code (0.53 host_code).
+HOST_CODE = {"unknown_tool": "not_found", "project_not_found": "not_found",
+             "no_board": "not_found", "out_of_scope": "refused",
+             "project_ambiguous": "invalid_args", "bad_argument": "invalid_args",
+             "invalid": "invalid_args", "rate_limited": "busy", "failed": "internal"}
 
 
 def out(msg):
@@ -68,6 +84,8 @@ def text(id_, t, error=False, code=None):
     r = {"content": [{"type": "text", "text": t}], "isError": error}
     if code:
         r["jonggrang"] = {"code": code}
+        if V053:
+            r["data"] = {"code": HOST_CODE.get(code, code)}
     out({"jsonrpc": "2.0", "id": id_, "result": r})
 
 
@@ -131,6 +149,13 @@ for line in sys.stdin:
                  "params": {"subscription": sub, "cursor": "c2",
                             "events": [{"kind": "task.done", "project": proj or "/p",
                                         "seq": 7, "at": 1, "task": "t1"}]}})
+            if V053:
+                out({"jsonrpc": "2.0", "method": "notifications/jonggrang/events",
+                     "params": {"subscription": sub, "cursor": "c3",
+                                "events": [{"kind": "project.opened", "project": "/p",
+                                            "session": "jg-p", "workspace": "w2"},
+                                           {"kind": "pane.process", "pane": "w1:p7",
+                                            "state": "exited", "program": "cargo"}]}})
         threading.Thread(target=push, daemon=True).start()
     elif V052 and method == "events/unsubscribe":
         UNSUB.append(p.get("subscription"))
@@ -165,6 +190,26 @@ for line in sys.stdin:
                 if not ev.wait(t):
                     text(i, json.dumps({"cursor": "c%d" % os.getpid(), "events": []}))
             threading.Thread(target=wait, daemon=True).start()
+    elif V053 and method == "tools/call" and p.get("name") in (
+            "ping", "pane_open_shell", "pane_write", "pane_resize", "writes"):
+        name, a = p.get("name"), p.get("arguments") or {}
+        if name == "ping":
+            text(id_, json.dumps({"server_time_ms": 1767225600000, "version": "0.53.0"}))
+        elif name == "pane_open_shell":
+            text(id_, json.dumps({"pane": "w1:p7", "qualified_id": "s/w1:p7", "session": "s",
+                                  "tab": "w1:t3", "cwd": a.get("cwd") or "/p", "owned": True,
+                                  "args": a}))
+        elif name == "pane_write":
+            WRITES.append({"pane": a.get("pane"), "data": a.get("data"),
+                           "encoding": a.get("encoding", "base64")})
+            text(id_, "written")
+        elif name == "pane_resize":
+            if a.get("pane") not in ("w1:p7", "s/w1:p7"):
+                text(id_, "refused: pane %s is shared with the local UI" % a.get("pane"), True, "refused")
+            else:
+                text(id_, json.dumps({"pane": a["pane"], "cols": a["cols"], "rows": a["rows"]}))
+        else:
+            text(id_, json.dumps(WRITES))
     elif method == "ping":
         out({"jsonrpc": "2.0", "id": id_, "result": {}})
     elif method == "tools/list":
@@ -173,6 +218,8 @@ for line in sys.stdin:
         if V050:
             names += V050_TOOLS
         names += ["pane_list", "pane_read"]
+        if V053:
+            names += ["ping", "pane_open_shell", "pane_write", "pane_resize"]
         tools = [{"name": n} for n in names]
         props = {"workspace": {"type": "string"}}
         if V051:
@@ -202,7 +249,8 @@ for line in sys.stdin:
         elif name == "argv":
             text(id_, json.dumps(sys.argv[1:]))
         elif name == "host_info":
-            h = {"host": "fake", "version": "0.50.0" if V050 else "0.49.0", "os": "linux", "arch": "x86_64"}
+            h = {"host": "fake", "version": "0.53.0" if V053 else "0.50.0" if V050 else "0.49.0",
+                 "os": "linux", "arch": "x86_64"}
             if V050:
                 h["path"] = "/opt/jonggrang/bin/jonggrang"
                 h["harnesses"] = [{"harness": "claude", "installed": True, "logged_in": True}]
@@ -278,4 +326,7 @@ for line in sys.stdin:
         else:
             text(id_, "unknown tool: %s" % name, True, "unknown_tool")
     else:
-        out({"jsonrpc": "2.0", "id": id_, "error": {"code": -32601, "message": "method not found"}})
+        e = {"code": -32601, "message": "method not found"}
+        if V053:
+            e["data"] = {"code": "not_found"}
+        out({"jsonrpc": "2.0", "id": id_, "error": e})

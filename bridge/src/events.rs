@@ -288,6 +288,17 @@ pub enum Event {
     /// `host.*` (0.48): `host.notify`, `host.seen`, `host.confirm_pending`,
     /// `host.confirm_resolved`. `what` is the suffix.
     Host { what: String, raw: Value },
+    /// `project.opened` / `project.closed` (0.53): a project in scope whose
+    /// team came up in candi session `session` (`opened: true`) or went
+    /// down. A move to another session is a close then an open. Up to ~2 s
+    /// late, not in `events_history`; older hosts never send them.
+    Project {
+        opened: bool,
+        project: Option<String>,
+        session: Option<String>,
+        workspace: Option<String>,
+        raw: Value,
+    },
     /// `pane.output_matched`: a pane's output matched the `output` filter.
     OutputMatched {
         pane: Option<String>,
@@ -463,6 +474,13 @@ impl Event {
                 project: s(&v, "project"),
                 raw: v,
             },
+            ("project", a @ ("opened" | "closed")) => Event::Project {
+                opened: a == "opened",
+                project: s(&v, "project"),
+                session: s(&v, "session"),
+                workspace: s(&v, "workspace"),
+                raw: v,
+            },
             ("host", a) if !a.is_empty() => Event::Host {
                 what: a.to_owned(),
                 raw: v,
@@ -520,6 +538,7 @@ impl Event {
             | Event::OutputMatched { project, .. }
             | Event::PaneChange { project, .. }
             | Event::Layout { project, .. } => project.as_deref(),
+            Event::Project { project, .. } => project.as_deref(),
             Event::AgentState { project, .. }
             | Event::AgentPrompt { project, .. }
             | Event::AgentTranscript { project, .. } => project.as_deref(),

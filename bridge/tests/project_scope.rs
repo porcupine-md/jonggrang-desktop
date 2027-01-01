@@ -57,7 +57,11 @@ async fn every_tool_whose_schema_has_project_gets_it() {
         assert_eq!(calls.len(), 1, "{name}");
         let got = calls[0].get("project").cloned();
         // 0.51 added `project` to the pane tools (not pane_list).
-        let has = *has || (name.starts_with("pane_") && name != "pane_list") || name == "split_resize";
+        // 0.53 added it to the candi tools (workspace_*, tab_*, layout_get, notify …).
+        let has = *has
+            || (name.starts_with("pane_") && name != "pane_list")
+            || name == "split_resize"
+            || jg_bridge::api::TOOLS.iter().any(|t| t.name == name && t.args.contains(&"project") && t.name != "pane_list");
         if has {
             assert_eq!(got, Some(json!("jg-uji")), "{name} must carry the project");
         } else {

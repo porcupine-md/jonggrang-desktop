@@ -43,6 +43,19 @@ pub struct Features {
     /// read from `pane_list`'s input schema.
     #[serde(default)]
     pub pane_sessions: bool,
+    /// 0.53: the interactive terminal (`pane_open_shell`, `pane_write`,
+    /// `pane_resize`: [`Remote::pane_open_shell`]). Control and full mode.
+    #[serde(default)]
+    pub shell: bool,
+    /// 0.53: the `ping` tool ([`Remote::host_ping`]); without it the
+    /// latency check times `host_info`.
+    #[serde(default)]
+    pub ping: bool,
+    /// 0.53: structured error codes (`data.code`), `project.opened` /
+    /// `project.closed` events and the `pane.process` shape without
+    /// `exit_code`. Marked by `ping`, which shipped with them.
+    #[serde(default)]
+    pub v053: bool,
 }
 
 impl Features {
@@ -56,6 +69,9 @@ impl Features {
             interrupt: has("agent_interrupt"),
             harness_status: has("harness_status"),
             pane_sessions: false,
+            shell: has("pane_open_shell"),
+            ping: has("ping"),
+            v053: has("ping"),
         }
     }
 }
@@ -176,12 +192,14 @@ impl Remote {
                 tool: "agent_interrupt".into(),
                 message: format!("unknown agent {agent}"),
                 code: Some("not_found".into()),
+                detail: None,
             })?;
         let gone = a.status.as_deref() == Some("gone");
         let pane = a.pane.clone().filter(|p| !p.is_empty() && !gone).ok_or_else(|| Error::Tool {
             tool: "agent_interrupt".into(),
             message: format!("agent {} has no pane (gone or not started)", a.name),
-            code: Some("failed".into()),
+            code: Some("not_running".into()),
+            detail: None,
         })?;
         self.pane_keys(&pane, &["esc"]).await?;
         Ok(serde_json::json!({"interrupted": true, "agent": a.id, "name": a.name, "pane": pane}))

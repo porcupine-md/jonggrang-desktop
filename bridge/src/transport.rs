@@ -513,6 +513,7 @@ impl Transport for MockTransport {
                     tool: tool.to_owned(),
                     message: "no mock reply".into(),
                     code: None,
+                    detail: None,
                 }),
             }
         })

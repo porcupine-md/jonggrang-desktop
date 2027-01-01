@@ -23,6 +23,13 @@
 //!   [`Remote::agent_interrupt`], [`Remote::harness_status`]) and the
 //!   `agent.state` / `agent.prompt` / `agent.transcript` events: check
 //!   [`Remote::features`]; a 0.49 host has none of them.
+//! - 0.53 ([`Features::shell`], [`Features::ping`]): the interactive
+//!   terminal ([`Remote::pane_open_shell`], [`Remote::pane_write`],
+//!   [`Remote::pane_resize`], [`Remote::pane_close`]), [`Remote::host_ping`]
+//!   for latency, typed files/git/host/session results (the SDK's structs,
+//!   re-exported), structured error codes (`Error::code()` stable,
+//!   `detail` finer) and `project.opened` / `project.closed`
+//!   ([`Event::Project`]).
 //! - [`detect_needs_input`] / [`parse_transcript`]: pure parsers over a
 //!   pane's text for the needs-input state and the Conversation view: the
 //!   fallback for 0.49 hosts and harnesses without a transcript log.
@@ -61,6 +68,7 @@ mod events;
 mod remote;
 mod screen;
 mod stdio;
+mod terminal;
 mod tools;
 mod transport;
 
@@ -77,7 +85,7 @@ pub use events::{
 pub use tools::{
     is_unsupported, is_valid_key, program_status, FileEntry, FileList, GitBranch, GitBranches,
     GitChange, GitCommit, GitDiff, GitDiffFile, GitHunk, GitLog, GitStatus, GrepMatch, GrepResult,
-    GateLog, HostInfo, PaneRead, KEY_ALIASES, KEY_MODIFIERS, KEY_MODIFIER_ALIASES, KEY_NAMES,
+    GateLog, HostInfo, PaneRead, SessionCreated, SessionKilled, SessionRenamed, KEY_ALIASES, KEY_MODIFIERS, KEY_MODIFIER_ALIASES, KEY_NAMES,
 };
 pub use confirms::{pending_confirms, PendingConfirm, CONFIRM_HISTORY, CONFIRM_KINDS};
 pub use remote::{pane_sessions_in, takes_project, Remote, Snapshot, PROJECT_TOOLS};
@@ -89,6 +97,7 @@ pub use stdio::{
     decode_pane_output, ssh_remote_command, stdio_code, PushItem, SavedSshMachine, SshTarget, StdioCommand, StdioConnector, StdioTransport, SSH_REMOTE_COMMAND, STDIO_CODES,
     STDIO_INIT_TIMEOUT,
 };
+pub use terminal::{base64, HostPing, ShellPane, PANE_WRITE_MAX};
 pub use transport::{
     is_long_poll, BoxFut, EventFeed, FeedGuard, MockReply, MockTransport, PaneWatch, SdkTransport, Transport,
     TransportKind, LONG_POLL_TOOLS,

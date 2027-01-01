@@ -45,6 +45,12 @@ pub const PROJECT_TOOLS: &[&str] = &[
     "split_resize",
     // 0.52
     "lease_requests", "lease_release", "lease_keep",
+    // 0.53: candi tools resolve the project's session (older hosts ignore
+    // the extra argument and use the connection's own session), and the
+    // interactive terminal.
+    "workspace_list", "workspace_focus", "workspace_close", "tab_list", "tab_create", "tab_focus",
+    "tab_close", "tab_rename", "tab_move", "layout_get", "notify", "notifications", "mark_seen",
+    "candi_call", "pane_open_shell", "pane_write", "pane_resize",
 ];
 
 /// Whether `tool` takes a `project` argument ([`PROJECT_TOOLS`]).
