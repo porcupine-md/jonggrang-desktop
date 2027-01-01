@@ -12,6 +12,9 @@ import { mockRequested, nativeBackend, type Backend } from "./backend";
 import { MockBackend } from "./mock";
 import { createStore, type Store, type StoreOptions } from "./store";
 
+/** Storage key of past agents' names (store.agentName), kept across launches. */
+export const AGENT_NAMES_KEY = "jg.agentNames";
+
 export * from "./types";
 export type { Backend } from "./backend";
 export { diffText, nativeBackend, mockRequested } from "./backend";
@@ -54,7 +57,9 @@ export {
 export {
   createStore,
   EVENT_KINDS,
+  agentNamesIn,
   hostConfirmOf,
+  isAgentId,
   isUnsupported,
   UNREAD_STATUSES,
   type StoreEventListener,
@@ -74,7 +79,7 @@ export function defaultBackend(): Backend {
 /** The app-wide store, created and started on first use. */
 export function useStore(): Store {
   if (!shared) {
-    shared = createStore(defaultBackend());
+    shared = createStore(defaultBackend(), { agentNamesKey: AGENT_NAMES_KEY });
     shared.start();
   }
   return shared;

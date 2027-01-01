@@ -137,6 +137,8 @@ export function TaskDrawer(props: TaskDrawerProps) {
   const state = () => drawerState(detail(), approval());
   const assignee = () => detail()?.assignee ?? null;
   const view = () => (assignee() ? store.agentView(assignee()!) : null);
+  /** The assignee as people know it: a forgotten agent's id (a31) shows its last name, else "former agent". */
+  const assigneeName = () => (assignee() ? store.agentName(assignee()!) : null);
   const files = (): DiffFile[] => {
     const d = diffText();
     return d && d.id === props.id && d.text ? parseUnifiedDiff(d.text) : [];
@@ -337,7 +339,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
   // ---------------------------------------------------------------- head
   const people = () => {
     const out: string[] = [];
-    if (assignee()) out.push(`${assignee()} wrote it`);
+    if (assignee()) out.push(`${assigneeName()} wrote it`);
     for (const l of approval()?.lanes ?? []) {
       if (l.approved) out.push(`${l.reviewer ?? l.lane} approved ${l.lane}`);
       else if (l.reviewer) out.push(`${l.reviewer} reviewing`);
@@ -366,8 +368,8 @@ export function TaskDrawer(props: TaskDrawerProps) {
       <Label testID="drawer-title" size="xl" tone="strong">{detail()?.title ?? props.id}</Label>
       <View class="flex-row flex-wrap items-center gap-2">
         <If when={assignee()}>
-          <BaseButton testID="drawer-assignee" accessibilityLabel={assignee()!} onPress={() => props.onOpenAgent?.(assignee()!)} class="flex-row items-center">
-            <HarnessIcon harness={view()?.harness ?? null} name={assignee()!} />
+          <BaseButton testID="drawer-assignee" accessibilityLabel={assigneeName()!} onPress={() => props.onOpenAgent?.(assignee()!)} class="flex-row items-center">
+            <HarnessIcon harness={view()?.harness ?? null} name={assigneeName()!} />
           </BaseButton>
         </If>
         <If when={people()}>
@@ -490,11 +492,11 @@ export function TaskDrawer(props: TaskDrawerProps) {
   const conversation = (
     <View testID="drawer-conversation" class="flex-col gap-2">
       <If when={assignee()} else={<Empty testID="drawer-conversation-empty" text="No assignee: nothing to show." />}>
-        <If when={transcript().length} else={<Empty testID="drawer-conversation-empty" text={view()?.pane ? `Loading ${assignee()}'s conversation…` : `${assignee()} has no pane.`} />}>
+        <If when={transcript().length} else={<Empty testID="drawer-conversation-empty" text={view()?.pane ? `Loading ${assigneeName()}'s conversation…` : `${assigneeName()} has no pane.`} />}>
           <Each of={transcript()}>{(it) => <TranscriptRow item={it()} />}</Each>
         </If>
         <View class="flex-row">
-          <ActionButton testID="drawer-open-agent" label={`Open ${assignee()}`} trailing="›" kind="ghost" size="sm" onPress={() => props.onOpenAgent?.(assignee()!)} />
+          <ActionButton testID="drawer-open-agent" label={`Open ${assigneeName()}`} trailing="›" kind="ghost" size="sm" onPress={() => props.onOpenAgent?.(assignee()!)} />
         </View>
       </If>
     </View>
@@ -671,7 +673,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
         <Label size="sm" tone="muted" class="flex-1">sent as one batch</Label>
       </If>
       <If when={assignee()}>
-        <ActionButton testID="drawer-send" label={`Send to ${assignee()}`} kind="neutral" disabled={!n()} busy={busy() === "send"} onPress={() => sendToAssignee()} />
+        <ActionButton testID="drawer-send" label={`Send to ${assigneeName()}`} kind="neutral" disabled={!n()} busy={busy() === "send"} onPress={() => sendToAssignee()} />
       </If>
       <If when={state().review}>
         <ActionButton testID="drawer-reject" label="Reject with comments" trailing="⇧⌘R" kind="danger" disabled={!n()} busy={busy() === "reject"} onPress={() => reject()} />

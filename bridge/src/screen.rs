@@ -709,18 +709,48 @@ fn is_activity(t: &str) -> bool {
 }
 
 /// Appends a line to a text item; a `Raw` run absorbs further raw lines.
-fn push_line(items: &mut Vec<Item>, line: &str, blank_before: bool) {
+/// `soft` joins the line to the previous one with a space (a terminal soft wrap).
+fn push_line(items: &mut Vec<Item>, line: &str, blank_before: bool, soft: bool) {
     match items.last_mut() {
         Some(Item::User { text }) | Some(Item::Assistant { text }) | Some(Item::Raw { text }) => {
-            text.push_str(if blank_before { "\n\n" } else { "\n" });
+            text.push_str(if soft { " " } else if blank_before { "\n\n" } else { "\n" });
             text.push_str(line);
         }
         _ => items.push(Item::Raw { text: line.to_string() }),
     }
 }
 
+/// The pane's width as the scrollback shows it: Claude's rules span the
+/// whole pane; without one, the longest line (a lower bound).
+fn wrap_width(text: &str) -> usize {
+    let width = |l: &str| l.trim_end().chars().count();
+    let rules = text.lines().filter(|l| is_rule(l.trim())).map(width).max();
+    rules.unwrap_or_else(|| text.lines().map(width).max().unwrap_or(0))
+}
+
+/// A line that starts its own block in message text: a list item, a
+/// heading, a fence or table row, a quote. Never joined to the line above.
+fn starts_block(t: &str) -> bool {
+    let num = t.split_once(['.', ')']).is_some_and(|(n, rest)| {
+        !n.is_empty() && n.len() <= 3 && n.chars().all(|c| c.is_ascii_digit()) && rest.starts_with(' ')
+    });
+    num || ["- ", "* ", "+ ", "• ", "#", "```", "|", "> ", "⎿", "└"].iter().any(|p| t.starts_with(p))
+}
+
+/// Whether `t` is the terminal's soft wrap of the text line before it
+/// (`prev_len` columns wide): its first word would not have fitted on that
+/// line in a pane `width` columns wide, so the terminal broke there.
+fn is_soft_wrap(prev_len: usize, t: &str, width: usize) -> bool {
+    let word = t.split_whitespace().next().map_or(0, |w| w.chars().count());
+    width > 0 && prev_len + 1 + word > width && !starts_block(t)
+}
+
 fn parse_claude(text: &str) -> Vec<Item> {
+    let width = wrap_width(text);
     let mut items: Vec<Item> = Vec::new();
+    // Width of the last line when it was message text (user/assistant), for
+    // joining soft wraps; None after anything else.
+    let mut text_line: Option<usize> = None;
     // The last item still takes continuation lines.
     let mut open = false;
     let mut blank = false;
@@ -738,6 +768,8 @@ fn parse_claude(text: &str) -> Vec<Item> {
             continue;
         }
         let was_blank = std::mem::replace(&mut blank, false);
+        let prev_text = text_line.take().filter(|_| !was_blank);
+        let cols = l.chars().count();
         // Banner: the logo, then version, model, cwd beside it.
         if t.chars().next().is_some_and(|c| BANNER_CHARS.contains(&c)) {
             let info = t.trim_start_matches(|c: char| BANNER_CHARS.contains(&c) || c == ' ');
@@ -781,11 +813,13 @@ fn parse_claude(text: &str) -> Vec<Item> {
         }
         if let Some(r) = t.strip_prefix("※ recap:").filter(|_| indent == 0) {
             items.push(Item::Assistant { text: format!("Recap: {}", r.trim()) });
+            text_line = Some(cols);
             open = true;
             continue;
         }
         if let Some(p) = t.strip_prefix("❯ ").filter(|_| indent == 0) {
             items.push(Item::User { text: p.trim().to_string() });
+            text_line = Some(cols);
             open = true;
             continue;
         }
@@ -793,7 +827,10 @@ fn parse_claude(text: &str) -> Vec<Item> {
             match parse_tool_head(rest) {
                 Some((name, target)) => items.push(new_tool(&name, target)),
                 None if is_activity(rest) => items.push(Item::Activity { text: rest.to_string() }),
-                None => items.push(Item::Assistant { text: rest.trim().to_string() }),
+                None => {
+                    items.push(Item::Assistant { text: rest.trim().to_string() });
+                    text_line = Some(cols);
+                }
             }
             open = true;
             continue;
@@ -864,7 +901,12 @@ fn parse_claude(text: &str) -> Vec<Item> {
                 Some(Item::Activity { .. }) => {
                     items.push(Item::Raw { text: t.to_string() });
                 }
-                _ => push_line(&mut items, t, was_blank),
+                Some(Item::User { .. }) | Some(Item::Assistant { .. }) => {
+                    let soft = prev_text.is_some_and(|n| is_soft_wrap(n, t, width));
+                    push_line(&mut items, t, was_blank, soft);
+                    text_line = Some(cols);
+                }
+                _ => push_line(&mut items, t, was_blank, false),
             }
             continue;
         }

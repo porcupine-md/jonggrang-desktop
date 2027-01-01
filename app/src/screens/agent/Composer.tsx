@@ -10,7 +10,7 @@ import { effect, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import type { QueuedPrompt } from "../../store";
 import { ActionButton, errorText, Label } from "../../ui";
-import { insertMention, kTokens, mentionQuery, mentionsOf, SLASH_COMMANDS, slashQuery } from "./model";
+import { insertMention, contextMeter, mentionQuery, mentionsOf, SLASH_COMMANDS, slashQuery } from "./model";
 
 export interface QueuedChipProps {
   agent: string;
@@ -127,12 +127,7 @@ export function Composer(props: ComposerProps) {
     if (t) void run(() => props.typeToTerminal(t));
   };
 
-  const meter = () => {
-    const u = props.contextUsed;
-    if (typeof u !== "number") return null;
-    const t = props.tokens;
-    return typeof t === "number" && u > 0 ? `${kTokens(t)} / ${kTokens(Math.round(t / u))}` : `${Math.round(u * 100)}%`;
-  };
+  const meter = () => contextMeter(props.contextUsed, props.tokens);
   const placeholder = () =>
     props.terminal
       ? `Message ${props.agent}…  Enter queues while busy · ⌘⏎ types straight into the terminal`
@@ -184,11 +179,16 @@ export function Composer(props: ComposerProps) {
             </If>
             <View class="flex-1" />
             <If when={meter()}>
-              <View testID="composer-context" class="flex-row items-center gap-2">
+              <View
+                testID="composer-context"
+                accessibilityLabel={meter()?.tip ?? meter()?.label ?? ""}
+                tooltip={meter()?.tip ? <MeterTip text={meter()!.tip!} /> : undefined}
+                class="flex-row items-center gap-2"
+              >
                 <View class="h-1 w-14 overflow-hidden rounded-full bg-raised">
-                  <View class="h-1 bg-muted-foreground" style={{ width: `${Math.round(Math.min(1, props.contextUsed ?? 0) * 100)}%` }} />
+                  <View class="h-1 bg-muted-foreground" style={{ width: `${Math.round((meter()?.fill ?? 0) * 100)}%` }} />
                 </View>
-                <Label size="sm" tone="faint">{meter() ?? ""}</Label>
+                <Label testID="composer-context-label" size="sm" tone="faint">{meter()?.label ?? ""}</Label>
               </View>
             </If>
           </If>
@@ -213,6 +213,15 @@ export function Composer(props: ComposerProps) {
       <If when={error()}>
         <Label testID="composer-error" size="sm" tone="red">{`✖ ${error()}`}</Label>
       </If>
+    </View>
+  );
+}
+
+/** The meter's tooltip past 100 %: the host's raw numbers. */
+function MeterTip(props: { text: string }) {
+  return (
+    <View class="rounded-sm border border-border bg-popover px-2 py-1">
+      <Text class="font-mono text-[11px] leading-[14px] text-popover-foreground">{props.text}</Text>
     </View>
   );
 }

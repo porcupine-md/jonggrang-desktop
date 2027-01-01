@@ -197,3 +197,15 @@ export const STATE_PILL: Record<AgentState, { label: string; tone: "amber" | "re
 
 /** Tokens as the context meter writes them: 124k. */
 export const kTokens = (n: number): string => (n >= 1000 ? `${Math.round(n / 1000)}k` : String(n));
+
+/** The composer's context meter: bar fill (0..1), label, and a tooltip past 100 %.
+ * The host's budget is wrong for 1M-context models (252k of a "200k" budget), so the
+ * bar stops at full and the label says "100%+"; the tooltip keeps the raw numbers. */
+export function contextMeter(used: number | null | undefined, tokens?: number | null): { fill: number; label: string; tip: string | null } | null {
+  if (typeof used !== "number" || !Number.isFinite(used)) return null;
+  const fill = Math.max(0, Math.min(1, used));
+  const hasTokens = typeof tokens === "number" && used > 0;
+  const raw = hasTokens ? `${kTokens(tokens!)} / ${kTokens(Math.round(tokens! / used))}` : `${Math.round(used * 100)}%`;
+  if (used <= 1) return { fill, label: raw, tip: null };
+  return { fill, label: "100%+", tip: hasTokens ? `host reports ${raw} budget` : `host reports ${raw} of its budget` };
+}

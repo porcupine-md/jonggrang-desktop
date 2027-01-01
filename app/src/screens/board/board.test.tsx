@@ -5,6 +5,7 @@
 import { expect, open, test } from "nsh/test";
 import type { AgentView, Board, TaskSummary } from "../../store";
 import { cardState, columnOf, columnsOf, footMeta, gateOf, headerLine, NO_FILTER, openDeps } from "./kanban";
+import { contextMeter } from "../agent";
 import { counts, diffBoards, groupTasks, laneLine, progress, reviewRows, taskSince, taskStatus } from "./model";
 
 const ENTRY = "./board.entry.tsx";
@@ -386,4 +387,25 @@ test("kanban: tablet scrolls the columns sideways; phone keeps the list", async 
   const phone = await open(ENTRY, { width: 390, height: 844 });
   await phone.waitFor("id:board-task-login-form");
   expect(phone.shows("id:board-columns")).toBe(false);
+});
+
+test("kanban: relaunch shows a loading skeleton until team_status answers; forgotten assignees keep a name", async () => {
+  const app = await open("./board.loading.entry.tsx", DESKTOP);
+  await app.waitFor("id:board-loading");
+  // Not the empty-project onboarding, nor the "No lead" warning.
+  expect(app.shows("id:board-start")).toBe(false);
+  expect(app.shows("id:board-start-nolead")).toBe(false);
+  expect(app.shows("id:board-loading-done")).toBe(true);
+  await app.waitFor("id:board-card-login-form");
+  expect(app.shows("id:board-loading")).toBe(false);
+  expect(app.texts("id:board-card-old-one-assignee").join("")).toBe("worker-7");
+  expect(app.texts("id:board-card-older-assignee").join("")).toBe("former agent");
+});
+
+test("context meter: clamps past 100% and keeps the host's numbers in the tooltip", () => {
+  expect(contextMeter(null)).toBeNull();
+  expect(contextMeter(0.5, 100000)).toEqual({ fill: 0.5, label: "100k / 200k", tip: null });
+  expect(contextMeter(0.42)).toEqual({ fill: 0.42, label: "42%", tip: null });
+  expect(contextMeter(1.26, 252000)).toEqual({ fill: 1, label: "100%+", tip: "host reports 252k / 200k budget" });
+  expect(contextMeter(1.26)).toEqual({ fill: 1, label: "100%+", tip: "host reports 126% of its budget" });
 });

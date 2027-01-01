@@ -508,6 +508,16 @@ export function Sidebar(props: SidebarProps) {
           <NavRow testID="side-inbox" label="Inbox" icon="tray" amber count={store.attentionCount()} hint={shortcutLabel(SHORTCUTS.inbox())} selected={sel(inbox)} onPress={() => props.open(inbox)} />
         </View>
 
+        {/* Before the project's first team_status: quiet placeholder rows, not an empty team. */}
+        <If when={store.online() && !store.statusLoaded() && agents().length === 0}>
+          <View testID="side-agents-loading" accessibilityLabel="Loading agents" class="flex-col gap-1.5 px-4 pb-2">
+            <View class="h-7 flex-row items-center">
+              <Label class="flex-1" size="sm" tone="muted" medium>Agents</Label>
+            </View>
+            <View class="h-5 w-40 rounded-[4px] bg-raised" />
+            <View class="h-5 w-32 rounded-[4px] bg-raised opacity-60" />
+          </View>
+        </If>
         <If when={agents().length > 0 || shellPanes(store).length > 0}>
           <View testID="side-agent-list" class={`flex-col ${store.online() ? "" : "opacity-60"}`}>
             <View class="h-7 flex-row items-center px-4">

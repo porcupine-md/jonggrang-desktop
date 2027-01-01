@@ -544,3 +544,48 @@ test("localJonggrangPath: the local binary's path when one was found, null other
   backend.stdioSupported = false;
   expect(store.localJonggrangPath()).toBe(null);
 });
+
+test("statusLoaded: false until the project's first team_status answers, reset on disconnect", async () => {
+  const mock = new MockBackend();
+  const real = mock.teamStatus.bind(mock);
+  let release: (() => void) | null = null;
+  mock.teamStatus = () => new Promise((r) => (release = () => r(real())));
+  const store = createStore(mock, FAST);
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", "app");
+  await until(() => store.online() && release !== null);
+  // Online, but the board has not answered yet: loading, not an empty team.
+  expect(store.statusLoaded()).toBe(false);
+  expect(store.board()).toBeNull();
+  release!();
+  await until(() => store.board() !== null);
+  expect(store.statusLoaded()).toBe(true);
+  expect(store.statusLoaded("app")).toBe(true);
+  expect(store.statusLoaded("other")).toBe(false);
+  store.disconnect();
+  expect(store.statusLoaded("app")).toBe(false);
+  store.stop();
+});
+
+test("agentName: a forgotten agent's id shows the name it had, else 'former agent'", async () => {
+  const { mock, store } = await connected();
+  // Live agents: names pass through, ids resolve.
+  expect(store.agentName("worker-1")).toBe("worker-1");
+  expect(store.agentName("a2")).toBe("worker-1");
+  expect(store.agentName("a77")).toBe("former agent");
+  // worker-2 (a3) is forgotten: its tasks keep only its id, the store still knows its name.
+  const b = mock.data.board;
+  mock.data.board = {
+    ...b,
+    agents: b.agents.filter((a) => a.id !== "a3"),
+    tasks: b.tasks.map((t) => (t.assignee === "worker-2" ? { ...t, assignee: "a3" } : t)),
+    // team_status's recent events name an agent the app never saw live.
+    events: [{ kind: "agent.added", agent: "a31", data: { name: "worker-9", delta: { agent: { id: "a31", name: "worker-9" } } } }],
+  } as Board;
+  await store.setProject("app");
+  await until(() => !store.agents().some((a) => a.id === "a3"));
+  expect(store.agentName("a3")).toBe("worker-2");
+  expect(store.agentName("a31")).toBe("worker-9");
+  store.stop();
+});

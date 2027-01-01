@@ -9,6 +9,7 @@ import { ActionButton, ConfirmDialog, type ConfirmSpec, HarnessIcon, Label, Menu
 import type { ScreenProps } from "../types";
 import * as A from "./actions";
 import {
+  COLUMNS,
   assigneesOf,
   type BoardFilter,
   type Card,
@@ -87,11 +88,11 @@ export function KanbanBoard(props: KanbanProps) {
   const assigneeItems = () => [
     { id: ALL, label: "All", checked: filter().assignee === null },
     { id: UNASSIGNED, label: "Unassigned", checked: filter().assignee === "" },
-    ...assigneesOf(tasks()).map((a) => ({ id: a, label: a, checked: filter().assignee === a })),
+    ...assigneesOf(tasks()).map((a) => ({ id: a, label: store.agentName(a), checked: filter().assignee === a })),
   ];
   const assigneeLabel = () => {
     const a = filter().assignee;
-    return `Assignee: ${a === null ? "all" : a === "" ? "unassigned" : a}`;
+    return `Assignee: ${a === null ? "all" : a === "" ? "unassigned" : store.agentName(a)}`;
   };
 
   const header = (
@@ -176,8 +177,8 @@ export function KanbanBoard(props: KanbanProps) {
         </Each>
         <View testID={`board-card-${id()}-foot`} class="flex-row items-center gap-1.5">
           <If when={c().task.assignee} else={<Label size="sm" tone="faint">unassigned</Label>}>
-            <HarnessIcon harness={c().assignee?.harness || undefined} name={c().task.assignee!} size={16} />
-            <Label size="sm" tone="muted" truncate>{c().task.assignee!}</Label>
+            <HarnessIcon harness={c().assignee?.harness || undefined} name={store.agentName(c().task.assignee!)} size={16} />
+            <Label testID={`board-card-${id()}-assignee`} size="sm" tone="muted" truncate>{store.agentName(c().task.assignee!)}</Label>
             <CardStatus testID={`board-card-${id()}-status`} state={c().state} />
           </If>
           <View class="flex-1" />
@@ -343,6 +344,27 @@ export function KanbanBoard(props: KanbanProps) {
     </View>
   );
 
+  // ------------------------------------------------------------ loading
+
+  // Before the project's first team_status: quiet placeholder columns, never the
+  // empty-project onboarding (a relaunch would flash "No lead agent" otherwise).
+  const skeleton = (
+    <View testID="board-loading" accessibilityLabel="Loading the board" class="flex-1 flex-row gap-3 px-4 pt-3">
+      <Each of={COLUMNS}>
+        {(col) => (
+          <View testID={`board-loading-${col().id}`} class="w-[218px] shrink-0 flex-col gap-2">
+            <View class="h-6 flex-row items-center gap-2 px-1">
+              <View class={`h-[7px] w-[7px] rounded-full ${col().dot}`} />
+              <Label tone="faint" medium>{col().title}</Label>
+            </View>
+            <View class="h-[72px] rounded-[8px] bg-surface" />
+            <View class="h-[72px] rounded-[8px] bg-surface opacity-60" />
+          </View>
+        )}
+      </Each>
+    </View>
+  );
+
   // ------------------------------------------------------------ columns
 
   // 218pt columns: five of them with gap-3 and px-4 fit the 1176pt board of a 1440pt window.
@@ -397,9 +419,11 @@ export function KanbanBoard(props: KanbanProps) {
         {header}
         <View class="flex-1 flex-row">
           <View class="flex-1 flex-col">
-            <If when={emptyBoard() && !filtered()} else={columnsRow(false)}>
-              {columnsRow(true)}
-              {startBox}
+            <If when={store.statusLoaded()} else={skeleton}>
+              <If when={emptyBoard() && !filtered()} else={columnsRow(false)}>
+                {columnsRow(true)}
+                {startBox}
+              </If>
             </If>
           </View>
           <If when={!props.onOpenTask && selected() !== null}>

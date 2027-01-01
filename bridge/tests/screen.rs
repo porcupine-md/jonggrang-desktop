@@ -180,6 +180,40 @@ fn claude_real_reviewer() {
     assert!(count(&items, |i| matches!(i, Item::Status { working: false, elapsed: Some(_), .. })) >= 5);
 }
 
+/// Terminal soft wraps are joined back into one line; real breaks, blank
+/// lines and list items stay. The reviewer pane is 188 columns wide.
+#[test]
+fn claude_soft_wraps_joined() {
+    let items = parse_transcript(&fixture("claude-reviewer-real.scroll.txt"), "claude");
+    let text = |start: &str| {
+        items.iter().find_map(|i| match i {
+            Item::Assistant { text } | Item::User { text } if text.starts_with(start) => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no message starting {start:?}"))
+    };
+    let rejected = text("I rejected v4-agent-workspace");
+    assert!(rejected.contains("right rail, split view and tests."), "{rejected}");
+    assert!(rejected.contains("straight into the agent's terminal followed by Enter"), "{rejected}");
+    assert!(rejected.contains("tests.\n\nThe problem:"), "{rejected}");
+    // A user prompt (board message) wraps the same way.
+    let prompt = text("Task v4-agent-workspace (v4 agent workspace");
+    assert!(!prompt.contains('\n'), "{prompt}");
+    // A list item's wrapped tail joins the item; the next item stays on its own line.
+    let approved = text("I approved v4-agent-workspace, so it's done.");
+    assert!(approved.contains("It shows an \"answer its prompt first\" error"), "{approved}");
+    assert!(approved.contains("you typed.\n- New test:"), "{approved}");
+
+    // Synthetic, 40 columns: short lines are real breaks, a full one wraps.
+    let text = "● Line one is short.\n  Line two too.\n  - item\n  This line runs all the way to the end\n  and wraps.\n────────────────────────────────────────\n";
+    let items = parse_transcript(text, "claude");
+    assert!(
+        matches!(&items[0], Item::Assistant { text } if text == "Line one is short.\nLine two too.\n- item\nThis line runs all the way to the end and wraps."),
+        "{:?}",
+        items[0]
+    );
+}
+
 #[test]
 fn claude_real_worker_banner_and_running() {
     let items = parse_transcript(&fixture("claude-worker-real.scroll.txt"), "claude");

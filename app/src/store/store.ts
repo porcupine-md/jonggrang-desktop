@@ -11,7 +11,7 @@
 // - Host confirms: seeded from `pending_confirms` with every snapshot (the event
 //   cursor starts at "now"), then host.confirm_pending / _resolved keep them current.
 
-import { batch, computed, signal } from "nsh";
+import { batch, computed, signal, Storage } from "nsh";
 import type { Backend } from "./backend";
 import { createAgentModel, type AgentModelOptions } from "./agentModel";
 import { applyDelta, deltaOf } from "./delta";
@@ -72,6 +72,8 @@ export interface StoreOptions {
   projectTeamsMinMs?: number;
   /** The v4 agent model's timings, parsers and notification hooks. */
   model?: AgentModelOptions;
+  /** Storage key that keeps past agents' names across launches (null: memory only, as in tests). */
+  agentNamesKey?: string | null;
 }
 
 const DEFAULTS: Required<StoreOptions> = {
@@ -84,7 +86,26 @@ const DEFAULTS: Required<StoreOptions> = {
   eventBuffer: 200,
   projectTeamsMinMs: 10000,
   model: {},
+  agentNamesKey: null,
 };
+
+/** `{id, name}` pairs an event names: its data.delta.agent, or `agent.added`'s id + data.name. */
+export function agentNamesIn(e: unknown): [string, string][] {
+  const o = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" ? (v as Record<string, unknown>) : null);
+  const ev = o(e);
+  if (!ev) return [];
+  const data = o(ev.data);
+  const out: [string, string][] = [];
+  const a = o(ev.delta)?.agent ?? o(data?.delta)?.agent;
+  const d = o(a);
+  if (d && typeof d.id === "string" && typeof d.name === "string") out.push([d.id, d.name]);
+  const id = typeof ev.agent === "string" ? ev.agent : null;
+  if (id && /^a\d+$/.test(id) && typeof data?.name === "string") out.push([id, data.name]);
+  return out;
+}
+
+/** An agent id as jonggrang makes them (`a31`): what a task keeps as its assignee once the agent is forgotten. */
+export const isAgentId = (s: string) => /^a\d+$/.test(s);
 
 /** Called with each batch of events the loop receives (never empty, never a reset)
  * and when it was received (epoch ms; for a replayed batch, the original time). */
@@ -171,6 +192,11 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   const confirms = signal<HostConfirm[]>([]);
   /** Each running project's team (team_status {project}) by project name, for counts before it is opened. */
   const projectTeams = signal<Record<string, ProjectTeam>>({});
+  /** Projects ("" = the unscoped one) whose team_status has answered since connect: until then the
+   * board is loading, not empty. */
+  const loadedStatus = signal<Record<string, true>>({});
+  /** Every agent name seen, by project and agent id: a forgotten agent's tasks keep only its id. */
+  const agentNames = signal<Record<string, Record<string, string>>>({});
 
   // --- derived ---
   const online = computed(() => conn().state === "online");
@@ -251,7 +277,48 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     });
   }
 
+  const projectKey = (p: string | null | undefined) => p ?? "";
+
+  function markLoaded(project: string): void {
+    if (!loadedStatus()[project]) loadedStatus.set({ ...loadedStatus(), [project]: true });
+  }
+
+  /** Records `{id → name}` pairs for `project`; saved when `agentNamesKey` is set. */
+  function learnNames(project: string, pairs: Iterable<[string, string]>): void {
+    const cur = agentNames()[project] ?? {};
+    let next: Record<string, string> | null = null;
+    for (const [id, name] of pairs) {
+      if (!id || !name || name === id || (next ?? cur)[id] === name) continue;
+      next = { ...(next ?? cur), [id]: name };
+    }
+    if (!next) return;
+    agentNames.set({ ...agentNames(), [project]: next });
+    if (opt.agentNamesKey) Storage.setItem(opt.agentNamesKey, JSON.stringify(agentNames())).catch(() => undefined);
+  }
+
+  function learnFromBoard(project: string, b: Board): void {
+    const pairs: [string, string][] = b.agents.map((a) => [a.id, a.name]);
+    if (Array.isArray(b.events)) for (const e of b.events) pairs.push(...agentNamesIn(e));
+    learnNames(project, pairs);
+  }
+
+  if (opt.agentNamesKey) {
+    Storage.getItem(opt.agentNamesKey).then(
+      (raw) => {
+        if (!raw) return;
+        try {
+          const saved = JSON.parse(raw) as Record<string, Record<string, string>>;
+          for (const [p, names] of Object.entries(saved ?? {})) if (names && typeof names === "object") learnNames(p, Object.entries(names));
+        } catch {
+          // A bad entry is dropped: names come back from the next team_status.
+        }
+      },
+      () => undefined,
+    );
+  }
+
   async function refreshTeam(): Promise<void> {
+    const project = projectKey(currentProject());
     let b: Board;
     let r: TaskSummary[];
     try {
@@ -262,12 +329,15 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       batch(() => {
         board.set(null);
         reviews.set([]);
+        markLoaded(project);
       });
       return;
     }
     batch(() => {
       board.set(b);
       reviews.set(r);
+      markLoaded(project);
+      learnFromBoard(project, b);
     });
     if (supports("review_list")) backend.reviewList().then((q) => reviewQueue.set(q), quiet);
     const open = taskDetail();
@@ -380,6 +450,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
             read(n).then(
               (b) => {
                 out[n] = { agents: liveAgents(b.agents ?? []), at: Date.now() };
+                learnFromBoard(n, { ...b, agents: b.agents ?? [] });
               },
               () => undefined,
             ),
@@ -462,6 +533,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     }
     board.set(next);
     const d = deltaOf(e)!;
+    if (d.agent) learnNames(projectKey(currentProject()), [[d.agent.id, d.agent.name]]);
     const id = d.task ? d.task.id : (e.task ?? null);
     if (!id || d.task === undefined) return;
     const t = next.tasks.find((x) => x.id === id);
@@ -708,6 +780,19 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     gitStatus,
     confirms,
     projectTeams,
+    /** Whether `project`'s team_status has answered since connect (default: the current project).
+     * Until it has, the board and the sidebar's agents show a loading state, not an empty team. */
+    statusLoaded: (project?: string | null): boolean =>
+      !!loadedStatus()[projectKey(project === undefined ? currentProject() : project)],
+    /** An assignee as the UI names it: a live agent's name as is; a forgotten agent's id (`a31`)
+     * as the name it last had, else "former agent". */
+    agentName(assignee: string, project?: string | null): string {
+      if (!isAgentId(assignee)) return assignee;
+      const live = agents().find((a) => a.id === assignee);
+      if (live?.name) return live.name;
+      const p = projectKey(project === undefined ? currentProject() : project);
+      return agentNames()[p]?.[assignee] ?? (p === "" ? null : agentNames()[""]?.[assignee]) ?? "former agent";
+    },
     // derived
     unseenPanes,
     online,
@@ -805,6 +890,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       }
       lastError.set(null);
       currentProject.set(project ?? null);
+      loadedStatus.set({});
       await backend.connect(name, project ?? null);
     },
     async renameMachine(machine: string, name: string): Promise<Machine> {
@@ -826,6 +912,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     async connect(machine: string, project?: string | null): Promise<void> {
       lastError.set(null);
       currentProject.set(project ?? null);
+      loadedStatus.set({});
       await backend.connect(machine, project ?? null);
     },
     disconnect(): void {
@@ -846,6 +933,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         gitStatus.set(null);
         confirms.set([]);
         projectTeams.set({});
+        loadedStatus.set({});
       });
     },
     reconnect: () => backend.reconnect(),
