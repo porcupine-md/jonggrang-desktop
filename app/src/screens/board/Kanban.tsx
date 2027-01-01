@@ -104,10 +104,9 @@ export function KanbanBoard(props: KanbanProps) {
       listSort(),
     );
   const emptyBoard = () => tasks().filter((t) => t.status !== "cancelled").length === 0;
-  const needsYouCount = () => {
-    const all = columnsOf({ tasks: tasks(), leases: [], views: views(), reviewQueue: store.reviewQueue(), userLanes: store.userLanes(), filter: { ...NO_FILTER, needsYou: true }, showOlder: true });
-    return all.reduce((n, c) => n + c.cards.length, 0);
-  };
+  // The Inbox's Needs-you section, counted the same way: agents waiting (permission, question,
+  // trust, a host confirm, a lease ask), not only tasks (v5 real-host round, open item 5).
+  const needsYouCount = () => store.attentionIn("needs-you").length;
   const mineCount = () => mineIds(store.reviewQueue(), store.userLanes()).size;
   const setFilter = (patch: Partial<BoardFilter>) => filter.set({ ...filter(), ...patch });
   const current = () => (props.onOpenTask ? (props.openTaskId?.() ?? null) : selected());
@@ -265,15 +264,16 @@ export function KanbanBoard(props: KanbanProps) {
         <Each of={openDeps(c().task, tasks())}>
           {(d) => <Label size="sm" tone="faint">{`↳ after ${d()}`}</Label>}
         </Each>
-        <View testID={`board-card-${id()}-foot`} class="flex-row items-center gap-1.5">
+        {/* The name shrinks (ellipsis) so the meta ("1 file", a commit) never clips at the card edge. */}
+        <View testID={`board-card-${id()}-foot`} class="min-w-0 flex-row items-center gap-1.5">
           <If when={c().task.assignee} else={<Label size="sm" tone="faint">unassigned</Label>}>
             <HarnessIcon harness={c().assignee?.harness || undefined} name={store.agentName(c().task.assignee!)} size={16} />
-            <Label testID={`board-card-${id()}-assignee`} size="sm" tone="muted" truncate>{store.agentName(c().task.assignee!)}</Label>
+            <Label testID={`board-card-${id()}-assignee`} size="sm" tone="muted" class="min-w-0 shrink" truncate>{store.agentName(c().task.assignee!)}</Label>
             <CardStatus testID={`board-card-${id()}-status`} state={c().state} />
           </If>
-          <View class="flex-1" />
+          <View class="min-w-0 flex-1" />
           <If when={meta()}>
-            <Code testID={`board-card-${id()}-meta`} tone="faint">{meta()!}</Code>
+            <Code testID={`board-card-${id()}-meta`} tone="faint" class="shrink-0 pr-px">{meta()!}</Code>
           </If>
         </View>
       </View>
@@ -340,7 +340,8 @@ export function KanbanBoard(props: KanbanProps) {
   // ------------------------------------------------------------ empty board box (§3.6)
 
   const goal = signal("");
-  const goalSent = signal(false);
+  /** Who the last goal went to ("" = the lead, through newTask), null before one is sent. */
+  const goalSent = signal<string | null>(null);
   /** The empty box's recipient (C2's chip): the lead unless the user picks another agent. */
   const goalTo = signal<string | null>(null);
   const goalMenu = signal(false);
@@ -360,7 +361,7 @@ export function KanbanBoard(props: KanbanProps) {
       if (toLead() || !to) await store.newTask(text);
       else await store.prompt(to, text);
       goal.set("");
-      goalSent.set(true);
+      goalSent.set(toLead() || !to ? "" : to);
     } catch (e) {
       goalError.set(e instanceof Error ? e.message : String(e));
     } finally {
@@ -391,7 +392,7 @@ export function KanbanBoard(props: KanbanProps) {
               accessibilityLabel="Goal for the lead"
               onChange={(e) => {
                 goal.set(e.value);
-                goalSent.set(false);
+                goalSent.set(null);
               }}
               class="min-h-12 bg-background font-sans text-[13px] text-strong"
             />
@@ -435,8 +436,10 @@ export function KanbanBoard(props: KanbanProps) {
           <If when={!store.leadAgent()}>
             <Label testID="board-start-nolead" size="sm" tone="amber">No lead agent on this team: add one, or use New task.</Label>
           </If>
-          <If when={goalSent()}>
-            <Label testID="board-start-sent" size="sm" tone="green">Sent to the lead. Its tasks show up in Queued.</Label>
+          <If when={goalSent() !== null}>
+            <Label testID="board-start-sent" size="sm" tone="green">
+              {goalSent() === "" ? "Sent to the lead. Its tasks show up in Queued." : `Sent to ${goalSent()}.`}
+            </Label>
           </If>
           <If when={goalError()}>
             <Label testID="board-start-error" size="sm" tone="red">{goalError()!}</Label>
@@ -450,7 +453,7 @@ export function KanbanBoard(props: KanbanProps) {
                 accessibilityLabel={s().title}
                 onPress={() => {
                   goal.set(s().prompt);
-                  goalSent.set(false);
+                  goalSent.set(null);
                 }}
                 class="flex-row items-center gap-3 rounded-[8px] bg-raised/50 px-3 py-2 hover:bg-raised"
               >

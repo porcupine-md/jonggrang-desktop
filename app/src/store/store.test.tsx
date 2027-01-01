@@ -184,6 +184,31 @@ test("read-only mode refuses actions; errors land in lastError", async () => {
   store.stop();
 });
 
+test("background failures are a quiet status, never lastError; project_ambiguous never toasts (v5 open item 4)", async () => {
+  const { mock, store } = await connected();
+  // A snapshot (background polling) that fails: backgroundError, counted; no toast.
+  mock.failures.workspaces = "candi is not running (no socket at sessions/send-e2e)";
+  await store.refreshAll();
+  expect(store.lastError()).toBe(null);
+  expect(store.backgroundError()!.text).toContain("candi is not running");
+  expect(store.backgroundError()!.count).toBe(1);
+  await store.refreshAll();
+  expect(store.backgroundError()!.count).toBe(2);
+  delete mock.failures.workspaces;
+  store.clearBackgroundError();
+  expect(store.backgroundError()).toBe(null);
+  // The host asking which project is not the user's error, even from an action.
+  mock.failures.paneFocus = "project_ambiguous: Project is ambiguous; pass project";
+  await expect(store.paneFocus("w1:p1")).rejects.toThrow("ambiguous");
+  expect(store.lastError()).toBe(null);
+  expect(store.backgroundError()!.text).toContain("ambiguous");
+  // A failed action the user took still toasts.
+  mock.failures.paneFocus = "no pane w9:p9";
+  await expect(store.paneFocus("w9:p9")).rejects.toThrow("no pane");
+  expect(store.lastError()).toContain("no pane");
+  store.stop();
+});
+
 test("disconnect clears host state; pairing adds a machine", async () => {
   const { store } = await connected();
   store.disconnect();
@@ -713,7 +738,10 @@ test("session follow: a refused switch is reported, not retried on its own; foll
   await until(() => store.panes().length === 1);
   mock.failures.setMachineSession = "ssh: connection refused";
   await store.setProject(LAPIS);
-  await until(() => store.lastError() !== null);
+  // An automatic follow is background work: a quiet status (Machines page), never a toast.
+  await until(() => store.backgroundError() !== null);
+  expect(store.backgroundError()!.text).toContain("connection refused");
+  expect(store.lastError()).toBe(null);
   expect(store.switching()).toBe(null);
   expect(store.projectSession()).toBe("ign");
   await store.refreshAll();

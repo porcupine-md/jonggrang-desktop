@@ -193,6 +193,9 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   const visiblePanes = signal<string[]>([]);
   const pending = signal<string[]>([]);
   const lastError = signal<string | null>(null);
+  /** The last failure of background work (polling, snapshots, reads the user did not ask for):
+   * a quiet status the Machines page shows, never a toast. */
+  const backgroundError = signal<BackgroundError | null>(null);
   const loading = signal(false);
   // 0.48
   /** Tools the host lists for this device (empty until online, or on a host that cannot say). */
@@ -266,14 +269,26 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   const liveResolved = new Set<string>();
 
   function fail(e: unknown): void {
+    // project_ambiguous is the host asking which project: the app scopes the next call, the user has
+    // nothing to act on (first run, a repeated name). Never a toast.
+    if (isProjectAmbiguous(e)) return background(e);
     lastError.set(message(e));
+  }
+
+  /** A failure of background work: the quiet status (Machines page), not a toast. `unsupported:`
+   * (an older host) is dropped. The same text again bumps the count and time. */
+  function background(e: unknown): void {
+    if (isUnsupported(e)) return;
+    const text = message(e);
+    const prev = backgroundError();
+    backgroundError.set({ text, at: Date.now(), count: prev && prev.text === text ? prev.count + 1 : 1 });
   }
 
   async function refreshMachines(): Promise<void> {
     try {
       machines.set(await backend.machines());
     } catch (e) {
-      fail(e);
+      background(e);
     }
   }
 
@@ -322,7 +337,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       scope(currentProject());
       // Only a repeated name was refused (project_ambiguous): read that board again now.
       const repeated = projects().filter((x) => x.name === currentProject()).length > 1;
-      if (repeated && online()) await refreshTeam().catch(fail);
+      if (repeated && online()) await refreshTeam().catch(background);
     }
   }
 
@@ -414,10 +429,11 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   function followProjectSession(): void {
     const to = projectSession();
     if (!to || !online() || switching() === to || tried.has(to) || !canFollowSession()) return;
-    void switchSession(to).catch(() => undefined);
+    // Automatic: a stale session ("candi is not running …") is a quiet status, not a toast.
+    void switchSession(to, background).catch(() => undefined);
   }
 
-  async function switchSession(to: string): Promise<void> {
+  async function switchSession(to: string, report: (e: unknown) => void = fail): Promise<void> {
     const machine = conn().machine;
     if (!machine) throw new Error("not connected");
     tried.add(to);
@@ -427,7 +443,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       await backend.setMachineSession(machine, to);
     } catch (e) {
       switching.set(null);
-      fail(e);
+      report(e);
       throw e;
     }
     void refreshMachines();
@@ -436,7 +452,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     if (switchTimer !== undefined) clearTimeout(switchTimer);
     switchTimer = setTimeout(() => {
       switchTimer = undefined;
-      if (switching() === to && online()) void refreshProjects().catch(fail);
+      if (switching() === to && online()) void refreshProjects().catch(background);
     }, opt.switchCheckMs);
   }
 
@@ -539,7 +555,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
 
   /** Ignores `unsupported:` (an older host); reports anything else. */
   function quiet(e: unknown): void {
-    if (!isUnsupported(e)) fail(e);
+    background(e);
   }
 
   async function refreshHost(): Promise<void> {
@@ -749,14 +765,14 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     loading.set(false);
     afterSnapshot();
     const bad = results.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
-    if (bad) fail(bad.reason);
+    if (bad) background(bad.reason);
   }
 
   function scheduleTeam(): void {
     if (teamTimer !== undefined) return;
     teamTimer = setTimeout(() => {
       teamTimer = undefined;
-      refreshTeam().catch(fail);
+      refreshTeam().catch(background);
     }, opt.teamDebounceMs);
   }
 
@@ -935,10 +951,10 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
           break;
       }
     }
-    if (ws) refreshWorkspaces().catch(fail);
-    if (tb) refreshTabs().catch(fail);
-    if (pn) refreshPanes().catch(fail);
-    if (pj) refreshProjects().catch(fail);
+    if (ws) refreshWorkspaces().catch(background);
+    if (tb) refreshTabs().catch(background);
+    if (pn) refreshPanes().catch(background);
+    if (pj) refreshProjects().catch(background);
   }
 
   /** Buffers a batch and hands it to the listeners, before the store applies it:
@@ -972,7 +988,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         }
       } catch (e) {
         if (!running || myGen !== gen) return;
-        fail(e);
+        background(e);
         await sleep(opt.eventRetryMs);
       }
     }
@@ -995,7 +1011,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       try {
         next = await backend.nextConnState(last, 30000);
       } catch (e) {
-        fail(e);
+        background(e);
         await sleep(opt.eventRetryMs);
         continue;
       }
@@ -1024,7 +1040,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       const text = await backend.paneRead(id, opt.paneLines);
       if (switching() === null && paneText()[id] !== text) paneText.set({ ...paneText(), [id]: text });
     } catch (e) {
-      fail(e);
+      background(e);
     } finally {
       reading.delete(id);
     }
@@ -1093,6 +1109,9 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     visiblePanes,
     pending,
     lastError,
+    /** The last background failure (polling, snapshots, other projects' reads): shown quietly on
+     * the Machines page, never as a toast. Null when none since connect. */
+    backgroundError,
     loading,
     tools,
     grant,
@@ -1202,6 +1221,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     /** The ring buffer of recent event batches, oldest first (a copy). */
     recentEvents: (): ReceivedBatch[] => [...recent],
     clearError: () => lastError.set(null),
+    clearBackgroundError: () => backgroundError.set(null),
 
     // machines and connection
     async pair(ticket: string, code: string, name?: string): Promise<Machine> {
@@ -1239,7 +1259,10 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         name = (await backend.addLocalMachine()).name;
         await refreshMachines();
       }
-      lastError.set(null);
+      batch(() => {
+        lastError.set(null);
+        backgroundError.set(null);
+      });
       openFresh(project);
       await backend.connect(name, sentScope);
     },
@@ -1260,7 +1283,10 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       await refreshMachines();
     },
     async connect(machine: string, project?: string | null): Promise<void> {
-      lastError.set(null);
+      batch(() => {
+        lastError.set(null);
+        backgroundError.set(null);
+      });
       openFresh(project);
       await backend.connect(machine, sentScope);
     },
@@ -1507,6 +1533,14 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
 }
 
 /** A task's data beyond team_status (`store.taskMeta`). Times in epoch ms; null when unknown. */
+/** A background failure as the Machines page shows it: the text, when it last happened (ms) and
+ * how many times in a row. */
+export interface BackgroundError {
+  text: string;
+  at: number;
+  count: number;
+}
+
 export interface TaskMeta {
   claimedAt: number | null;
   claimedBy: string | null;

@@ -435,6 +435,9 @@ test("kanban: header icons and key hints, Needs you always shown, / and N keys, 
   expect(app.shows("id:board-add-task-icon")).toBe(true);
   expect(app.texts("id:board-add-task-hint").join("")).toBe("N");
   expect(app.texts("id:board-needs-you").join("")).toMatch(/^Needs you · \d+$/);
+  // It counts the Inbox's Needs-you section (agents waiting too), not only needs-you cards.
+  // (The mock's worker-2 reads needs-you with no prompt to answer: a card pill, but no Inbox item.)
+  expect(app.texts("id:board-needs-you").join("")).toBe(`Needs you · ${app.texts("id:attention-needs").join("")}`);
   await app.keyboard.press("n");
   expect(app.texts("id:board-dialog-title").join("")).toBe("New Task");
   await app.keyboard.press("escape");

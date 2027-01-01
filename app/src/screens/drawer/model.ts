@@ -302,3 +302,23 @@ export function shortCommit(commit: string | null | undefined): string | null {
   if (!commit) return null;
   return /^[0-9a-f]{7,40}$/i.test(commit) ? commit.slice(0, 7) : commit;
 }
+
+/**
+ * Who added `task`: the host's `created_by` / `added_by` when it sends one, else the team's lead
+ * (only the lead adds tasks in jonggrang; a task the user typed in the app goes through the lead
+ * too), else "lead". Never the assignee: the worker only wrote it.
+ */
+export function taskAuthor(task: Record<string, unknown> | null, agents: readonly { name: string; role?: string | null }[]): string {
+  for (const k of ["created_by", "added_by", "author"]) {
+    const v = task?.[k];
+    if (typeof v === "string" && v.trim() !== "") return v;
+  }
+  return agents.find((a) => a.role === "lead")?.name ?? "lead";
+}
+
+/** The drawer's people line head: "added by lead · worker-1 wrote it". */
+export function authorLine(author: string, assignee: string | null): string[] {
+  const out = [`added by ${author}`];
+  if (assignee) out.push(`${assignee} wrote it`);
+  return out;
+}

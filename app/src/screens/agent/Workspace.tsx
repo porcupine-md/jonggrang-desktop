@@ -372,8 +372,8 @@ export function Workspace(props: WorkspaceProps) {
         </View>
         <View testID="split-status" class="h-7 flex-row items-center gap-3 border-t border-hairline px-4">
           <Label size="sm" tone="muted">{`Split · ${nameOf(props.item)} | ${nameOf(second())}`}</Label>
-          <KeyChip testID="split-key-split" keys={"⌘\\"} label="split" />
-          <KeyChip testID="split-key-focus" keys="⌘⌥←→" label="move focus" />
+          <KeyChip testID="split-key-split" keys={shortcutLabel("mod+\\")} label="split" />
+          <KeyChip testID="split-key-focus" keys={`${shortcutLabel("mod+alt+left")}→`} label="move focus" />
           <View class="flex-1" />
           <Label testID="split-team" size="sm" tone="muted">{team()}</Label>
         </View>

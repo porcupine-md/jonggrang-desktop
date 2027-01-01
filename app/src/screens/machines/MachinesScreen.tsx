@@ -12,7 +12,7 @@ import type { ScreenProps, ShellApi } from "../types";
 import { AddMachine } from "./AddMachine";
 import { connLine, connProblem, day, machineSlug, isStdio, machineKind, machineMeta, machineTarget, sortMachines, transportTag } from "./model";
 import { AgentLineRow, IconButton, MoreDots, ServerIcon, StdioProblem, TransportTag } from "./parts";
-import { agentLines, isOpenProject, projectGroups, projectMeta } from "./rows";
+import { agentLines, ago, isOpenProject, projectGroups, projectMeta } from "./rows";
 
 export function MachinesScreen(props: ScreenProps) {
   const store = props.store;
@@ -52,6 +52,16 @@ export function MachinesScreen(props: ScreenProps) {
             <Label tone="faint" truncate>Jump to an agent, task or file…</Label>
           </BaseButton>
 
+          {/* Background work that failed (polling, other projects' reads): a quiet line, never a toast. */}
+          <If when={store.backgroundError()}>
+            <View testID="machines-background-error" class="flex-row items-center gap-2 px-1">
+              <Label testID="machines-background-error-text" size="sm" tone="faint" class="flex-1" truncate>
+                {backgroundLine(store.backgroundError()!)}
+              </Label>
+              <ActionButton testID="machines-background-error-clear" label="Clear" kind="ghost" size="sm" onPress={() => store.clearBackgroundError()} />
+            </View>
+          </If>
+
           <If when={showPairing()}>
             <AddMachine
               store={store}
@@ -72,6 +82,12 @@ export function MachinesScreen(props: ScreenProps) {
       </Scroll>
     </View>
   );
+}
+
+/** The quiet background-error line: "Background: <error> · 3× · 2m". */
+export function backgroundLine(e: { text: string; at: number; count: number }, now = Date.now()): string {
+  const when = ago(e.at, now);
+  return ["Background: " + (errorText(e.text) || e.text), e.count > 1 ? `${e.count}×` : "", when].filter(Boolean).join(" · ");
 }
 
 /** A drawn magnifier (circle + handle). */

@@ -15,6 +15,15 @@ import { currentProjectName } from "./status";
 export const TOAST_MS = 6000;
 export const TOAST_MAX = 3;
 
+/** The stack lays toasts out a toast's height (at most) plus a gap apart, collapsed too: two
+ * toasts never draw on top of each other (v5 real-host round, open item 4). A needs-you toast is
+ * one Banner line (about 44pt, capped at TOAST_H); an error toast is a fixed ERROR_TOAST_H box. */
+export const TOAST_H = 48;
+export const ERROR_TOAST_H = 64;
+export const TOAST_GAP = 8;
+/** The stack's motion for toasts `h` tall: every layer shown, full width, `h + TOAST_GAP` apart. */
+export const stackMotion = (h: number) => ({ collapsedPeek: h + TOAST_GAP, expandedGap: TOAST_GAP, collapsedScaleStep: 0, collapsedVisible: TOAST_MAX });
+
 export interface AppToast {
   id: number;
   agent: string;
@@ -91,6 +100,7 @@ export function AppToasts(props: { store: Store; shell: ShellApi }) {
       <ToastStack
         testID="app-toasts"
         placement={mobile() ? "topCenter" : "topRight"}
+        motion={stackMotion(TOAST_H)}
         onCancel={() => toasts.set(toasts().slice(0, -1))}
         class={`absolute ${mobile() ? "top-14 left-3 right-3" : "top-12 right-3 w-80"}`}
       >
@@ -101,7 +111,8 @@ export function AppToasts(props: { store: Store; shell: ShellApi }) {
               accessibilityLabel={t().title}
               swipeDirection={mobile() ? "up" : "right"}
               onDismissRequest={() => dismiss(t().id)}
-              class={`flex-col bg-background ${V3_RADIUS.row}`}
+              class={`flex-col overflow-hidden bg-background ${V3_RADIUS.row}`}
+              style={{ maxHeight: TOAST_H }}
             >
               {/* v3 Banner in the UI font: amber "Needs you" pill + title, Open and close at the right. */}
               <Banner
@@ -197,6 +208,7 @@ export function ErrorToasts(props: { store: Store; shell: ShellApi }) {
       <ToastStack
         testID="error-toasts"
         placement={mobile() ? "bottomCenter" : "bottomRight"}
+        motion={stackMotion(ERROR_TOAST_H)}
         onCancel={() => {
           const last = toasts()[toasts().length - 1];
           if (last) dismiss(last.id);
@@ -212,10 +224,11 @@ export function ErrorToasts(props: { store: Store; shell: ShellApi }) {
               accessibilityLabel={`Error: ${t().text}`}
               swipeDirection={mobile() ? "down" : "right"}
               onDismissRequest={() => dismiss(t().id)}
-              class={`flex-row items-center gap-2 rounded-(--radius) border bg-popover p-3 shadow-md ${TONE_BORDER.error}`}
+              class={`flex-row items-center gap-2 overflow-hidden rounded-(--radius) border bg-popover px-3 shadow-md ${TONE_BORDER.error}`}
+              style={{ height: ERROR_TOAST_H }}
             >
               <Text class={`font-mono ${TEXT_SIZE.sm} ${TONE_TEXT.error}`}>✖</Text>
-              <Text testID={`error-toast-${t().id}-text`} class={`flex-1 font-mono ${TEXT_SIZE.sm} text-popover-foreground`}>{clipToast(t().text)}</Text>
+              <Text testID={`error-toast-${t().id}-text`} class={`flex-1 line-clamp-2 font-mono ${TEXT_SIZE.sm} text-popover-foreground`}>{clipToast(t().text)}</Text>
               <IconButton testID={`error-toast-${t().id}-close`} icon="✕" label="Dismiss error" size="sm" onPress={() => dismiss(t().id)} />
             </BaseToast>
           )}

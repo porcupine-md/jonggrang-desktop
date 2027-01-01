@@ -411,7 +411,7 @@ Method: Xvfb `:147` 1440×900, `nsh run --port 8947`, isolated `XDG_DATA_HOME`, 
 | Stop button shows while the target works (`agent_interrupt`) | ✓ shown; not pressed (the run ended first) |
 | Board with tasks, Kanban and List; task drawer | ✓ 04-board-kanban, 04-board-list, 05-task-drawer |
 | Inbox with a live permission item | ✓ 06-inbox |
-| Palette, shortcuts, split | not re-shot this round (context ran out) |
+| Palette, shortcuts, split | ✓ re-shot in v5-fix-board-toasts: 09-palette, 10-shortcuts (Ctrl everywhere on Linux), 03-split |
 
 ### Fixed in this task
 - **Approval card on a real 0.50 host** (`store/agentModel.ts needsInputOfHost`): the host sends
@@ -448,3 +448,19 @@ Method: Xvfb `:147` 1440×900, `nsh run --port 8947`, isolated `XDG_DATA_HOME`, 
 7. Worker idle line says "Waiting for a task" (§8 wanted "Idle · no task"); key hint "⌘⏎" on Linux.
 8. Host gap: `needs_input.text` is a generic "Claude needs your permission" and `answer_keys` omits the
    last row; the host could send the command and all keys (bridge/API_GAPS.txt).
+
+### v5-fix-board-toasts (real host, Xvfb, throwaway project `v5w5shots-*`, forgotten afterwards)
+- Open 4 fixed: background failures (snapshots, polling, the automatic session follow, `quiet` reads) go to
+  `store.backgroundError`, a quiet line on the Machines page ("Background: … · 3× · 2m"), never a toast;
+  `project_ambiguous` never toasts. Toast stacks lay out a toast height plus 8pt apart (no overlap).
+  First run showed no stray toasts.
+- Open 5 fixed: Board "Needs you · N" = `store.attentionIn("needs-you")` (the Inbox's section). The card foot's
+  name shrinks so the meta never clips. Drawer: "added by lead · worker-1 wrote it" (the host sends no task
+  author, so it's the team's lead until it does; API gap).
+- Open 7 fixed: worker idle line "Idle · no task" ✓ on the real host. Drawer hints, split footer, composer,
+  workspace and inbox hints use `shortcutLabel` (Ctrl on Linux).
+- Open 1 re-checked with the mouse: a recipient-menu row click switches the recipient ✓ (11-recipient-mouse);
+  "Sent to worker-1 · View" toast (11-sent-toast), and clicking View navigates to worker-1 ✓. The Board's empty
+  box said "Sent to the lead" for any recipient: it now names the agent.
+- Still open: under xdotool, Ctrl+Shift+/ and Ctrl+\ did not reach the app (Ctrl+K did); the sheet and the split
+  were opened with the mouse. A "worker-1 finished" toast showed right after View had navigated to worker-1.

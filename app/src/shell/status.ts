@@ -196,7 +196,7 @@ export function idleActivity(state: string, role: string | null, task: { id: str
   if (task) return "Idle";
   if (role === "reviewer") return "Waiting for a review";
   if (role === "lead") return "Waiting for you";
-  return "Waiting for a task";
+  return "Idle · no task"; // spec §8
 }
 
 /** Attention items of one agent that need the user (the row's red count; done items excluded). */

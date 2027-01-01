@@ -4,7 +4,9 @@ import type { Agent, AgentView, Pane, Store } from "../store";
 import { boardAgentStatus } from "../screens/board/model";
 import { agentStatusOf } from "../screens/machines/model";
 import { paneStatus as paneHeaderStatus } from "../screens/panes/model";
-import { agentAge, agentEntries } from "./status";
+import { agentAge, agentEntries, idleActivity } from "./status";
+import { stackMotion, TOAST_GAP, TOAST_H, ERROR_TOAST_H } from "./Toasts";
+import { backgroundLine } from "../screens/machines/MachinesScreen";
 import { activityTone, KNOWN_SPACES_KEY, shortPath, SIDEBAR_WIDTH, sortAgentViews } from "./Sidebar";
 import { LAST_OPENED_KEY, parseLastOpened } from "./lastOpened";
 
@@ -572,4 +574,18 @@ test("desktop relaunch: a machine that is no longer saved falls back to First ru
   await fresh.waitFor("id:desktop-firstrun");
   expect(fresh.shows("id:firstrun-notice")).toBe(false);
   expect(parseLastOpened("{bad")).toBe(null);
+});
+
+test("v5 open items 4 and 7: idle worker line, toasts never overlap, the quiet background line", () => {
+  expect(idleActivity("idle", "worker", null)).toBe("Idle · no task");
+  expect(idleActivity("idle", "worker", { id: "t1" })).toBe("Idle");
+  // Collapsed layers sit a whole toast plus a gap apart, full width, all shown.
+  for (const h of [TOAST_H, ERROR_TOAST_H]) {
+    const m = stackMotion(h);
+    expect(m.collapsedPeek).toBe(h + TOAST_GAP);
+    expect(m.collapsedScaleStep).toBe(0);
+  }
+  const now = 10_000_000;
+  expect(backgroundLine({ text: "candi is not running", at: now, count: 1 }, now)).toBe("Background: candi is not running · now");
+  expect(backgroundLine({ text: "candi is not running", at: now - 180_000, count: 3 }, now)).toBe("Background: candi is not running · 3× · 3m");
 });

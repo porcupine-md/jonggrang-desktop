@@ -33,6 +33,8 @@ import {
   parseUnifiedDiff,
   rejectReason,
   shortCommit,
+  taskAuthor,
+  authorLine,
   DRAWER_TABS,
   type ActivityLine,
   type CheckState,
@@ -42,6 +44,7 @@ import {
   type DrawerTab,
   type MemoryNote,
 } from "./model";
+import { shortcutLabel } from "../../shell/menu";
 
 export interface TaskDrawerProps {
   store: Store;
@@ -338,8 +341,8 @@ export function TaskDrawer(props: TaskDrawerProps) {
 
   // ---------------------------------------------------------------- head
   const people = () => {
-    const out: string[] = [];
-    if (assignee()) out.push(`${assigneeName()} wrote it`);
+    // The author is whoever added the task (the lead); the worker is the assignee.
+    const out = authorLine(taskAuthor(detail() ?? summary(), store.agents()), assigneeName());
     for (const l of approval()?.lanes ?? []) {
       if (l.approved) out.push(`${l.reviewer ?? l.lane} approved ${l.lane}`);
       else if (l.reviewer) out.push(`${l.reviewer} reviewing`);
@@ -701,8 +704,8 @@ export function TaskDrawer(props: TaskDrawerProps) {
         <ActionButton testID="drawer-send" label={`Send to ${assigneeName()}`} icon="send" kind="neutral" disabled={!n()} busy={busy() === "send"} onPress={() => sendToAssignee()} />
       </If>
       <If when={state().review}>
-        <ActionButton testID="drawer-reject" label="Reject with comments" keyHint="⇧⌘R" kind="danger" disabled={!n()} busy={busy() === "reject"} onPress={() => reject()} />
-        <ActionButton testID="drawer-approve" label={approveLabel()} icon="check" keyHint="⌘⏎" kind="primary" busy={busy() === "approve"} onPress={() => approve()} />
+        <ActionButton testID="drawer-reject" label="Reject with comments" keyHint={shortcutLabel("mod+shift+r")} kind="danger" disabled={!n()} busy={busy() === "reject"} onPress={() => reject()} />
+        <ActionButton testID="drawer-approve" label={approveLabel()} icon="check" keyHint={shortcutLabel("mod+enter")} kind="primary" busy={busy() === "approve"} onPress={() => approve()} />
       </If>
     </View>
   );

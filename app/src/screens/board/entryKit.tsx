@@ -32,6 +32,8 @@ export function mountBoard(mock: MockBackend, which: "board" | "list" = "board",
         <View class="flex-1 flex-col">
           <Screen store={store} shell={shell} item={{ kind: "view", view: "board" }} />
           <Text testID="opened" class="text-foreground">{opened().join(",")}</Text>
+          {/* The Inbox's Needs-you section count, for the board's "Needs you · N" test. */}
+          <Text testID="attention-needs" class="text-foreground">{String(store.attentionIn("needs-you").length)}</Text>
         </View>
       )}
     </Window>

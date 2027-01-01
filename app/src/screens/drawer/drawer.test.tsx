@@ -148,7 +148,7 @@ test("drawer: review task: head, changes, comments, send to the assignee", async
   await app.press("id:open-review");
   await app.waitFor("id:drawer-changes");
   expect(app.texts("id:drawer-state")).toContain("Review · product lane");
-  expect(app.texts("id:drawer-people").join(" ")).toContain("worker-7 wrote it");
+  expect(app.texts("id:drawer-people").join(" ")).toContain("added by lead · worker-7 wrote it");
   await app.waitFor("id:drawer-stats");
   expect(app.texts("id:drawer-stats").join(" ")).toContain("3 files · +4 -1");
   // The shared CheckStrip: icons, the running review gets the spinner.
@@ -164,7 +164,9 @@ test("drawer: review task: head, changes, comments, send to the assignee", async
   await app.press("id:drawer-memory-fold");
   // Footer buttons carry icons and key hints.
   expect(app.shows("id:drawer-approve-icon")).toBe(true);
-  expect(app.texts("id:drawer-approve-hint").join("")).toBe("⌘⏎");
+  // ⌘⏎ on macOS, Ctrl+⏎ elsewhere (v5 real-host round, open item 7).
+  // (The test process may not share the app's platform: accept either form, never ⌘ beside Ctrl.)
+  expect(app.texts("id:drawer-approve-hint").join("")).toMatch(/^(⌘⏎|Ctrl\+⏎)$/);
   expect(app.shows("id:drawer-send-icon")).toBe(true);
   // Both files expanded (≤ 3 files); the diff lines are numbered.
   expect(app.shows("id:diff-line-src-api-auth-rs-41")).toBe(true);
