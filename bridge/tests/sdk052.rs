@@ -34,7 +34,7 @@ async fn state(t: &StdioTransport) -> Value {
 #[tokio::test]
 async fn a_052_host_runs_events_wait_on_the_one_child_and_cancels_dropped_calls() {
     let t = Arc::new(open(&["v052"]).await);
-    assert!(t.concurrent() && t.pushes_events() && t.streams_panes());
+    assert!(t.concurrent() && t.pushes_events());
     let pid = t.call_text("pid", json!({})).await.unwrap();
     let page = t.call_text("events_wait", json!({})).await.unwrap();
     assert!(page.contains(&format!("c{pid}")), "{page}: not from the main child");
@@ -125,7 +125,7 @@ async fn a_052_host_streams_panes_over_stdio() {
 #[tokio::test]
 async fn older_hosts_keep_the_long_poll_child_and_pane_polling() {
     let t = open(&["v051"]).await;
-    assert!(!t.concurrent() && !t.pushes_events() && !t.streams_panes());
+    assert!(!t.concurrent() && !t.pushes_events());
     t.call_text("events_wait", json!({})).await.unwrap();
     assert!(t.has_long_poll_child());
     let r = Remote::new(Arc::new(t));

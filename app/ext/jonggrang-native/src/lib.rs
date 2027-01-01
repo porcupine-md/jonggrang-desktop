@@ -1165,7 +1165,6 @@ where
     with_remote(move |r| async move { to_json(&f(r).await.map_err(tool_err)?) }).await
 }
 
-/// Live pane watches by id.
 /// The one live push feed behind `next_events` (0.52 stdio, iroh/lite):
 /// kept while the caller passes back the cursor it was last given, else
 /// replaced by a new subscription from the caller's cursor.
@@ -1266,6 +1265,7 @@ mod feeds {
     }
 }
 
+/// Live pane watches by id.
 mod watches {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex, OnceLock};

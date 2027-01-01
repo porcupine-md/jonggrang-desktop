@@ -424,11 +424,18 @@ impl Sinks {
                 let Some(sub) = p.get("subscription").and_then(Value::as_str) else { return };
                 let Some(tx) = self.events.get(sub) else { return };
                 let cursor = p.get("cursor").and_then(Value::as_str).map(str::to_owned);
+                let events = p.get("events").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
+                // As the SDK's send_page: the cursor goes only with the last
+                // item of the page, so a feed dropped partway through it
+                // resumes from the previous page's cursor, not past the rest.
                 if p.get("reset").and_then(Value::as_bool).unwrap_or(false) {
-                    let _ = tx.send((Ok(json!({"kind": "reset", "cursor": cursor})), cursor.clone()));
+                    let after = events.is_empty().then(|| cursor.clone()).flatten();
+                    let _ = tx.send((Ok(json!({"kind": "reset", "cursor": cursor})), after));
                 }
-                for ev in p.get("events").and_then(Value::as_array).into_iter().flatten() {
-                    let _ = tx.send((Ok(ev.clone()), cursor.clone()));
+                let n = events.len();
+                for (i, ev) in events.iter().enumerate() {
+                    let after = if i + 1 == n { cursor.clone() } else { None };
+                    let _ = tx.send((Ok(ev.clone()), after));
                 }
             }
             PANE_NOTIFICATION => {
@@ -944,13 +951,9 @@ impl StdioTransport {
     /// stays on the one child) and streams panes. Detected from its
     /// `initialize` reply (`capabilities.experimental["jonggrang/pane"]`),
     /// the one 0.52 addition there (the protocol version did not change).
+    /// The same host also streams panes over this connection
+    /// (`pane/subscribe`).
     pub fn concurrent(&self) -> bool {
-        self.main.panes
-    }
-
-
-    /// The host streams panes over this connection (`pane/subscribe`).
-    pub fn streams_panes(&self) -> bool {
         self.main.panes
     }
 }
@@ -1255,6 +1258,21 @@ pub fn parse_saved_ssh(text: &str) -> Vec<SavedSshMachine> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn push_pages_give_the_cursor_only_with_their_last_item() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut sinks = Sinks::default();
+        sinks.events.insert("s1".into(), tx);
+        let page = |events: Value, reset: bool| json!({"subscription": "s1", "cursor": "c9", "reset": reset, "events": events});
+        let mut drain = || std::iter::from_fn(|| rx.try_recv().ok()).map(|(_, c)| c).collect::<Vec<_>>();
+        sinks.route(EVENTS_NOTIFICATION, &page(json!([{"kind": "a"}, {"kind": "b"}, {"kind": "c"}]), false));
+        assert_eq!(drain(), vec![None, None, Some("c9".into())]);
+        sinks.route(EVENTS_NOTIFICATION, &page(json!([{"kind": "a"}]), true));
+        assert_eq!(drain(), vec![None, Some("c9".into())]);
+        sinks.route(EVENTS_NOTIFICATION, &page(json!([]), true));
+        assert_eq!(drain(), vec![Some("c9".into())]);
+    }
 
     #[test]
     fn ssh_targets_parse() {
