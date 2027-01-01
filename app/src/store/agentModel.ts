@@ -29,6 +29,8 @@
 import { batch, computed, Notifications, signal } from "nsh";
 import { Jg } from "jonggrang-native";
 import { qualifyPane } from "./scope";
+// Cycle-safe: both modules only call each other's functions at run time.
+import { isReadingPrompt, promptVerb } from "../screens/agent/model";
 import type {
   Agent,
   AgentFeatures,
@@ -607,6 +609,10 @@ export function needsInputOfHost(h: HostNeedsInput, parsed: NeedsInput | null = 
     return { kind: "question", title: parsed?.title || "Question", question: text, options: [], raw_box: parsed?.raw_box ?? text };
   }
   const yesNo = keys.every((k) => k === "y" || k === "n");
+  // An MCP tool call waiting in the transcript (`mcp__jonggrang__task_add`): the bridge's
+  // "<server> · <tool>" and its input_summary as the reason, so the card names it before the
+  // screen is parsed.
+  const mcp = /^mcp__([\w-]+?)__([\w.:-]+)$/.exec((h.tool ?? pendingTool ?? "").trim());
   const hostLabel = (k: string) => (h.options ?? []).find((o) => o.key === k && o.label)?.label;
   const label = (k: string) => parsed?.options.find((o) => o.key === k)?.label ?? hostLabel(k) ?? KEY_LABELS[k] ?? `Option ${k}`;
   return {
@@ -615,8 +621,8 @@ export function needsInputOfHost(h: HostNeedsInput, parsed: NeedsInput | null = 
     question: parsed?.question || text,
     // The host's text is a generic "Claude needs your permission": the command comes from the
     // screen, else the transcript's pending tool call.
-    command: parsed?.command ?? pendingCommand ?? (yesNo ? null : text),
-    reason: parsed?.reason ?? null,
+    command: parsed?.command ?? (mcp ? `${mcp[1]} · ${mcp[2]}` : null) ?? pendingCommand ?? (yesNo ? null : text),
+    reason: parsed?.command ? (parsed.reason ?? null) : mcp ? (pendingCommand ?? parsed?.reason ?? null) : (parsed?.reason ?? null),
     options: [
       // Keys with no label from the screen or KEY_LABELS are left out (no blind "Option 3"
       // button); the Terminal tab still shows the whole prompt.
@@ -889,7 +895,13 @@ export function pendingDep(task: TaskSummary | null, tasks: TaskSummary[]): stri
 export function activityOf(v: Omit<AgentView, "activity">, pane: Pane | null, lastTool: string | null = null, tasks: TaskSummary[] = []): string | null {
   if (v.needsInput) {
     if (isTrustPrompt(v.needsInput)) return "Trust this folder?";
-    return v.needsInput.kind === "permission" ? `Wants to run ${v.needsInput.command ?? v.needsInput.title}` : v.needsInput.question || v.needsInput.title;
+    const n = v.needsInput;
+    if (n.kind !== "permission") return n.question || n.title;
+    // The host's placeholder ("Claude needs your permission") is never shown as a command.
+    if (isReadingPrompt(n)) return "Reading prompt…";
+    const verb = promptVerb(n);
+    // An MCP tool's named sentence ("Wants to add task “…”"); a shell command as itself.
+    return /^wants to (run a command|edit a file)$/.test(verb) ? `Wants to run ${n.command ?? n.title}` : verb.charAt(0).toUpperCase() + verb.slice(1);
   }
   if (v.confirm) return `Waits for your confirm: ${v.confirm.tool}`;
   if (v.state === "failed" && v.task?.status === "review") return `Gate failed · ${v.task.id}`;

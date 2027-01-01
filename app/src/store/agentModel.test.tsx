@@ -519,6 +519,30 @@ test("activity line: needs you, failed gate, waiting on a dep, last tool while w
   expect(activityOf(view({ state: "failed", states: ["failed"], task: { id: "t9", title: "t", status: "review" } }), pane, "Edit x")).toBe("Gate failed · t9");
   const perm = { kind: "permission" as const, title: "Bash", question: "?", command: "rm -rf target/", options: [], raw_box: "" };
   expect(activityOf(view({ state: "needs-you", needsInput: perm }), pane, "Edit x")).toBe("Wants to run rm -rf target/");
+  // The host's placeholder is never the sidebar's command.
+  const reading = needsInputOfHost({ text: "Claude needs your permission", answer_keys: ["1", "2", "3"] });
+  expect(activityOf(view({ state: "needs-you", needsInput: reading }), pane)).toBe("Reading prompt…");
+  expect(activityOf(view({ state: "needs-you", needsInput: { ...perm, command: null } }), pane)).toBe("Reading prompt…");
+  // An MCP tool: the named sentence.
+  const mcp = { ...perm, command: "jonggrang · link_send", reason: "to: lead\nmessage: hi" };
+  expect(activityOf(view({ state: "needs-you", needsInput: mcp }), pane)).toBe("Wants to message lead");
+});
+
+test("host-path MCP prompts: the pending mcp__ tool names the command, its input_summary the reason", () => {
+  const view = (extra: Partial<AgentView>): Omit<AgentView, "activity"> => ({
+    id: "a2", name: "worker-1", role: "worker", harness: "claude", pane: "p", task: null, state: "needs-you", states: ["needs-you"],
+    needsInput: null, confirm: null, unseen: false, lastOutputAt: null, busy: false, ...extra,
+  });
+  const n = needsInputOfHost({ text: "Claude needs your permission", answer_keys: ["1", "2", "3"] }, null, 'title: "Create tally.py"', "mcp__jonggrang__task_add");
+  expect([n.kind, n.command, n.reason]).toEqual(["permission", "jonggrang · task_add", 'title: "Create tally.py"']);
+  expect(activityOf(view({ state: "needs-you", needsInput: n }), null)).toBe("Wants to add task “Create tally.py”");
+  // The host's own tool field works too; a non-MCP pending tool keeps its target as the command.
+  expect(needsInputOfHost({ text: "Claude needs your permission", answer_keys: ["1", "2"], tool: "mcp__github__create_issue" }).command).toBe("github · create_issue");
+  const bash = needsInputOfHost({ text: "Claude needs your permission", answer_keys: ["1", "2"] }, null, "npm test", "Bash");
+  expect([bash.command, bash.reason]).toEqual(["npm test", null]);
+  // The screen's parsed command still wins.
+  const parsed = { kind: "permission" as const, title: "Tool use", question: "?", command: "jonggrang · link_send", reason: "to: lead", options: [{ key: "1", label: "Yes" }], raw_box: "" };
+  expect(needsInputOfHost({ text: "Claude needs your permission", answer_keys: ["1"] }, parsed, "x", "mcp__jonggrang__task_add")).toMatchObject({ command: "jonggrang · link_send", reason: "to: lead" });
 });
 
 test("0.50: a working agent nobody watches gets its last tool call as its activity line", async () => {
