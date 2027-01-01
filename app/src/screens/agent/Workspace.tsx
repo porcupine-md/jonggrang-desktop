@@ -129,6 +129,8 @@ export function AgentPanel(props: PanelProps) {
   const question = () => (isPlainQuestion(needs()) && !view()?.confirm ? needs() : null);
   /** A box that reads keys: permission / trust (ApprovalCard) or plan / picker (PlanCard). */
   const box = () => (needs() && !question() ? needs() : null);
+  /** The ApprovalCard is up: it owns the digit and Esc keys while this panel is focused. */
+  const cardShows = () => tab() === "conversation" && !!box() && !box()!.prompt;
   /** Clearly busy (program_status): Stop shows and Enter queues; otherwise Enter sends at once. */
   const busy = () => !!view()?.busy;
   /** BB-13: a "done" agent whose task still waits in approval reads the task's step ("In review"),
@@ -224,7 +226,9 @@ export function AgentPanel(props: PanelProps) {
       const mod = e.modifiers.platform || e.modifiers.control;
       if (mod && !e.modifiers.alt && (e.key === "j" || e.key === "J")) return setTab("conversation"), true;
       if (mod && !e.modifiers.alt && (e.key === "t" || e.key === "T")) return setTab("terminal"), true;
-      if (e.key === "Escape" && box()) {
+      // The ApprovalCard answers its own Esc (a window binding, BB-03): deny here only for the
+      // other boxes, or the agent gets two keys (a second Escape interrupts it after the deny).
+      if (e.key === "Escape" && box() && !cardShows()) {
         const deny = box()!.options.find((o) => /^no\b/i.test(o.label));
         answer(deny && !/\(esc\)/i.test(deny.label) ? deny.key : "Escape");
         return true;

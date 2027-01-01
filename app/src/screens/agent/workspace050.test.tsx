@@ -177,3 +177,78 @@ test("BB-22 / BB-23 units: reason lines; the waiting clock ticks every second fo
   expect(waitTick(1000, 90_000)).toBe(15000);
   expect(waitTick(null, 90_000)).toBe(15000);
 });
+
+const paneKeyCalls = (app: App) => calls(app).split("\n").filter((l) => l.startsWith("paneKeys"));
+
+test("BB-03: with the card focused, one press of a digit answers once", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:approval-1");
+  // Focus the card (it also takes the focus as it appears).
+  await app.press("id:approval-title");
+  await app.keyboard.press("1");
+  await app.waitUntil(() => paneKeyCalls(app).length > 0);
+  await app.wait(200);
+  expect(paneKeyCalls(app)).toHaveLength(1);
+  expect(paneKeyCalls(app)[0]).toMatch(/\["1"\]\]$/);
+  // A repeat on the same prompt types nothing more into the pane.
+  await app.keyboard.press("1");
+  await app.wait(150);
+  expect(paneKeyCalls(app)).toHaveLength(1);
+});
+
+test("BB-03: with the card focused, Esc denies once and never interrupts", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:approval-1");
+  await app.press("id:approval-title");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => paneKeyCalls(app).length > 0);
+  await app.wait(200);
+  expect(paneKeyCalls(app)).toHaveLength(1);
+  expect(calls(app)).not.toContain("agentInterrupt");
+});
+
+test("BB-03: Esc with nothing focused (card up) denies once", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:approval-1");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => paneKeyCalls(app).length > 0);
+  await app.wait(200);
+  expect(paneKeyCalls(app)).toHaveLength(1);
+});
+
+// BB-04 at the real sizes: the shell splits two agent workspaces side by side.
+for (const [w, h] of [
+  [1280, 800],
+  [1440, 900],
+] as const) {
+  test(`BB-04: a shell split at ${w}x${h}: both panels narrow, no rail, name and pill apart, Send inside`, async () => {
+    const app = await open("../../shell/shell.entry.tsx", { width: w, height: h, platform: "linux" });
+    await app.press("id:hook-connect");
+    await app.waitFor("id:side-agent-worker-1");
+    await app.press("id:side-agent-worker-1");
+    await app.waitFor("id:agent-workspace");
+    await app.keyboard.press("mod+k");
+    await app.waitFor("id:goto");
+    await app.type("id:goto", "@worker-2");
+    await app.waitUntil(() => !app.texts("id:goto").join(" ").includes("worker-1"));
+    await app.wait(50);
+    await app.keyboard.press("mod+enter");
+    await app.waitFor("id:splits");
+    for (const i of [0, 1]) {
+      const p = `id:split-${i}`;
+      await app.waitFor(`${p} >> id:workspace-header`);
+      await app.waitFor(`${p} >> id:composer-send`);
+      expect(app.shows(`${p} >> id:workspace-rail`)).toBe(false);
+      const panel = app.layout(p)!;
+      const name = app.layout(`${p} >> id:workspace-name`)!;
+      const pill = app.layout(`${p} >> id:workspace-status`)!;
+      expect(name.width).toBeGreaterThan(20);
+      expect(pill.x).toBeGreaterThanOrEqual(name.x + name.width - 1);
+      expect(pill.x + pill.width).toBeLessThanOrEqual(panel.x + panel.width + 1);
+      const box = app.layout(`${p} >> id:composer-footer`)!;
+      const send = app.layout(`${p} >> id:composer-send`)!;
+      expect(send.x + send.width).toBeLessThanOrEqual(box.x + box.width + 1);
+      expect(box.x + box.width).toBeLessThanOrEqual(panel.x + panel.width + 1);
+    }
+  });
+}

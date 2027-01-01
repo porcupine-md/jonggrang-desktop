@@ -3,7 +3,7 @@
 // needs-input state (parsed from the pane screen, API gap 32) and send the
 // exact key the CLI expects (`approve(agent, key)` → pane_keys). Lease
 // requests use the same card shape.
-import { effect, type KeyEvent, keymap, signal, Text, untracked, View, type ViewRef } from "nsh";
+import { effect, keymap, signal, Text, untracked, View, type ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { LeaseRequest, NeedsInput } from "../../store";
 import { isTrustPrompt } from "../../store/agentModel";
@@ -162,8 +162,23 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const reason = () => reasonText(promptDetail(n()), props.cwd);
   const buttons = () => answerButtons(n());
   let ref: ViewRef | undefined;
-  // BB-03: digits and esc at the window level while this card's panel is focused, so the card
-  // answers without the keyboard focus (nothing gave it one before: a click, Tab, opening).
+  // BB-03: one answer per prompt. A second press (key repeat, a key and a click, two handlers)
+  // would type a second key into the next stacked prompt or the CLI's input. Reset when the
+  // host hands over another prompt.
+  let answered = false;
+  effect(() => {
+    void props.needs;
+    answered = false;
+  });
+  const answerOnce = (key: string) => {
+    if (answered) return;
+    answered = true;
+    props.onAnswer(key);
+  };
+  // BB-03: digits and esc at the window level while this card's panel is focused: the only key
+  // path (no onKeyDown on the card: it doesn't consume keys, so a focused card would answer twice;
+  // the panel leaves Esc to the card while it shows). Focus the card when it appears so it draws
+  // the focus border, unless the composer has the focus.
   effect(() => {
     if (!props.active) return;
     const offs = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "escape"].map((k) =>
@@ -171,7 +186,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
         k,
         () => {
           const a = answerKeyFor(buttons(), k === "escape" ? "Escape" : k);
-          if (a) props.onAnswer(a);
+          if (a) answerOnce(a);
         },
         { when: "notEditing" },
       ),
@@ -181,17 +196,10 @@ export function ApprovalCard(props: ApprovalCardProps) {
     });
     return () => offs.forEach((off) => off());
   });
-  const onKeyDown = (e: KeyEvent) => {
-    if (e.modifiers.platform || e.modifiers.control || e.modifiers.alt) return;
-    // esc bubbles to the panel, which denies already: the card takes only the digits.
-    if (e.key === "Escape") return;
-    const k = answerKeyFor(buttons(), e.key);
-    if (k) props.onAnswer(k);
-  };
   const allowTeam = () => {
     setAutoAllow(true);
     const k = jonggrangAllowKey(n());
-    if (k) props.onAnswer(k);
+    if (k) answerOnce(k);
   };
   return (
     <View
@@ -200,7 +208,6 @@ export function ApprovalCard(props: ApprovalCardProps) {
       focusable
       onPress={() => ref?.focus()}
       accessibilityLabel={title()}
-      onKeyDown={onKeyDown}
       class="gap-2.5 rounded-lg border border-tone-amber bg-tone-amber-bg px-3.5 py-3 focus:border-primary">
       <View class="flex-row items-center gap-2">
         <Icon testID="approval-icon" name="shield-alert" size={14} tone="amber" />
@@ -227,7 +234,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
         </View>
       </If>
       <View class="flex-row items-center">
-        <AnswerButtons buttons={buttons()} onAnswer={props.onAnswer} prefix="approval" spread />
+        <AnswerButtons buttons={buttons()} onAnswer={answerOnce} prefix="approval" spread />
       </View>
       <If when={isJonggrangToolPrompt(n())}>
         <View class="flex-row items-center gap-2">
