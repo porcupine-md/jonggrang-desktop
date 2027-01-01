@@ -184,6 +184,16 @@ export interface HostNeedsInput {
   text?: string | null;
   /** Keys that answer a permission prompt ("1"/"2"/"3", "y"/"n"); empty for a free-form question. */
   answer_keys?: string[];
+  /** 0.51: `permission`, `question` or `trust_folder`; a plain end-of-turn question has none. */
+  kind?: string | null;
+  /** 0.51: the tool the prompt is about (`Bash`, `ExitPlanMode`, `AskUserQuestion` …). */
+  tool?: string | null;
+  /** 0.51: what the tool acts on (the command's first line, a path). */
+  target?: string | null;
+  /** 0.51: the answers with their row text (`options_source` pane) or the harness's usual keys. */
+  options?: { key: string; label?: string }[];
+  /** 0.51: a startup dialog (`trust`, `bypass`, `mcp`). */
+  dialog?: string | null;
 }
 
 /** Which 0.50 agent tools the host offers (`Jg.agentFeatures()`, from tools/list); all false on 0.49. */

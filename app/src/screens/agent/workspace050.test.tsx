@@ -57,3 +57,34 @@ test("recipient menu in the workspace: rows take the mouse (hover, click)", asyn
   await app.waitUntil(() => !app.shows("id:recipient-menu"));
   expect(text(app, "id:composer-recipient-name")).toBe("lead");
 });
+
+test("plain question: no card, a hint above the composer, 'Reply to …'; Enter answers at once (answer: true), never queued", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.press("id:pick-worker-2");
+  await app.waitFor("id:question-hint");
+  expect(app.shows("id:approval-card")).toBe(false);
+  expect(app.shows("id:plan-card")).toBe(false);
+  expect(text(app, "id:question-hint-text")).toBe("worker-2 is waiting for your reply");
+  // No choices listed in the question: no quick-reply chips.
+  expect(app.shows("id:question-hint-chips")).toBe(false);
+  await app.type("id:composer-input", "mock it");
+  await app.press("id:composer-send");
+  await app.waitUntil(() => /agentPrompt\["worker-2","mock it",[^\n]*"answer":true/.test(calls(app)));
+  expect(app.shows("id:queued-chip")).toBe(false);
+  // Optimistic: the hint clears at once.
+  await app.waitUntil(() => !app.shows("id:question-hint"));
+});
+
+test("permission box: the card stays and no hint; a working agent still queues a message", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:approval-card");
+  expect(app.shows("id:question-hint")).toBe(false);
+  await app.press("id:pick-worker-3");
+  await app.waitFor("id:composer-stop");
+  expect(app.shows("id:question-hint")).toBe(false);
+  expect(app.shows("id:approval-card")).toBe(false);
+  await app.type("id:composer-input", "then add tests");
+  await app.press("id:composer-send");
+  await app.waitUntil(() => calls(app).includes('agentPrompt["worker-3","then add tests"'));
+  expect(calls(app)).not.toMatch(/agentPrompt\["worker-3","then add tests",[^\n]*"answer":true/);
+});

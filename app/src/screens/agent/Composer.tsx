@@ -116,6 +116,9 @@ export interface ComposerProps {
   harness: string;
   /** The view's agent is busy: Stop shows, Enter queues. */
   busy: boolean;
+  /** The view's agent asked a plain question: the placeholder reads "Reply to <agent>…" and Enter
+   * sends at once (the store answers it, never queues it). */
+  replyTo?: string | null;
   /** The Terminal tab: the placeholder names ⌘⏎. */
   terminal?: boolean;
   /** A split pane's one-line composer. */
@@ -376,11 +379,14 @@ export function Composer(props: ComposerProps) {
   };
   const ownBudget = () => props.store?.agentView(props.agent)?.contextBudget ?? null;
 
+  const replying = () => self() && !!props.replyTo;
   const placeholder = () =>
-    props.terminal && self()
+    replying()
+      ? `Reply to ${props.replyTo}…`
+      : props.terminal && self()
       ? `Message ${to()}…  Enter queues while busy · ${shortcutLabel("mod+enter")} types straight into the terminal`
       : `Message ${to()}…`;
-  const sendTip = () => (busy() ? "Queue ⏎" : "Send ⏎");
+  const sendTip = () => (replying() ? "Reply ⏎" : busy() ? "Queue ⏎" : "Send ⏎");
   const canSend = () => !!draft().trim() && !sending();
 
   return (

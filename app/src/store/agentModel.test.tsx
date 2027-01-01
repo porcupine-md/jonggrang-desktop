@@ -23,7 +23,18 @@ import {
   type Pane,
   type TranscriptItem,
 } from "./index";
-import { attentionCountOf as countOf, isTrustPrompt, localCommandOf, pendingToolTarget, transcriptItemsOf } from "./agentModel";
+import {
+  attentionCountOf as countOf,
+  isPlainQuestion,
+  isTrustPrompt,
+  localCommandOf,
+  needsInputOfHost,
+  pendingToolTarget,
+  QUESTION_HOLD_MS,
+  questionChoices,
+  structuredPromptOf,
+  transcriptItemsOf,
+} from "./agentModel";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 20, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 20 };
 
@@ -571,4 +582,115 @@ test("0.50: a slash command (Claude Code's command XML, a system event) is one /
   expect(localCommandOf("please run <command-name>/x</command-name>")).toBe(null);
   // A command is never a pending tool call (no permission box is matched to it).
   expect(pendingToolTarget(items)).toBe(null);
+});
+
+// ------------------------------------------------------- questions (question-reply)
+
+test("0.50: a plain question takes the reply at once (agent_prompt answer), never queued; the state turns working", async () => {
+  const { store, mock } = await v50();
+  expect(isPlainQuestion(store.agentView("worker-2")?.needsInput)).toBe(true);
+  expect(await store.prompt("worker-2", "okeh")).toBe("sent");
+  expect(mock.callsOf("agentPrompt").at(-1)).toEqual(["worker-2", "okeh", undefined, { answer: true }]);
+  expect(store.queue()["worker-2"]).toBe(undefined);
+  // Optimistic: the question clears and the agent reads as working before the host's next state.
+  expect(store.agentView("worker-2")?.needsInput).toBe(null);
+  expect(store.agentView("worker-2")?.state).toBe("working");
+  // A real host may answer `queued: true` for an answer (typed on the board's next round): no chip.
+  mock.setAgentState("worker-2", "needs_input", { text: "Mau tim mengerjakan apa?", answer_keys: [] });
+  await until(() => store.agentView("worker-2")?.needsInput?.question === "Mau tim mengerjakan apa?");
+  mock.hostQueue.push({ id: 99, agent: "a3", name: "worker-2", sender: "operator", body: "docs", answer: true, status: "queued", position: 1 });
+  await store.refreshHostQueue();
+  expect(store.queue()["worker-2"]).toBe(undefined);
+  store.stop();
+});
+
+test("0.50: a permission box still holds a message; a working agent still queues it", async () => {
+  const { store, mock } = await v50();
+  expect(await store.prompt("worker-1", "go on")).toBe("queued");
+  expect(mock.callsOf("agentPrompt").at(-1)).toEqual(["worker-1", "go on", undefined]);
+  expect(await store.prompt("worker-3", "and tests")).toBe("queued");
+  store.stop();
+});
+
+test("0.50: a prompt the host queued while the agent worked is sent (send_now) once it asks a plain question", async () => {
+  const { store, mock } = await v50();
+  expect(await store.prompt("worker-3", "use sqlite")).toBe("queued");
+  const id = store.queue()["worker-3"]!.hostId!;
+  mock.setAgentState("worker-3", "needs_input", { text: "Which database?", answer_keys: [] });
+  await until(() => mock.callsOf("agentPromptSendNow").some((c) => c[0] === id));
+  await sleep(80);
+  expect(mock.callsOf("agentPromptSendNow").filter((c) => c[0] === id).length).toBe(1);
+  store.stop();
+});
+
+test("0.49: a plain question on the screen takes the reply at once (typed into the pane), not queued", async () => {
+  const { store, mock } = await v4();
+  expect(isPlainQuestion(store.agentView("worker-2")?.needsInput)).toBe(true);
+  expect(await store.prompt("worker-2", "Postgres")).toBe("sent");
+  expect(mock.callsOf("paneSend").at(-1)?.slice(1)).toEqual(["Postgres", true]);
+  expect(store.queue()["worker-2"]).toBe(undefined);
+  store.stop();
+});
+
+test("a plain question reaches the Inbox only unanswered: at once when not viewed, after the hold when viewed", async () => {
+  // The host's state_since is whole seconds: a question can look up to 1s old at once, so the hold must be longer.
+  const mock = MockBackend.v50();
+  const store = createStore(mock, { ...FAST, model: { quietMs: 30, tickMs: 20, recheckMs: 60, workingWindowMs: 300, questionHoldMs: 1500, notify: () => undefined, setBadge: () => undefined } });
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", "app");
+  await until(() => store.online() && store.agentFeatures() !== null);
+  const inInbox = () => store.attention().some((x) => x.id === "question:worker-2");
+  store.setFocusedAgent("worker-2");
+  mock.setAgentState("worker-2", "needs_input", { text: "Which database?", answer_keys: [] });
+  await until(() => store.agentView("worker-2")?.needsInput?.question === "Which database?");
+  expect(inInbox()).toBe(false);
+  // Still a needs-you agent (sidebar dot); only the Inbox item / nav count waits.
+  expect(store.agentView("worker-2")?.state).toBe("needs-you");
+  await until(() => inInbox(), 3000);
+  // Not viewed: at once.
+  store.setFocusedAgent(null);
+  mock.setAgentState("worker-2", "needs_input", { text: "And the ORM?", answer_keys: [] });
+  await until(() => store.agentView("worker-2")?.needsInput?.question === "And the ORM?");
+  expect(inInbox()).toBe(true);
+  store.stop();
+});
+
+test("held questions stay out of attentionItemsOf; the item's age is when it was asked", () => {
+  const q = { kind: "question" as const, title: "Question", question: "Which?", options: [], raw_box: "" };
+  const v = { id: "a", name: "ask", role: null, harness: "claude", pane: "p", task: null, state: "needs-you" as const, states: ["needs-you" as const], needsInput: q, confirm: null, unseen: false, lastOutputAt: null, activity: null };
+  const base = { views: [v], tasks: [], reviewQueue: null, confirms: [], leaseRequests: [], now: 500_000 };
+  expect(attentionItemsOf({ ...base, held: new Set(["ask"]) }).length).toBe(0);
+  const it = attentionItemsOf({ ...base, askedAt: { ask: 100_000 } });
+  expect([it[0].id, it[0].since]).toEqual(["question:ask", 100_000]);
+  // A permission box is never held.
+  const perm = { ...v, needsInput: { ...q, kind: "permission" as const, options: [{ key: "1", label: "Yes" }] } };
+  expect(attentionItemsOf({ ...base, views: [perm], held: new Set(["ask"]) }).length).toBe(1);
+});
+
+test("structured prompts: plan approval and AskUserQuestion get a card; a plain question does not", () => {
+  const planBox = { kind: "permission" as const, title: "Exit plan mode?", question: "Exit plan mode?", options: [{ key: "1", label: "Yes, and switch to default (ask each time) for this session" }, { key: "2", label: "No" }], raw_box: "" };
+  // The real 0.51 host: generic keys and text; the rows come from the screen.
+  const plan = needsInputOfHost({ text: "Claude Code needs your approval for the plan", answer_keys: ["1", "2", "3"] }, planBox, null, "ExitPlanMode");
+  expect([plan.kind, plan.prompt, plan.options.map((o) => o.key)]).toEqual(["question", "plan", ["1", "2"]]);
+  expect(isPlainQuestion(plan)).toBe(false);
+  const pick = { kind: "question" as const, title: "Fruit", question: "Which fruit do you prefer?", options: ["Apple", "Banana", "Cherry", "Type something.", "Chat about this"].map((label, i) => ({ key: String(i + 1), label })), raw_box: "" };
+  const ask = needsInputOfHost({ text: "Claude needs your permission", answer_keys: ["1", "2", "3"] }, pick, null, "AskUserQuestion");
+  expect([ask.prompt, ask.options.length, ask.question]).toEqual(["choice", 5, "Which fruit do you prefer?"]);
+  expect(structuredPromptOf(pick)).toBe("choice");
+  expect(structuredPromptOf(planBox)).toBe("plan");
+  // The real plain question: no kind, no keys.
+  const plain = needsInputOfHost({ text: "Which color do you like?", answer_keys: [] });
+  expect([plain.kind, plain.prompt ?? null, isPlainQuestion(plain)]).toEqual(["question", null, true]);
+  // A permission prompt stays one, with the host's 0.51 row labels.
+  const perm = needsInputOfHost({ text: "Claude needs your permission to use Bash", answer_keys: ["1", "2"], options: [{ key: "1", label: "Yes" }, { key: "2", label: "No" }], tool: "Bash" });
+  expect([perm.kind, perm.options.map((o) => o.label)]).toEqual(["permission", ["Yes", "No"]]);
+  expect(isPlainQuestion({ kind: "question", title: "Trust this folder?", question: "", options: [], raw_box: "" })).toBe(false);
+});
+
+test("questionChoices: quick replies only when the question lists 2 to 6 choices", () => {
+  expect(questionChoices("Which database?\n1. **Postgres** — the default\n2. SQLite\n3. MySQL")).toEqual(["Postgres", "SQLite", "MySQL"]);
+  expect(questionChoices("- red\n- blue")).toEqual(["red", "blue"]);
+  expect(questionChoices("Mau tim mengerjakan apa?")).toEqual([]);
+  expect(questionChoices("1. only one")).toEqual([]);
 });

@@ -36,6 +36,7 @@ setInterval(() => {
 const agent = signal("worker-1");
 const hooks: Record<string, () => void> = {
   "pick-worker-1": () => agent.set("worker-1"),
+  "pick-worker-2": () => agent.set("worker-2"),
   "pick-worker-3": () => agent.set("worker-3"),
   "pick-lead": () => agent.set("lead"),
 };

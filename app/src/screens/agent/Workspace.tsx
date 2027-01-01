@@ -18,6 +18,8 @@ import { stopSpec, tildePath } from "../panes/model";
 import { HeaderButton } from "../panes/PaneIcons";
 import { ApprovalCard, PromptBar } from "./ApprovalCard";
 import { Composer, QueuedChip } from "./Composer";
+import { PlanCard, QuestionHint } from "./QuestionHint";
+import { isPlainQuestion } from "../../store/agentModel";
 import { type Density, density, railOpen, setTabOf, tabOf, type WorkspaceTab } from "./model";
 import { Rail } from "./Rail";
 import { TranscriptList } from "./Transcript";
@@ -120,6 +122,10 @@ export function AgentPanel(props: PanelProps) {
 
   const canAct = () => s.canAct() && !!c.pane();
   const needs = () => (canAct() ? (view()?.needsInput ?? null) : null);
+  /** A plain question: no card, a hint above the composer, Enter replies at once. */
+  const question = () => (isPlainQuestion(needs()) && !view()?.confirm ? needs() : null);
+  /** A box that reads keys: permission / trust (ApprovalCard) or plan / picker (PlanCard). */
+  const box = () => (needs() && !question() ? needs() : null);
   /** Clearly busy (program_status): Stop shows and Enter queues; otherwise Enter sends at once. */
   const busy = () => !!view()?.busy;
   /**
@@ -129,6 +135,7 @@ export function AgentPanel(props: PanelProps) {
    */
   const awaitingAnswer = () => {
     const v = view();
+    if (isPlainQuestion(v?.needsInput)) return !!v?.confirm;
     if (v?.needsInput || v?.confirm) return true;
     const ps = (c.pane() as { program_status?: { state?: string; kind?: string } | null } | null)?.program_status;
     return ps?.state === "blocked" && (ps.kind === "permission" || ps.kind === "question");
@@ -140,11 +147,32 @@ export function AgentPanel(props: PanelProps) {
   const task = () => view()?.task ?? c.task();
   const queued = () => s.queue()[name()] ?? null;
   const since = () => s.attention().find((x) => x.agent === name() && x.needsInput)?.since ?? null;
+  /** When the plain question was asked: the host's state_since, else the Inbox item's age, else when it showed here. */
+  const shownAt = computed(() => (question() ? Date.now() : null));
+  const questionSince = () => (view()?.stateSince ? view()!.stateSince! * 1000 : (since() ?? shownAt()));
   const harness = () => view()?.harness ?? c.agent()?.kind ?? "claude";
   const summary = () => s.agents().find((a) => a.name === name()) as Record<string, unknown> | undefined;
   const openTask = (id: string, opts?: { tab?: string; file?: string }) =>
     props.shell.openTask ? props.shell.openTask(id, opts) : props.shell.inspect(props.item);
   const answer = (key: string) => void s.approve(name(), key).catch((e) => s.lastError.set(String(e)));
+  const fail = (e: unknown) => s.lastError.set(String(e));
+  /** The plan as the agent wrote it: its last message before the prompt. */
+  const planText = () => {
+    const items = s.transcript(name());
+    for (let i = items.length - 1; i >= 0; i--) {
+      const it = items[i];
+      if (it.type === "user") return null;
+      if (it.type === "assistant" && it.text.trim()) return it.text;
+    }
+    return null;
+  };
+  /** A key, then (once the prompt has closed) text typed into the pane. */
+  const keyThenType = async (key: string, text: string, prompt: boolean) => {
+    await s.approve(name(), key);
+    await new Promise((r) => setTimeout(r, 400));
+    if (prompt) await s.prompt(name(), text);
+    else await s.typeToPane(name(), text);
+  };
   const setTab = (t: WorkspaceTab) => setTabOf(name(), t);
 
   const splitTargets = (): MenuEntry[] =>
@@ -178,8 +206,8 @@ export function AgentPanel(props: PanelProps) {
       const mod = e.modifiers.platform || e.modifiers.control;
       if (mod && !e.modifiers.alt && (e.key === "j" || e.key === "J")) return setTab("conversation"), true;
       if (mod && !e.modifiers.alt && (e.key === "t" || e.key === "T")) return setTab("terminal"), true;
-      if (e.key === "Escape" && needs()) {
-        const deny = needs()!.options.find((o) => /^no\b/i.test(o.label));
+      if (e.key === "Escape" && box()) {
+        const deny = box()!.options.find((o) => /^no\b/i.test(o.label));
         answer(deny && !/\(esc\)/i.test(deny.label) ? deny.key : "Escape");
         return true;
       }
@@ -196,7 +224,8 @@ export function AgentPanel(props: PanelProps) {
       <Composer
         agent={name()}
         harness={harness()}
-        busy={busy()}
+        busy={busy() && !question()}
+        replyTo={question() ? name() : null}
         terminal={terminal}
         mini={props.split}
         model={typeof summary()?.model === "string" ? (summary()!.model as string) : null}
@@ -285,8 +314,8 @@ export function AgentPanel(props: PanelProps) {
                   <AgentView store={s} shell={Object.assign({}, props.shell as object, { paneFocused: () => props.focused }) as never} item={props.item} c={c} framed bare={props.split} />
                 </View>
                 <View class={`gap-3 ${props.split ? "px-2" : ""}`}>
-                  <If when={needs()}>
-                    <PromptBar needs={needs()!} onAnswer={answer} />
+                  <If when={box()}>
+                    <PromptBar needs={box()!} onAnswer={answer} />
                   </If>
                   {composer(true)}
                 </View>
@@ -294,8 +323,23 @@ export function AgentPanel(props: PanelProps) {
             }>
             <TranscriptList items={s.transcript(name())} density={density()} agent={name()} onDiff={(f) => task() && openTask(task()!.id, { tab: "changes", file: f })} onOpenTerminal={() => setTab("terminal")} />
             <View class="gap-2 px-6 pb-4">
-              <If when={needs()}>
-                <ApprovalCard agent={name()} needs={needs()!} since={since()} now={now()} cwd={c.pane()?.cwd ? tildePath(c.pane()!.cwd!) : null} onAnswer={answer} />
+              <If when={box() && !box()!.prompt}>
+                <ApprovalCard agent={name()} needs={box()!} since={since()} now={now()} cwd={c.pane()?.cwd ? tildePath(c.pane()!.cwd!) : null} onAnswer={answer} />
+              </If>
+              <If when={box()?.prompt}>
+                <PlanCard
+                  agent={name()}
+                  needs={box()!}
+                  plan={box()!.prompt === "plan" ? planText() : null}
+                  since={since()}
+                  now={now()}
+                  onAnswer={answer}
+                  onFeedback={(k, t) => void keyThenType(k, t, true).catch(fail)}
+                  onOther={(k, t) => void keyThenType(k, t, false).catch(fail)}
+                />
+              </If>
+              <If when={question()}>
+                <QuestionHint agent={name()} needs={question()!} since={questionSince()} now={now()} onReply={(t) => void s.prompt(name(), t).catch(fail)} />
               </If>
               <If when={queued()}>
                 <QueuedChip

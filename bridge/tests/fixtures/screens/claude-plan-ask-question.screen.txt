@@ -1,0 +1,19 @@
+❯ Test: use the AskUserQuestion tool to ask me which fruit I prefer, options Apple, Banana, Cherry. Do nothing else.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+Planning: /home/me/.claude/plans/quizzical-cooking-hollerith.md
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ ☐ Fruit
+
+Which fruit do you prefer?
+
+❯ 1. Apple
+     Apple
+  2. Banana
+     Banana
+  3. Cherry
+     Cherry
+  4. Type something.
+───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  5. Chat about this
+
+Enter to select · ↑/↓ to navigate · Esc to cancel

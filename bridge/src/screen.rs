@@ -275,6 +275,9 @@ pub fn detect_needs_input(screen_text: &str, harness: &str) -> Option<NeedsInput
         if let Some(n) = trust_dialog(&lines[..end]) {
             return Some(n);
         }
+        if let Some(n) = ask_user_question(&lines) {
+            return Some(n);
+        }
     }
     if let Some(n) = option_box(&raw, &lines, end) {
         return Some(n);
@@ -395,11 +398,22 @@ fn option_box(raw: &[&str], lines: &[String], end: usize) -> Option<NeedsInput> 
     if i == 0 {
         return None;
     }
-    let question = lines[i - 1].trim().to_string();
-    if !question.ends_with('?') {
-        return None;
+    // The question: the line right above, or (Claude's plan box: `Exit plan mode?` then `Claude
+    // wants to exit plan mode`) up to two description lines higher. A right-aligned hint after a
+    // wide gap (`ctrl+x r to report unwanted prompt`) is not part of it.
+    let q_text = |l: &str| l.trim().split("   ").next().unwrap_or("").trim().to_string();
+    let mut q_at = i - 1;
+    let mut seen = 0;
+    while !q_text(&lines[q_at]).ends_with('?') {
+        if !lines[q_at].trim().is_empty() {
+            seen += 1;
+        }
+        if seen >= 3 || q_at == 0 {
+            return None;
+        }
+        q_at -= 1;
     }
-    let q_at = i - 1;
+    let question = q_text(&lines[q_at]);
     // The box above: up to the nearest top-level rule, a run of two blank
     // lines, a `●`/`❯` line, or 16 lines.
     let mut top = q_at;
@@ -437,6 +451,69 @@ fn option_box(raw: &[&str], lines: &[String], end: usize) -> Option<NeedsInput> 
             .map(|(key, label, selected)| InputOption { key, label, selected })
             .collect(),
         raw_box,
+    })
+}
+
+/// Claude Code's AskUserQuestion picker: an optional `☐ Topic` tab line, the question, numbered
+/// options each with an indented description line, `N. Type something.` (free text), a rule,
+/// `N+1. Chat about this`, then `Enter to select · ↑/↓ to navigate · Esc to cancel`. Options keep
+/// only their label; the key is the row number (pressing it picks the row).
+fn ask_user_question(lines: &[String]) -> Option<NeedsInput> {
+    // The hint line near the bottom.
+    let hint = (0..lines.len()).rev().take(6).find(|&i| {
+        let l = lines[i].to_ascii_lowercase();
+        l.contains("enter to select") && l.contains("esc to cancel")
+    })?;
+    // The free-text row anchors it (a permission box has no `Type something.`).
+    let anchor = (0..hint).rev().take(40).find(|&i| {
+        parse_option(&lines[i]).is_some_and(|(_, l, _)| l.starts_with("Type something"))
+    })?;
+    let mut opts: Vec<(String, String, bool)> = Vec::new();
+    let mut i = anchor + 1;
+    let mut q_at = None;
+    while i > 0 && anchor + 1 - i < 40 {
+        i -= 1;
+        let t = lines[i].trim();
+        if let Some(o) = parse_option(t) {
+            opts.push(o);
+        } else if t.ends_with('?') && !opts.is_empty() {
+            q_at = Some(i);
+            break;
+        }
+        // Anything else between options is a description line (or a blank).
+    }
+    let q_at = q_at?;
+    opts.reverse();
+    // Rows under the anchor, past its rule (`Chat about this`).
+    for l in &lines[anchor + 1..hint] {
+        if let Some(o) = parse_option(l.trim()) {
+            opts.push(o);
+        }
+    }
+    if opts.iter().enumerate().any(|(n, (k, _, _))| k != &(n + 1).to_string()) {
+        return None;
+    }
+    let question = lines[q_at].trim().to_string();
+    // `☐ Fruit` (multi-question tabs also show `←` / `✔ Submit →`) just above.
+    let title = lines[q_at.saturating_sub(3)..q_at]
+        .iter()
+        .map(|l| l.trim())
+        .rev()
+        .find(|t| t.starts_with('☐') || t.starts_with('☒') || t.starts_with('✔') || t.starts_with('←'))
+        .map(|t| t.trim_start_matches(['☐', '☒', '✔', '←']).trim().to_string())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(|| question.clone());
+    Some(NeedsInput {
+        kind: NeedsInputKind::Question,
+        title,
+        question,
+        command: None,
+        reason: None,
+        options: opts
+            .into_iter()
+            .map(|(key, label, selected)| InputOption { key, label, selected })
+            .collect(),
+        raw_box: dedent(&lines[q_at..hint]),
     })
 }
 

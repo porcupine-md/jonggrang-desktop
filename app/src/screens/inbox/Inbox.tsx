@@ -6,6 +6,7 @@
 import { cleanup, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { Input } from "nsh/base";
 import type { AttentionItem, GateLog, Store } from "../../store";
+import { isPlainQuestion } from "../../store/agentModel";
 import { ActionButton, Banner, HarnessIcon, Icon, KeyChip, Label, Pill, type IconName } from "../../ui";
 import type { ScreenProps, ShellApi } from "../types";
 import {
@@ -194,7 +195,8 @@ function QuestionBody(props: { c: Ctx; it: AttentionItem }) {
     const t = text().trim();
     if (!t || !props.it.agent) return;
     text.set("");
-    run(props.c, props.c.store.typeToPane(props.it.agent, t, true));
+    // A plain question: agent_prompt `answer` (clears it at once); a box: typed into the pane.
+    run(props.c, isPlainQuestion(n()) ? props.c.store.answer(props.it.agent, t) : props.c.store.typeToPane(props.it.agent, t, true));
   };
   return (
     <View class="flex-col gap-2">

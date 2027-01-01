@@ -423,3 +423,27 @@ fn trust_folder_dialog() {
     assert_eq!(keys, ["1", "2"]);
     assert_eq!(n.command.as_deref(), Some("/home/user/app"));
 }
+
+#[test]
+fn plan_mode_exit_box() {
+    // Claude Code 2.x under bypass permissions: ExitPlanMode asks "Exit plan mode?" (real, sanitized).
+    let n = detect_needs_input(&fixture("claude-plan-exit.screen.txt"), "claude").expect("plan box");
+    let keys: Vec<&str> = n.options.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys, ["1", "2"]);
+    assert_eq!(n.options[1].label, "No");
+    assert_eq!(n.question, "Exit plan mode?");
+}
+
+#[test]
+fn ask_user_question_picker() {
+    // Claude Code's AskUserQuestion (real, sanitized): descriptions under options, a rule before
+    // `Chat about this`.
+    let n = detect_needs_input(&fixture("claude-plan-ask-question.screen.txt"), "claude").expect("picker");
+    assert_eq!(n.kind, NeedsInputKind::Question);
+    assert_eq!(n.question, "Which fruit do you prefer?");
+    assert_eq!(n.title, "Fruit");
+    let labels: Vec<&str> = n.options.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(labels, ["Apple", "Banana", "Cherry", "Type something.", "Chat about this"]);
+    assert!(n.options[0].selected);
+    assert_eq!(n.options[4].key, "5");
+}

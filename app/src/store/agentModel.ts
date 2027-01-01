@@ -70,6 +70,45 @@ export interface NeedsInput {
   reason?: string | null;
   options: InputOption[];
   raw_box: string;
+  /** A structured prompt that gets a card although it is a question: Claude Code's plan approval
+   * (ExitPlanMode, `plan`) or its AskUserQuestion picker (`choice`). */
+  prompt?: "plan" | "choice" | null;
+}
+
+/** A plain question the agent ended its turn with (no answer keys, no trust, plan or picker box):
+ * the user just replies in the composer; it gets no card and never blocks typing. */
+export const isPlainQuestion = (n: NeedsInput | null | undefined): boolean =>
+  !!n && n.kind === "question" && n.options.length === 0 && !n.prompt && !isTrustPrompt(n);
+
+/** A plain question reaches the Inbox (nav count, OS notification) only after this long unanswered
+ * while the user views its agent; at once when they don't (ms). */
+export const QUESTION_HOLD_MS = 120_000;
+
+/** Which structured prompt a parsed box is: the AskUserQuestion picker has a `Type something.`
+ * row; the plan box asks to exit plan mode (bypass sessions) or to proceed with `keep planning`. */
+export function structuredPromptOf(n: NeedsInput | null | undefined, tool: string | null = null, hostText = ""): "plan" | "choice" | null {
+  if (tool === "ExitPlanMode" || /approval for the plan/i.test(hostText)) return "plan";
+  if (tool === "AskUserQuestion") return "choice";
+  if (!n) return null;
+  if (n.options.some((o) => /^type something/i.test(o.label))) return "choice";
+  const labels = n.options.map((o) => o.label).join("\n");
+  if (/exit plan mode\?/i.test(n.question) || /keep planning/i.test(labels)) return "plan";
+  return null;
+}
+
+/** The choices a plain question lists (`1. Postgres` / `- SQLite` / `a) …` lines, 2 to 6 of them),
+ * as quick replies; none when it lists none. */
+export function questionChoices(text: string | null | undefined): string[] {
+  if (!text) return [];
+  const out: string[] = [];
+  for (const line of text.split("\n")) {
+    const m = /^\s*(?:\d{1,2}[.)]|[a-f][.)]|[-*•])\s+(.+?)\s*$/.exec(line);
+    if (!m) continue;
+    // "**Postgres** — the default" → "Postgres"; long lines are prose, not a choice.
+    const c = m[1].replace(/\*\*(.+?)\*\*/g, "$1").split(/\s+[—–-]\s+|:\s/)[0].replace(/[`*]/g, "").trim();
+    if (c && c.length <= 40) out.push(c);
+  }
+  return out.length >= 2 && out.length <= 6 ? out : [];
 }
 
 /** Claude Code's "Trust this folder?" dialog (the bridge parses it as a question with that
@@ -268,6 +307,10 @@ export interface AttentionInput {
   /** id → first seen (epoch ms); missing ids take `now`. */
   firstSeen?: Record<string, number>;
   now: number;
+  /** Agents whose plain question stays out of the Inbox for now (viewed, asked < QUESTION_HOLD_MS ago). */
+  held?: ReadonlySet<string>;
+  /** Agent → when its plain question was asked (epoch ms): the item's age. */
+  askedAt?: Record<string, number>;
 }
 
 const VERBS: Record<AttentionKind, string> = {
@@ -286,14 +329,17 @@ export function attentionItemsOf(i: AttentionInput): AttentionItem[] {
   const out: AttentionItem[] = [];
   const seen = i.firstSeen ?? {};
   const taskOf = (id: string | null | undefined) => (id ? (i.tasks.find((t) => t.id === id) ?? null) : null);
-  const push = (it: Omit<AttentionItem, "since" | "verb"> & { verb?: string }) =>
-    out.push({ ...it, verb: it.verb ?? VERBS[it.kind], since: seen[it.id] ?? i.now });
+  const push = (it: Omit<AttentionItem, "since" | "verb"> & { verb?: string; since?: number }) =>
+    out.push({ ...it, verb: it.verb ?? VERBS[it.kind], since: it.since ?? seen[it.id] ?? i.now });
   const byPane = new Map(i.views.filter((v) => v.pane).map((v) => [v.pane as string, v]));
 
   for (const v of i.views) {
     if (!v.needsInput) continue;
+    const plain = isPlainQuestion(v.needsInput);
+    if (plain && i.held?.has(v.name)) continue;
     const verb = isTrustPrompt(v.needsInput) ? "asks to trust this folder" : undefined;
-    push({ id: `${v.needsInput.kind}:${v.name}`, section: "needs-you", kind: v.needsInput.kind, agent: v.name, pane: v.pane, task: v.task, needsInput: v.needsInput, verb });
+    const since = plain ? i.askedAt?.[v.name] : undefined;
+    push({ id: `${v.needsInput.kind}:${v.name}`, section: "needs-you", kind: v.needsInput.kind, agent: v.name, pane: v.pane, task: v.task, needsInput: v.needsInput, verb, since });
   }
   for (const c of i.confirms) {
     const v = c.pane ? byPane.get(c.pane) : undefined;
@@ -464,8 +510,24 @@ const KEY_LABELS: Record<string, string> = { "1": "Yes", "2": "Yes, and don't as
  * (labels from `parsed`, the prompt read off the screen, when it offers the same keys); no keys is
  * a free-form question.
  */
-export function needsInputOfHost(h: HostNeedsInput, parsed: NeedsInput | null = null, pendingCommand: string | null = null): NeedsInput {
-  let keys = h.answer_keys ?? [];
+export function needsInputOfHost(h: HostNeedsInput, parsed: NeedsInput | null = null, pendingCommand: string | null = null, pendingTool: string | null = null): NeedsInput {
+  let keys = h.answer_keys ?? (h.options ?? []).map((o) => o.key);
+  // Plan approval and AskUserQuestion: the host sends Claude's generic permission keys ("Claude
+  // needs your permission", `1 2 3`); the rows come from the screen, the kind from the pending tool.
+  const structured = structuredPromptOf(parsed, h.tool ?? pendingTool, h.text ?? "");
+  if (structured) {
+    const hostOpts = (h.options ?? []).filter((o) => o.label).map((o) => ({ key: o.key, label: o.label! }));
+    return {
+      kind: "question",
+      title: parsed?.title || (structured === "plan" ? "Plan ready" : "Question"),
+      question: parsed?.question || h.text || "",
+      options: parsed?.options.length ? parsed.options : hostOpts,
+      raw_box: parsed?.raw_box ?? h.text ?? "",
+      prompt: structured,
+    };
+  }
+  // A box on the screen the host reports without keys (a numbered choice): the screen's rows.
+  if (keys.length === 0 && parsed?.kind === "question" && parsed.options.length) return parsed;
   // A real 0.50 host sends Claude's `1 2 3` without the `4. No` the screen shows: when the
   // parsed prompt offers every host key, its keys win (so the card keeps its Deny).
   const pk = parsed?.options.map((o) => o.key) ?? [];
@@ -475,7 +537,8 @@ export function needsInputOfHost(h: HostNeedsInput, parsed: NeedsInput | null = 
     return { kind: "question", title: parsed?.title || "Question", question: text, options: [], raw_box: parsed?.raw_box ?? text };
   }
   const yesNo = keys.every((k) => k === "y" || k === "n");
-  const label = (k: string) => parsed?.options.find((o) => o.key === k)?.label ?? KEY_LABELS[k] ?? `Option ${k}`;
+  const hostLabel = (k: string) => (h.options ?? []).find((o) => o.key === k && o.label)?.label;
+  const label = (k: string) => parsed?.options.find((o) => o.key === k)?.label ?? hostLabel(k) ?? KEY_LABELS[k] ?? `Option ${k}`;
   return {
     kind: yesNo ? "yes_no" : "permission",
     title: parsed?.title || (yesNo ? "Confirm" : "Permission"),
@@ -487,12 +550,23 @@ export function needsInputOfHost(h: HostNeedsInput, parsed: NeedsInput | null = 
     options: [
       // Keys with no label from the screen or KEY_LABELS are left out (no blind "Option 3"
       // button); the Terminal tab still shows the whole prompt.
-      ...keys.filter((k) => parsed?.options.some((o) => o.key === k) || k in KEY_LABELS).map((k) => ({ key: k, label: label(k) })),
+      ...keys.filter((k) => parsed?.options.some((o) => o.key === k) || !!hostLabel(k) || k in KEY_LABELS).map((k) => ({ key: k, label: label(k) })),
       // Without the screen's labels the digits can't be trusted to hold a "No": Esc denies.
-      ...(!yesNo && !parsed?.options.length && !keys.includes("Escape") ? [{ key: "Escape", label: KEY_LABELS.Escape }] : []),
+      ...(!yesNo && !parsed?.options.length && !(h.options ?? []).some((o) => o.label) && !keys.includes("Escape") ? [{ key: "Escape", label: KEY_LABELS.Escape }] : []),
     ],
     raw_box: parsed?.raw_box ?? text,
   };
+}
+
+/** The name of the transcript's last tool call still waiting for its result (`ExitPlanMode`,
+ * `AskUserQuestion` while their prompt is up), else null. */
+export function pendingToolName(items: readonly TranscriptItem[] | null | undefined): string | null {
+  for (let i = (items?.length ?? 0) - 1; i >= 0; i--) {
+    const it = items![i];
+    if (it.type === "activity" || it.type === "status") continue;
+    return it.type === "tool" && it.ok == null ? it.name : null;
+  }
+  return null;
 }
 
 /** The target of the transcript's last tool call still waiting for its result (the command a
@@ -613,6 +687,8 @@ export interface AgentModelOptions {
   tickMs?: number;
   /** Panes with a prompt are re-read this often, so an answer typed in the terminal clears it (ms). */
   recheckMs?: number;
+  /** How long a viewed plain question stays out of the Inbox (ms, default QUESTION_HOLD_MS). */
+  questionHoldMs?: number;
   /** OS notification hook (default: nsh Notifications, errors ignored). */
   notify?: (n: AgentNotice) => void;
   /** Dock / taskbar badge hook (default: nsh Notifications.setBadge). */
@@ -736,6 +812,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   const windowMs = options.workingWindowMs ?? 5000;
   const tickMs = options.tickMs ?? 1000;
   const recheckMs = options.recheckMs ?? 4000;
+  const holdMs = options.questionHoldMs ?? QUESTION_HOLD_MS;
   const notify = options.notify ?? defaultNotify;
   const setBadge = options.setBadge ?? defaultBadge;
 
@@ -794,7 +871,11 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       if (hostState) {
         const open = hostState === "needs_input" && !!a.needs_input;
         // The trust dialog comes before Claude's hooks run: the host never reports it, the screen does.
-        needs = open ? needsInputOfHost(a.needs_input as HostNeedsInput, parsed, pendingToolTarget(hostTx()[a.id]?.items)) : isTrustPrompt(parsed) ? parsed : null;
+        const txItems = hostTx()[a.id]?.items;
+        needs = open ? needsInputOfHost(a.needs_input as HostNeedsInput, parsed, pendingToolTarget(txItems), pendingToolName(txItems)) : isTrustPrompt(parsed) ? parsed : null;
+      } else if (parsed && parsed.kind === "question" && !parsed.prompt) {
+        const structured = structuredPromptOf(parsed);
+        if (structured) needs = { ...parsed, prompt: structured };
       }
       const confirm = paneId ? (confirms.find((c) => c.pane === paneId) ?? null) : null;
       const appr = task ? q?.approvals.find((x) => x.task === task.id) : undefined;
@@ -846,18 +927,43 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     return gone.size ? views().filter((v) => !gone.has(v.name)) : views();
   });
 
-  const items = computed<AttentionItem[]>(() =>
-    attentionItemsOf({
-      views: views(),
+  /** Agent → when the app first saw its current plain question (epoch ms), for hosts without state_since. */
+  const questionSeen = new Map<string, number>();
+  /** Latest time (epoch ms) a held question leaves the hold: the tick keeps the clock moving until then. */
+  let holdUntil = 0;
+  const items = computed<AttentionItem[]>(() => {
+    const now = clock();
+    const vs = views();
+    const visible = new Set(host.visiblePanes());
+    const held = new Set<string>();
+    const askedAt: Record<string, number> = {};
+    for (const v of vs) {
+      if (!isPlainQuestion(v.needsInput)) {
+        questionSeen.delete(v.name);
+        continue;
+      }
+      if (!questionSeen.has(v.name)) questionSeen.set(v.name, now);
+      const at = v.stateSince ? v.stateSince * 1000 : questionSeen.get(v.name)!;
+      askedAt[v.name] = at;
+      const viewed = v.name === focusedAgent() || (v.pane !== null && visible.has(v.pane));
+      if (viewed && now - at < holdMs) {
+        held.add(v.name);
+        holdUntil = Math.max(holdUntil, at + holdMs);
+      }
+    }
+    return attentionItemsOf({
+      views: vs,
       tasks: host.tasks(),
       reviewQueue: host.reviewQueue(),
       confirms: host.confirms(),
       leaseRequests: leaseRequests(),
       userLanes: userLanes(),
       firstSeen: firstSeen(),
-      now: clock(),
-    }),
-  );
+      now,
+      held,
+      askedAt,
+    });
+  });
   const attentionCount = computed(() => attentionCountOf(items()));
 
   // --- needs-input detection ---
@@ -981,7 +1087,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     const now = Date.now();
     // Keep the clock moving only while recency matters (working → idle after the window).
     const out = lastOutput();
-    if (Object.values(out).some((t) => now - t < windowMs + tickMs)) clock.set(now);
+    // A held question leaves the hold only when the clock moves past it.
+    if (Object.values(out).some((t) => now - t < windowMs + tickMs) || now < holdUntil + tickMs) clock.set(now);
     pollActivity(now);
     if (host.online() && now - lastRecheck >= recheckMs) {
       lastRecheck = now;
@@ -1011,7 +1118,9 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       for (const v of vs) {
         const was = prevStates[v.name];
         if (was === v.state) continue;
-        if ((v.state === "needs-you" || v.state === "failed") && !focused(v)) {
+        // A plain question notifies when its Inbox item appears (below), not on the state change.
+        const quiet = v.state === "needs-you" && isPlainQuestion(v.needsInput) && !v.confirm;
+        if ((v.state === "needs-you" || v.state === "failed") && !focused(v) && !quiet) {
           notify({
             id: `${v.state}:${v.name}`,
             kind: v.state,
@@ -1022,6 +1131,11 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         }
       }
       for (const it of its) {
+        // A plain question reaches the Inbox unanswered (viewed: after QUESTION_HOLD_MS): notify then.
+        if (it.kind === "question" && isPlainQuestion(it.needsInput) && !prevItems.has(it.id)) {
+          notify({ id: `needs-you:${it.agent}`, kind: "needs-you", agent: it.agent, title: `${it.agent} asks you`, body: it.needsInput?.question ?? "" });
+          continue;
+        }
         if (it.kind !== "review" || prevItems.has(it.id) || focused({ name: it.agent, pane: it.pane })) continue;
         notify({ id: it.id, kind: "review", agent: it.agent, title: "Review ready", body: it.task ? `${it.task.id} · ${it.task.title}` : "" });
       }
@@ -1030,7 +1144,17 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     // unless its pane shows a prompt box; after a failure, wait QUEUE_RETRY_MS.
     for (const v of vs) {
       const q = queue()[v.name];
-      if (!q || q.hostId != null || v.busy || !host.canAct() || awaitingAnswer(v.name)) continue;
+      if (!q || !host.canAct()) continue;
+      // The agent asks a plain question: what was queued meanwhile is the reply. The host holds its
+      // own queue while the agent needs input: send_now types it on the board's next round.
+      if (q.hostId != null) {
+        if (isPlainQuestion(v.needsInput) && !sentNow.has(q.hostId) && host.agentPromptSendNow) {
+          sentNow.add(q.hostId);
+          void sendQueuedNow(v.name).catch((e) => markFailed(v.name, q.text, message(e)));
+        }
+        continue;
+      }
+      if (v.busy || awaitingAnswer(v.name)) continue;
       if (q.failedAt != null && now - q.failedAt < QUEUE_RETRY_MS) continue;
       void sendQueued(v.name, true);
     }
@@ -1046,6 +1170,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
 
   // --- prompt queue ---
   const sending = new Set<string>();
+  /** Host prompt ids already sent with send_now for a plain question (never twice). */
+  const sentNow = new Set<number>();
 
   /**
    * The agent's pane shows a box that reads keys as answers (permission, choice, question, host
@@ -1054,6 +1180,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   function awaitingAnswer(agent: string): boolean {
     const v = views().find((x) => x.name === agent || x.id === agent);
     if (!v) return false;
+    // A plain question reads a typed reply: it never holds a message back.
+    if (isPlainQuestion(v.needsInput)) return !!v.confirm;
     if (v.needsInput || v.confirm) return true;
     const ps = v.pane ? ((host.panes() as Pane[]).find((p) => p.id === v.pane)?.program_status ?? null) : null;
     return ps?.state === "blocked" && (ps.kind === "permission" || ps.kind === "question");
@@ -1069,7 +1197,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     }
     sending.add(agent);
     try {
-      await host.agentPrompt(agent, q.text);
+      if (isPlainQuestion(views().find((x) => x.name === agent)?.needsInput)) await answerQuestion(agent, q.text);
+      else await host.agentPrompt(agent, q.text);
       // Only drop it if it was not edited while sending.
       if (queue()[agent]?.text === q.text) removeQueued(agent);
       lastOutput.set({ ...lastOutput(), ...paneStamp(agent) });
@@ -1080,6 +1209,33 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     } finally {
       sending.delete(agent);
     }
+  }
+
+  /** Sends the host-queued (0.50) or app-queued prompt now. */
+  async function sendQueuedNow(agent: string): Promise<void> {
+    const q = queue()[agent];
+    if (q?.hostId != null && host.agentPromptSendNow) {
+      await host.agentPromptSendNow(q.hostId);
+      removeQueued(agent);
+      return;
+    }
+    await sendQueued(agent);
+  }
+
+  /** Replies to the agent's question: agent_prompt `answer` on a 0.50 host (typed at once although
+   * it needs input), else typed into its pane. The question clears at once (optimistic): the agent
+   * reads as working until the host reports its next state. */
+  async function answerQuestion(agent: string, text: string): Promise<void> {
+    if (hostQueueOn()) {
+      await host.agentPrompt(nameOf(agent) ?? agent, text, undefined, { answer: true });
+    } else {
+      await host.paneSend(paneFor(agent), text, true);
+    }
+    const v = views().find((x) => x.name === agent || x.id === agent);
+    if (v?.pane) setNeeds(v.pane, null);
+    markAnswered(agent);
+    lastOutput.set({ ...lastOutput(), ...paneStamp(v?.name ?? agent) });
+    clock.set(Date.now());
   }
 
   /** Marks the agent's pane as just written to (it is working until output says otherwise). */
@@ -1144,7 +1300,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       const next: Record<string, QueuedPrompt> = {};
       for (const [k, q] of Object.entries(queue())) if (q.hostId == null) next[k] = q;
       for (const p of list.prompts) {
-        if (p.status !== "queued") continue;
+        // An answer is typed on the board's next round: never a "sends when free" chip.
+        if (p.status !== "queued" || p.answer) continue;
         const name = p.name || nameOf(p.agent) || p.agent;
         if (next[name]?.hostId != null) continue;
         const prev = queue()[name];
@@ -1366,15 +1523,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     },
     /** Sends the queued prompt now, whatever the agent is doing, unless its pane shows a prompt box
      * (0.50: agent_prompt_send_now; the host delivers it first in line). */
-    async sendQueuedNow(agent: string): Promise<void> {
-      const q = queue()[agent];
-      if (q?.hostId != null && host.agentPromptSendNow) {
-        await host.agentPromptSendNow(q.hostId);
-        removeQueued(agent);
-        return;
-      }
-      await sendQueued(agent);
-    },
+    sendQueuedNow,
 
     // actions
     /**
@@ -1385,6 +1534,11 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     async prompt(agent: string, text: string): Promise<"sent" | "queued"> {
       const v = views().find((x) => x.name === agent || x.id === agent);
       const name = v?.name ?? agent;
+      // The agent asks a plain question and waits for exactly this reply: sent now, never queued.
+      if (v && isPlainQuestion(v.needsInput) && !v.confirm) {
+        await answerQuestion(name, text);
+        return "sent";
+      }
       // Queued only while clearly busy (program_status) or a prompt box is up; otherwise sent now,
       // and a failure rejects (the composer shows it and keeps the text). The host queues too.
       if (v && hostQueueOn()) {
@@ -1415,16 +1569,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     },
     /** Answers the agent's free-form question: agent_prompt `answer` on a 0.50 host (delivered
      * while it needs input), else typed into its pane. */
-    async answer(agent: string, text: string): Promise<void> {
-      if (hostQueueOn()) {
-        await host.agentPrompt(nameOf(agent) ?? agent, text, undefined, { answer: true });
-      } else {
-        await host.paneSend(paneFor(agent), text, true);
-      }
-      const v = views().find((x) => x.name === agent || x.id === agent);
-      if (v?.pane) setNeeds(v.pane, null);
-      markAnswered(agent);
-    },
+    answer: answerQuestion,
     /** Types into the agent's pane (the Terminal tab, a free-text answer). */
     async typeToPane(agent: string, text: string, enter = true): Promise<void> {
       await host.paneSend(paneFor(agent), text, enter);
