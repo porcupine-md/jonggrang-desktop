@@ -1,0 +1,219 @@
+// v4 kanban (design/v4-SPEC.md §3.3, §3.6): board data → columns and cards.
+// State comes from jonggrang, never from a drag: a task's column follows its
+// host status. Pure functions, tested in board.test.tsx.
+import type { AgentState, AgentView, Lease, ReviewQueue, TaskSummary } from "../../store";
+import { userLanesPending } from "../../store";
+import { matches, taskSince, taskStatus } from "./model";
+
+export type ColumnId = "queued" | "doing" | "review" | "blocked" | "done";
+
+export interface ColumnSpec {
+  id: ColumnId;
+  title: string;
+  /** The one line an empty column shows (08-empty-board.png). */
+  empty: string;
+  /** The dot colour class (v4 §2 status colours). */
+  dot: string;
+}
+
+export const COLUMNS: ColumnSpec[] = [
+  { id: "queued", title: "Queued", empty: "Tasks the lead planned, waiting for a free agent.", dot: "bg-faint" },
+  { id: "doing", title: "Doing", empty: "An agent holds the task's leases and is working.", dot: "bg-tone-blue" },
+  { id: "review", title: "Review", empty: "Gate passed and committed; waiting for a reviewer.", dot: "bg-tone-teal" },
+  { id: "blocked", title: "Blocked", empty: "Waiting on another task, or stuck and asking for help.", dot: "bg-tone-violet" },
+  { id: "done", title: "Done", empty: "Approved and committed.", dot: "bg-tone-green" },
+];
+
+/** The Review column's note while it has cards. */
+export const REVIEW_NOTE = "Gate passed and committed; waiting for a reviewer lane";
+
+/** Done shows this many cards, then "Show N older". */
+export const DONE_VISIBLE = 4;
+
+/** The column a task sits in. A failed gate (`review`) stays in Doing with a red border;
+ * cancelled tasks are not on the board (null). */
+export function columnOf(t: TaskSummary, all: readonly TaskSummary[]): ColumnId | null {
+  switch (taskStatus(t, all)) {
+    case "queued":
+    case "ready":
+      return "queued";
+    case "claimed":
+    case "running":
+    case "review":
+      return "doing";
+    case "approval":
+      return "review";
+    case "blocked":
+    case "waiting":
+      return "blocked";
+    case "done":
+      return "done";
+    default:
+      return null;
+  }
+}
+
+export type Gate = "pass" | "fail" | "running";
+
+/** The gate result on a card head: the host's `gate` field when it sends one, else the
+ * status (approval/done passed, review failed, a claimed/running task runs it). */
+export function gateOf(t: TaskSummary): Gate | null {
+  const g = typeof t.gate === "string" ? t.gate.toLowerCase() : typeof t.gate === "object" && t.gate ? String((t.gate as { result?: unknown }).result ?? "").toLowerCase() : "";
+  if (g === "pass" || g === "passed" || g === "ok") return "pass";
+  if (g === "fail" || g === "failed") return "fail";
+  if (g === "running") return "running";
+  switch (t.status) {
+    case "done":
+    case "approval":
+      return "pass";
+    case "review":
+      return "fail";
+    case "running":
+    case "claimed":
+      return "running";
+    default:
+      return null;
+  }
+}
+
+/** The card's state (v4 §2 priority): needs-you > failed > blocked > working > idle > done. */
+export function cardState(t: TaskSummary, assignee: AgentView | null): AgentState {
+  const mine = assignee && (!assignee.task || assignee.task.id === t.id);
+  if (mine && assignee!.state === "needs-you") return "needs-you";
+  if (t.status === "review") return "failed";
+  if (t.status === "blocked" || t.status === "waiting") return "blocked";
+  if (t.status === "done" || t.status === "approval") return "done";
+  if (mine && assignee!.state === "failed") return "failed";
+  if (t.status === "running" || t.status === "claimed") return "working";
+  return "idle";
+}
+
+/** The card foot's right side: a short commit hash when the host sends one, else the changed-file count. */
+export function footMeta(t: TaskSummary): string | null {
+  const c = typeof t.commit === "string" ? t.commit.trim() : "";
+  if (/^[0-9a-f]{7,40}$/i.test(c)) return c.slice(0, 7);
+  const f = Array.isArray(t.files) ? t.files.length : typeof t.files === "number" ? t.files : typeof t.changed_files === "number" ? t.changed_files : null;
+  if (f != null && f > 0) return `${f} ${f === 1 ? "file" : "files"}`;
+  return null;
+}
+
+/** Deps still open ("↳ after <dep>"), one line each. */
+export function openDeps(t: TaskSummary, all: readonly TaskSummary[]): string[] {
+  return (t.deps ?? []).filter((id) => all.find((x) => x.id === id)?.status !== "done");
+}
+
+export interface BoardFilter {
+  query: string;
+  /** Only this assignee's tasks (null: all; "" : unassigned). */
+  assignee: string | null;
+  needsYou: boolean;
+  /** Tasks a review lane of the user's waits on. */
+  mine: boolean;
+}
+
+export const NO_FILTER: BoardFilter = { query: "", assignee: null, needsYou: false, mine: false };
+
+export interface Card {
+  task: TaskSummary;
+  column: ColumnId;
+  state: AgentState;
+  assignee: AgentView | null;
+}
+
+export interface Column {
+  spec: ColumnSpec;
+  cards: Card[];
+  /** Done only: cards hidden behind "Show N older". */
+  older: number;
+}
+
+export interface KanbanInput {
+  tasks: readonly TaskSummary[];
+  leases: readonly Lease[];
+  views: readonly AgentView[];
+  reviewQueue: ReviewQueue | null;
+  userLanes?: string[];
+  filter: BoardFilter;
+  showOlder: boolean;
+}
+
+/** Tasks a lane of the user's waits on (the Mine chip). */
+export function mineIds(q: ReviewQueue | null, userLanes: string[] = []): Set<string> {
+  return new Set((q?.approvals ?? []).filter((a) => userLanesPending(a, q, userLanes).length > 0).map((a) => a.task));
+}
+
+/** Every card, filtered, in its column. */
+export function cardsOf(i: KanbanInput): Card[] {
+  const mine = mineIds(i.reviewQueue, i.userLanes);
+  const out: Card[] = [];
+  for (const t of i.tasks) {
+    const column = columnOf(t, i.tasks);
+    if (!column) continue;
+    const assignee = t.assignee ? (i.views.find((v) => v.name === t.assignee) ?? null) : null;
+    const state = cardState(t, assignee);
+    const f = i.filter;
+    if (!matches(t, i.leases, f.query)) continue;
+    if (f.assignee !== null && (t.assignee ?? "") !== f.assignee) continue;
+    if (f.needsYou && state !== "needs-you" && !mine.has(t.id)) continue;
+    if (f.mine && !mine.has(t.id)) continue;
+    out.push({ task: t, column, state, assignee });
+  }
+  return out;
+}
+
+/** The five columns. Done: newest first, the last DONE_VISIBLE unless `showOlder`. */
+export function columnsOf(i: KanbanInput): Column[] {
+  const cards = cardsOf(i);
+  return COLUMNS.map((spec) => {
+    let list = cards.filter((c) => c.column === spec.id);
+    let older = 0;
+    if (spec.id === "done") {
+      const order = list.map((c, n) => ({ c, n, at: taskSince(c.task) ?? 0 }));
+      order.sort((a, b) => b.at - a.at || b.n - a.n);
+      list = order.map((x) => x.c);
+      if (!i.showOlder && list.length > DONE_VISIBLE) {
+        older = list.length - DONE_VISIBLE;
+        list = list.slice(0, DONE_VISIBLE);
+      }
+    }
+    return { spec, cards: list, older };
+  });
+}
+
+/** Header line: `project · N tasks · M in flight`, or the empty board's `no tasks yet · K agents idle`. */
+export function headerLine(project: string, tasks: readonly TaskSummary[], views: readonly AgentView[]): string {
+  const live = tasks.filter((t) => t.status !== "cancelled");
+  if (live.length === 0) {
+    const idle = views.filter((v) => v.state === "idle").length;
+    return [project, "no tasks yet", idle ? `${idle} ${idle === 1 ? "agent" : "agents"} idle` : ""].filter(Boolean).join(" · ");
+  }
+  const flight = live.filter((t) => t.status === "claimed" || t.status === "running").length;
+  return `${project} · ${live.length} ${live.length === 1 ? "task" : "tasks"} · ${flight} in flight`;
+}
+
+/** The assignees the Assignee chip offers, in board order. */
+export function assigneesOf(tasks: readonly TaskSummary[]): string[] {
+  return [...new Set(tasks.map((t) => t.assignee).filter((a): a is string => !!a))];
+}
+
+/** The empty board's suggested starts: a title, a line, and the prompt it puts in the goal field. */
+export const SUGGESTIONS = [
+  {
+    id: "review",
+    title: "Review the codebase and list what to fix first",
+    sub: "The lead reads the repo and proposes a task list for you to approve",
+    prompt: "Review the codebase and list what to fix first. Propose a task list for me to approve before anyone starts.",
+  },
+  {
+    id: "tests",
+    title: "Get the test suite green",
+    sub: "Runs the tests, then one task per failing area",
+    prompt: "Run the test suite, then plan one task per failing area until it is green.",
+  },
+  {
+    id: "roadmap",
+    title: "Turn docs/ROADMAP.md into tasks",
+    sub: "Picks up the next milestone from a file you choose",
+    prompt: "Turn the next milestone in @docs/ROADMAP.md into tasks.",
+  },
+];

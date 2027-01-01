@@ -1,11 +1,14 @@
-// The board screen over the mock store: grouping, progress, detail (desktop
-// pane / mobile sheet), confirmed actions updating live, agents, reviews,
-// leases, the log, filtering and read-only mode. Plus the pure model.
+// The board: the v4 kanban (desktop: columns, cards, New task box to the lead,
+// card menu, filter chips, empty board) and the grouped list (phone, and the
+// list entry at desktop width: grouping, detail, confirmed actions, agents,
+// reviews, leases, log). Plus the pure models.
 import { expect, open, test } from "nsh/test";
-import type { Board } from "../../store";
+import type { AgentView, Board, TaskSummary } from "../../store";
+import { cardState, columnOf, columnsOf, footMeta, gateOf, headerLine, NO_FILTER, openDeps } from "./kanban";
 import { counts, diffBoards, groupTasks, laneLine, progress, reviewRows, taskSince, taskStatus } from "./model";
 
 const ENTRY = "./board.entry.tsx";
+const LIST = "./board.list.entry.tsx";
 const DESKTOP = { width: 1400, height: 900, platform: "linux" as const };
 
 const board = (): Board => ({
@@ -63,8 +66,8 @@ test("model: board diffs become log lines", () => {
   expect(diffBoards(null, b)).toEqual([]);
 });
 
-test("desktop: groups, progress, counts, agents strip", async () => {
-  const app = await open(ENTRY, DESKTOP);
+test("list desktop: groups, progress, counts, agents strip", async () => {
+  const app = await open(LIST, DESKTOP);
   await app.waitFor("id:board-task-login-form");
   expect(app.shows("id:screen-board")).toBe(true);
   expect(app.texts("id:board-title").join(" ")).toContain("Board · app");
@@ -90,8 +93,8 @@ test("desktop: groups, progress, counts, agents strip", async () => {
   expect(app.texts("id:opened").join("")).toContain("agent:devbox:app:worker-1");
 });
 
-test("desktop: detail pane, approve through the confirm, live update", async () => {
-  const app = await open(ENTRY, DESKTOP);
+test("list desktop: detail pane, approve through the confirm, live update", async () => {
+  const app = await open(LIST, DESKTOP);
   await app.waitFor("id:board-task-api-auth");
   await app.press("id:board-task-api-auth");
   await app.waitFor("id:board-detail-pane");
@@ -115,8 +118,8 @@ test("desktop: detail pane, approve through the confirm, live update", async () 
   expect(app.texts("id:board-log").join(" ")).toContain("task api-auth approval → done");
 });
 
-test("desktop: reject needs a reason; cancel with reason", async () => {
-  const app = await open(ENTRY, DESKTOP);
+test("list desktop: reject needs a reason; cancel with reason", async () => {
+  const app = await open(LIST, DESKTOP);
   await app.waitFor("id:board-task-api-auth");
   await app.press("id:board-task-api-auth");
   await app.waitFor("id:detail-reject");
@@ -140,8 +143,8 @@ test("desktop: reject needs a reason; cancel with reason", async () => {
   expect(app.shows("id:board-dialog")).toBe(false);
 });
 
-test("desktop: add task, filter, agents and reviews sections", async () => {
-  const app = await open(ENTRY, DESKTOP);
+test("list desktop: add task, filter, agents and reviews sections", async () => {
+  const app = await open(LIST, DESKTOP);
   await app.waitFor("id:board-task-docs");
   await app.press("id:board-add-task");
   await app.type("id:board-dialog-field-title", "Release notes");
@@ -194,8 +197,9 @@ test("read-only: every action is hidden", async () => {
   const app = await open("./board.readonly.entry.tsx", DESKTOP);
   await app.waitFor("id:board-readonly");
   expect(app.shows("id:board-add-task")).toBe(false);
-  expect(app.shows("id:board-strip-add-agent")).toBe(false);
-  await app.press("id:board-task-api-auth");
+  expect(app.shows("id:board-newtask")).toBe(false);
+  expect(app.shows("id:board-card-api-auth-menu-button")).toBe(false);
+  await app.press("id:board-card-api-auth");
   await app.waitFor("id:task-detail");
   expect(app.shows("id:detail-approve")).toBe(false);
   expect(app.shows("id:detail-cancel")).toBe(false);
@@ -217,4 +221,169 @@ test("task row age: the task's timestamp, else the assignee's last_seen (seconds
   expect(taskSince({ claimed_at: now - 5000 }, { last_seen: 1 })).toBe(now - 5000);
   expect(taskSince({}, null)).toBe(null);
   expect(taskSince({ updated: "x" }, { last_seen: 0 })).toBe(null);
+});
+
+// ------------------------------------------------------------ kanban (v4 §3.3, §3.6)
+
+
+const view = (name: string, state: AgentView["state"], task: TaskSummary | null = null): AgentView => ({
+  id: name, name, role: "worker", harness: "claude", pane: null, task, state, states: [state], needsInput: null, confirm: null, unseen: false, lastOutputAt: null, activity: null,
+});
+
+test("kanban model: columns, gate, card state, foot, deps, header", () => {
+  const all: TaskSummary[] = [
+    { id: "q", title: "Q", status: "queued", deps: ["d"] },
+    { id: "r", title: "R", status: "running", assignee: "w1" },
+    { id: "f", title: "F", status: "review", assignee: "w2", files: ["a", "b"] },
+    { id: "a", title: "A", status: "approval", commit: "a41c9e2ffeed" },
+    { id: "b", title: "B", status: "waiting" },
+    { id: "x", title: "X", status: "cancelled" },
+    ...Array.from({ length: 6 }, (_, n) => ({ id: `d${n}`, title: `D${n}`, status: "done" as const, updated: 100 + n })),
+    { id: "d", title: "D", status: "done", updated: 1 },
+  ];
+  expect(all.map((t) => columnOf(t, all))).toEqual(["queued", "doing", "doing", "review", "blocked", null, "done", "done", "done", "done", "done", "done", "done"]);
+  expect([gateOf(all[0]), gateOf(all[1]), gateOf(all[2]), gateOf(all[3])]).toEqual([null, "running", "fail", "pass"]);
+  expect(gateOf({ id: "g", title: "g", status: "running", gate: "failed" })).toBe("fail");
+  expect(footMeta(all[2])).toBe("2 files");
+  expect(footMeta(all[3])).toBe("a41c9e2");
+  expect(footMeta({ id: "m", title: "m", commit: "api-auth: Auth API" })).toBe(null);
+  expect(openDeps(all[0], all)).toEqual([]);
+  expect(openDeps({ id: "z", title: "z", deps: ["r", "d"] }, all)).toEqual(["r"]);
+  // Card state priority: needs-you over failed; failed gate; blocked; working.
+  expect(cardState(all[2], view("w2", "needs-you", all[2]))).toBe("needs-you");
+  expect(cardState(all[2], view("w2", "idle", all[2]))).toBe("failed");
+  expect(cardState(all[4], null)).toBe("blocked");
+  expect(cardState(all[1], view("w1", "idle", all[1]))).toBe("working");
+  // The assignee's needs-you on another task does not mark this card.
+  expect(cardState(all[1], view("w1", "needs-you", all[2]))).toBe("working");
+  const cols = columnsOf({ tasks: all, leases: [], views: [], reviewQueue: null, filter: NO_FILTER, showOlder: false });
+  const done = cols.find((c) => c.spec.id === "done")!;
+  expect(done.cards.map((c) => c.task.id)).toEqual(["d5", "d4", "d3", "d2"]);
+  expect(done.older).toBe(3);
+  const more = columnsOf({ tasks: all, leases: [], views: [], reviewQueue: null, filter: NO_FILTER, showOlder: true });
+  expect(more.find((c) => c.spec.id === "done")!.cards.length).toBe(7);
+  const w1 = columnsOf({ tasks: all, leases: [], views: [], reviewQueue: null, filter: { ...NO_FILTER, assignee: "w1" }, showOlder: false });
+  expect(w1.flatMap((c) => c.cards.map((x) => x.task.id))).toEqual(["r"]);
+  expect(headerLine("app", all, [])).toBe("app · 12 tasks · 1 in flight");
+  expect(headerLine("app", [], [view("lead", "idle"), view("w1", "idle")])).toBe("app · no tasks yet · 2 agents idle");
+});
+
+test("kanban: columns and cards on desktop", async () => {
+  const app = await open(ENTRY, DESKTOP);
+  await app.waitFor("id:board-card-login-form");
+  expect(app.shows("id:screen-board")).toBe(true);
+  expect(app.texts("id:board-summary").join("")).toBe("app · 3 tasks · 1 in flight");
+  for (const c of ["queued", "doing", "review", "blocked", "done"]) expect(app.shows(`id:board-col-${c}`)).toBe(true);
+  expect(app.texts("id:board-col-doing").join(" ")).toContain("Login form");
+  expect(app.texts("id:board-col-review").join(" ")).toContain("Auth API");
+  expect(app.texts("id:board-col-review").join(" ")).toContain("waiting for a reviewer lane");
+  expect(app.texts("id:board-col-queued").join(" ")).toContain("Write docs");
+  expect(app.texts("id:board-card-docs").join(" ")).toContain("↳ after api-auth");
+  expect(app.texts("id:board-card-docs").join(" ")).toContain("unassigned");
+  expect(app.texts("id:board-card-api-auth-gate").join("")).toBe("✓ gate");
+  expect(app.texts("id:board-card-login-form-gate").join("")).toBe("◌ gate");
+  expect(app.texts("id:board-card-login-form-foot").join(" ")).toContain("worker-1");
+  // No drag: the list screen's sections are gone; the phone list is not drawn.
+  expect(app.shows("id:board-section")).toBe(false);
+  // Click opens the task (TaskDetail until the drawer is wired); a second click closes it.
+  await app.press("id:board-card-api-auth");
+  await app.waitFor("id:board-detail-pane");
+  await app.waitUntil(() => app.texts("id:task-detail").join(" ").includes("Token endpoint."));
+  await app.press("id:detail-approve");
+  await app.press("id:board-dialog-confirm");
+  await app.waitUntil(() => app.texts("id:board-col-done").join(" ").includes("Auth API"));
+  // docs' dep is done now: no "after" line.
+  expect(app.texts("id:board-card-docs").join(" ")).not.toContain("after api-auth");
+});
+
+test("kanban: New task box prompts the lead; header New task is the task_add form", async () => {
+  const app = await open(ENTRY, DESKTOP);
+  await app.waitFor("id:board-newtask");
+  expect(app.texts("id:board-newtask").join(" ")).toContain("The lead plans it");
+  await app.type("id:board-newtask-input", "Add 2FA to the login form");
+  expect(app.value("id:board-newtask-input")).toBe("Add 2FA to the login form");
+  await app.press("id:board-newtask-add");
+  await app.waitUntil(() => app.value("id:board-newtask-input") === "");
+  // Sent to the lead (store.newTask → agent_prompt), not task_add: no card appears.
+  expect(app.shows("id:board-newtask-error")).toBe(false);
+  expect(app.shows("id:board-card-add-2fa-to-the-login-form")).toBe(false);
+  await app.press("id:board-add-task");
+  expect(app.texts("id:board-dialog-title").join("")).toBe("New Task");
+  await app.type("id:board-dialog-field-title", "Release notes");
+  await app.type("id:board-dialog-field-id", "release-notes");
+  await app.press("id:board-dialog-confirm");
+  await app.waitFor("id:board-card-release-notes");
+  expect(app.texts("id:board-col-queued").join(" ")).toContain("Release notes");
+});
+
+test("kanban: card menu retries a failed gate and cancels; filter and chips", async () => {
+  const app = await open("./board.v4.entry.tsx", DESKTOP);
+  await app.waitFor("id:board-card-billing");
+  // billing failed its gate: it stays in Doing with a red Failed pill and ✗ gate.
+  expect(app.texts("id:board-col-doing").join(" ")).toContain("Invoice totals");
+  expect(app.texts("id:board-card-billing-gate").join("")).toBe("✗ gate");
+  expect(app.texts("id:board-card-billing-status").join("")).toBe("Failed");
+  // docs waits on a dep: Blocked column, violet Blocked pill.
+  expect(app.texts("id:board-col-blocked").join(" ")).toContain("Write docs");
+  expect(app.texts("id:board-card-docs-status").join("")).toBe("Blocked");
+  // worker-1's permission prompt and worker-7's product lane make their cards need you.
+  await app.waitUntil(() => app.texts("id:board-card-login-form-status").join("") === "Needs you");
+  expect(app.texts("id:board-card-api-auth-status").join("")).toBe("Needs you");
+  await app.waitFor("id:board-needs-you");
+  expect(app.texts("id:board-needs-you").join("")).toContain("Needs you · ");
+  await app.press("id:board-needs-you");
+  await app.waitUntil(() => !app.shows("id:board-card-theme"));
+  expect(app.shows("id:board-card-login-form")).toBe(true);
+  expect(app.shows("id:board-card-billing")).toBe(false);
+  await app.press("id:board-needs-you");
+  // Mine: the review waiting on the user's product lane.
+  await app.press("id:board-mine");
+  await app.waitUntil(() => !app.shows("id:board-card-login-form"));
+  expect(app.shows("id:board-card-api-auth")).toBe(true);
+  await app.press("id:board-mine");
+  await app.type("id:board-filter", "invoice");
+  await app.waitUntil(() => !app.shows("id:board-card-login-form"));
+  expect(app.shows("id:board-card-billing")).toBe(true);
+  await app.clear("id:board-filter");
+  // Retry through the card menu and its confirm.
+  await app.press("id:board-card-billing-menu-button");
+  await app.press("id:board-card-billing-menu-retry");
+  expect(app.texts("id:board-dialog-title").join("")).toBe("Retry billing?");
+  await app.press("id:board-dialog-confirm");
+  await app.waitUntil(() => app.texts("id:board-col-queued").join(" ").includes("Invoice totals"));
+  // Cancel needs a reason; the card leaves the board.
+  await app.press("id:board-card-search-menu-button");
+  await app.press("id:board-card-search-menu-cancel");
+  await app.type("id:board-dialog-field-reason", "not needed");
+  await app.press("id:board-dialog-confirm");
+  await app.waitUntil(() => !app.shows("id:board-card-search"));
+});
+
+test("kanban: empty board shows zero columns and the goal box to the lead", async () => {
+  const app = await open("./board.empty.entry.tsx", DESKTOP);
+  await app.waitFor("id:board-start");
+  expect(app.texts("id:board-summary").join("")).toContain("no tasks yet");
+  for (const c of ["queued", "doing", "review", "blocked", "done"]) {
+    expect(app.texts(`id:board-col-${c}-count`).join("")).toBe("0");
+    expect(app.shows(`id:board-col-${c}-empty`)).toBe(true);
+  }
+  expect(app.texts("id:board-col-review-empty").join("")).toContain("waiting for a reviewer");
+  expect(app.texts("id:board-start-title").join("")).toBe("What should the team build?");
+  expect(app.texts("id:board-start").join(" ")).toContain("@lead");
+  // A suggested start fills the goal; Send goes to the lead.
+  await app.press("id:board-start-suggest-tests");
+  expect(app.value("id:board-start-goal") ?? "").toContain("test suite");
+  await app.press("id:board-start-send");
+  await app.waitFor("id:board-start-sent");
+  expect(app.value("id:board-start-goal") ?? "").toBe("");
+});
+
+test("kanban: tablet scrolls the columns sideways; phone keeps the list", async () => {
+  const tablet = await open(ENTRY, { width: 800, height: 900, platform: "linux" });
+  await tablet.waitFor("id:board-card-login-form");
+  expect(tablet.shows("id:board-columns")).toBe(true);
+  expect(tablet.layout("id:board-col-done")!.x).toBeGreaterThan(800);
+  const phone = await open(ENTRY, { width: 390, height: 844 });
+  await phone.waitFor("id:board-task-login-form");
+  expect(phone.shows("id:board-columns")).toBe(false);
 });
