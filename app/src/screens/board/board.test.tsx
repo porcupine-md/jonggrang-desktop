@@ -7,6 +7,7 @@ import type { AgentView, Board, TaskSummary } from "../../store";
 import { type Card, cardsOf, cardState, columnOf, columnsFor, columnsOf, effectiveStatus, footMeta, gateOf, headerLine, listRowsOf, NO_FILTER, openDeps, sortCards, sortRows, statusCounts, stepRow } from "./kanbanModel";
 import { parseBoardStatuses, parseBoardViews } from "../../settings";
 import { contextMeter } from "../agent";
+import { trustFailureText } from "./trust";
 import { counts, diffBoards, groupTasks, laneLine, progress, reviewRows, taskSince, taskStatus } from "./model";
 
 const ENTRY = "./board.entry.tsx";
@@ -344,7 +345,25 @@ test("v6 F3: trust dialogs count in Needs you and the banner's Trust all answers
   await app.waitUntil(() => !app.shows("id:board-trust"));
   await app.waitUntil(() => needs() === before - 2);
   expect(app.texts("id:board-needs-you").join("")).toBe(`Needs you · ${needs()}`);
-  expect(app.shows("id:board-trust-error")).toBe(false);
+  expect(app.texts("id:last-error").join("")).toBe("");
+});
+
+test("v6 F3: trust banner on the phone list; an agent Trust all can't trust stays and is named in the toast", async () => {
+  const app = await open("./board.trustfail.entry.tsx", DESKTOP);
+  await app.waitFor("id:board-trust");
+  await app.waitUntil(() => app.texts("id:trust-banner-text").join("") === "2 agents wait for a trust prompt");
+  await app.press("id:trust-all");
+  await app.waitUntil(() => app.texts("id:trust-banner-text").join("") === "lead waits for a trust prompt");
+  expect(app.texts("id:trust-all").join("")).toBe("Trust");
+  await app.waitUntil(() => app.texts("id:last-error").join("").startsWith("Couldn't trust lead: "));
+  expect(app.texts("id:last-error").join("")).toContain("denied by policy");
+  expect(app.texts("id:last-error").join("")).not.toContain("worker-1");
+});
+
+test("v6 F3: trustFailureText names each agent Trust all could not trust", () => {
+  expect(trustFailureText([])).toBe(null);
+  expect(trustFailureText([{ agent: "lead", error: "refused" }])).toBe("Couldn't trust lead: refused");
+  expect(trustFailureText([{ agent: "lead", error: "a" }, { agent: "w1", error: "b" }])).toBe("Couldn't trust lead: a · w1: b");
 });
 
 test("kanban: card menu retries a failed gate and cancels; filter and chips", async () => {

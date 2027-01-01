@@ -28,6 +28,7 @@ import type { ScreenProps } from "../types";
 import * as A from "./actions";
 import { boardAgentStatus, counts, diffBoards, groupTasks, laneLine, LOG_MAX, progress, reviewRows, taskSince, taskStatus, type GroupId, type LogEntry } from "./model";
 import { TaskDetail } from "./TaskDetail";
+import { BoardTrustBanner } from "./trust";
 import { ago } from "../machines/rows";
 import { Code, Empty, GROUP_TITLE, Segments, TaskMark, TONE_DOT } from "./v3";
 
@@ -410,6 +411,7 @@ export function BoardListScreen(props: ScreenProps) {
         else={<Empty testID="board-offline" title="Board" message="Connect to a machine to see its project's board." />}
       >
         {header}
+        <BoardTrustBanner store={store} class="flex-col px-3 pt-2" />
         <View class="flex-1 flex-row">
           <View class="flex-1 flex-col">{body()}</View>
           <If when={!mobile() && section() === "tasks" && selected() !== null}>

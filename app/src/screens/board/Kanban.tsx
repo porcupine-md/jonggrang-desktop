@@ -9,7 +9,6 @@ import { composerFocusRequest, shortcutLabel } from "../../shell/menu";
 import { boardStatusFor, type BoardStatus, boardViewFor, type BoardView, loadBoardViews, setBoardStatus, setBoardView } from "../../settings";
 import { ActionButton, ConfirmDialog, errorText, type ConfirmSpec, HarnessIcon, Icon, type IconName, KeyChip, Label, Menu, Pill } from "../../ui";
 import { heldList, listHover } from "../../ui/holdOrder";
-import { TrustAllBanner } from "../agent/ApprovalCard";
 import { Composer } from "../agent/Composer";
 import { holdWording, isNotReadyError, notReadyReason, RecipientChip, RecipientMenu, recipientsOf, sendOrHold } from "../agent/Recipient";
 import type { ScreenProps } from "../types";
@@ -43,6 +42,7 @@ import {
 import { CardStatus, ChipButton, EscapeKey, GateMark, IconButton, ViewSwitch } from "./parts";
 import { TaskDetail } from "./TaskDetail";
 import { TaskList, TaskListSkeleton } from "./TaskList";
+import { BoardTrustBanner } from "./trust";
 import { Code, Empty } from "./v3";
 
 export interface KanbanProps extends ScreenProps {
@@ -114,25 +114,6 @@ export function KanbanBoard(props: KanbanProps) {
   const openTask = (id: string) => (props.onOpenTask ? props.onOpenTask(id) : selected.set(selected() === id ? null : id));
   const openAgent = (name: string) => props.shell.open({ kind: "agent", name, project: store.currentProject(), machine: store.conn().machine });
   const run = (spec: ConfirmSpec) => dialog.set(spec);
-
-  // v6 F3: agents on Claude Code's trust dialog; Trust all sends each its own dialog's trust key.
-  const trustNames = () => store.trustWaiting().map((v) => v.name);
-  const trustError = signal<string | null>(null);
-  const trustAll = async () => {
-    trustError.set(null);
-    const r = await store.trustAll();
-    if (r.failed.length > 0) trustError.set(r.failed.map((f) => `${f.agent}: ${f.error}`).join(" · "));
-  };
-  const trustBanner = (
-    <If when={trustNames().length > 0 || trustError()}>
-      <View testID="board-trust" class="flex-col gap-1 px-4 pt-3">
-        <TrustAllBanner agents={trustNames()} canAct={store.canAct()} onTrustAll={() => void trustAll()} />
-        <If when={trustError()}>
-          <Label testID="board-trust-error" size="sm" tone="red">{trustError()!}</Label>
-        </If>
-      </View>
-    </If>
-  );
 
   // ------------------------------------------------------------ header
 
@@ -748,7 +729,7 @@ export function KanbanBoard(props: KanbanProps) {
         else={<Empty testID="board-offline" title="Board" message="Connect to a machine to see its project's board." />}
       >
         {header}
-        {trustBanner}
+        <BoardTrustBanner store={store} />
         {planningBanner}
         <View class="flex-1 flex-row">
           <View class="flex-1 flex-col">

@@ -34,6 +34,8 @@ export function mountBoard(mock: MockBackend, which: "board" | "list" = "board",
           <Text testID="opened" class="text-foreground">{opened().join(",")}</Text>
           {/* The Inbox's Needs-you section count, for the board's "Needs you · N" test. */}
           <Text testID="attention-needs" class="text-foreground">{String(store.attentionIn("needs-you").length)}</Text>
+          {/* What the shell's error toast would show (store.lastError). */}
+          <Text testID="last-error" class="text-foreground">{store.lastError() ?? ""}</Text>
         </View>
       )}
     </Window>
