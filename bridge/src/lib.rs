@@ -97,7 +97,7 @@ pub use stdio::{
     decode_pane_output, parse_machine_install, ssh_remote_command, MachineInstall, stdio_code, PushItem, SavedSshMachine, SshTarget, StdioCommand, StdioConnector, StdioTransport, SSH_REMOTE_COMMAND, STDIO_CODES,
     STDIO_INIT_TIMEOUT,
 };
-pub use terminal::{base64, HostPing, ShellPane, PANE_WRITE_MAX};
+pub use terminal::{base64, writes_utf8_exact, HostPing, ShellPane, PANE_WRITE_MAX};
 pub use transport::{
     is_long_poll, BoxFut, EventFeed, FeedGuard, MockReply, MockTransport, PaneWatch, SdkTransport, Transport,
     TransportKind, LONG_POLL_TOOLS,

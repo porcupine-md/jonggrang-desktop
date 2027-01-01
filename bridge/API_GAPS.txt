@@ -1,13 +1,12 @@
 jg-bridge: gaps in jonggrang-sdk / the operator API for a fully native UI
 ==========================================================================
 
-Status against jonggrang 0.53.0 (git rev d3a4053e, the v0.53.0 tag; the
-installed binary) and its CHANGELOG up to [0.53.1]; re-audited by
-gaps-audit-053b. Still OPEN: 23 (NSH QR), 29 (startup failure reasons
+Status against jonggrang 0.53.0 (git rev d3a4053e, the v0.53.0 tag: the
+SDK the bridge builds on) and the installed 0.53.1 (CHANGELOG up to
+[0.53.1]); re-audited by gaps-audit-053b, 51 closed by jg-0531. Still OPEN: 23 (NSH QR), 29 (startup failure reasons
 from ssh text), 31 opencode transcripts, 32 Claude answer keys, 34
 (logged_in from a credential file), 37 (by design), 45 (no pane name),
-50 (SDK NeedsInput has no `pending`), 51 (fixed in 0.53.1; the 0.53.0 host
-still needs the workaround). Everything else is CLOSED, each with the
+50 (SDK NeedsInput has no `pending`). Everything else is CLOSED, each with the
 version and the bridge/app code that uses it. Items 1-30 were first
 checked against 0.48.0, 31-38 against 0.49.0 and 0.50.0, 39-49 against
 0.51.0, 50 against 0.52.0, 51 against 0.53.0. Each entry: the gap, then
@@ -277,7 +276,8 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     TUIs (vim, htop, less) line up; reflow stays for reading when
     unfocused.
 43. No raw input bytes (pane_write {pane, data}). CLOSED in 0.53: pane_write
-    (Remote::pane_write / pane_write_bytes, always base64, see 51;
+    (Remote::pane_write: utf8 on 0.53.1+, base64 on 0.53.0, see 51;
+    pane_write_bytes always base64;
     panes/controller.ts). Older hosts: focus mode maps
     keystrokes to pane_send (text, no Enter) and pane_keys names
     (panes/model.ts parseTerminalData); a sequence the host cannot name
@@ -346,9 +346,14 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     its emptiness check, so a lone Enter ("\r"), space or tab written with
     encoding utf8 fails "[bad_argument] pane_write: missing required
     argument `data`" (found by e2e-real flow 15: `echo hi` typed, Return
-    refused). CLOSED in 0.53.1 (data passed byte-exact); the installed
-    0.53.0 still has the bug, so the workaround stays. Worked around: the bridge sends every write base64
-    (Remote::pane_write and pane_write_bytes; tests/sdk053.rs checks a lone
-    "\r" and whitespace-only writes against a fake that refuses them in
-    utf8), so the app never sends utf8. Closing it: write()
-    takes the raw string (opt_str + is_empty check, no trim).
+    refused). CLOSED (0.53.1): `data` is passed byte-exact in utf8 and
+    base64 (verified on the real 0.53.1 host: utf8 "\r", " " and "\t"
+    writes accepted, `echo A1` + lone "\r" ran in an owned shell).
+    Remote::pane_write (the app's Jg.paneWrite) sends utf8 to a host whose
+    `ping` / `host_info` version is >= 0.53.1 (writes_utf8_exact; one ping
+    per connection, remembered in Remote caps, a failed ping writes base64
+    and is retried next write) and keeps base64 for 0.53.0, which trims
+    utf8 data. pane_write_bytes stays base64 on every host (bytes need not
+    be UTF-8). Tests: tests/sdk0531.rs (mock 0.53.1 / 0.53.0 / no-ping
+    hosts; fake_operator.py `v0531` takes a lone "\r" in utf8, `v053`
+    still refuses it) and the native module's calls_go_through_the_bridge_remote.

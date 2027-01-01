@@ -66,6 +66,24 @@ pub struct HostPing {
     pub via: String,
 }
 
+/// Whether a host of jonggrang `version` passes `pane_write` utf8 data
+/// byte-exact: 0.53.1 and later. 0.53.0's jg-mcp trimmed it before its
+/// emptiness check, refusing a lone `\r`, space or tab (API_GAPS #51).
+/// Reads the first three numbers (`v0.54.0`, `0.53.1-dev` work); an
+/// unreadable version counts as old (base64 is safe on every 0.53 host).
+pub fn writes_utf8_exact(version: &str) -> bool {
+    let mut n = version
+        .trim()
+        .trim_start_matches('v')
+        .split(|c: char| !c.is_ascii_digit())
+        .take(3)
+        .map(|s| s.parse::<u64>().ok());
+    match (n.next().flatten(), n.next().flatten(), n.next().unwrap_or(Some(0))) {
+        (Some(a), Some(b), Some(c)) => (a, b, c) >= (0, 53, 1),
+        _ => false,
+    }
+}
+
 /// Standard base64 (with padding) of `bytes`, for `pane_write`.
 pub fn base64(bytes: &[u8]) -> String {
     const A: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -89,15 +107,19 @@ impl Remote {
     pub async fn host_ping(&self) -> Result<HostPing> {
         let t = Instant::now();
         match self.run(PingArgs::new()).await {
-            Ok(p) => Ok(HostPing {
-                rtt_ms: t.elapsed().as_millis() as u64,
-                server_time_ms: Some(p.server_time_ms),
-                version: p.version,
-                via: "ping".into(),
-            }),
+            Ok(p) => {
+                self.note_host_version(&p.version);
+                Ok(HostPing {
+                    rtt_ms: t.elapsed().as_millis() as u64,
+                    server_time_ms: Some(p.server_time_ms),
+                    version: p.version,
+                    via: "ping".into(),
+                })
+            }
             Err(e) if is_unsupported(&e) => {
                 let t = Instant::now();
                 let h = self.host_info().await?;
+                self.note_host_version(&h.version);
                 Ok(HostPing {
                     rtt_ms: t.elapsed().as_millis() as u64,
                     server_time_ms: None,
@@ -133,10 +155,14 @@ impl Remote {
     /// is). Longer text goes in several calls of at most
     /// [`PANE_WRITE_MAX`] bytes, split on character boundaries.
     ///
-    /// Sent base64, never utf8: jg-mcp 0.53 trims utf8 `data` before its
-    /// emptiness check, so a lone `\r`, space or tab was refused "missing
-    /// required argument `data`" (API_GAPS #51).
+    /// Sent utf8 (as the API intends) to a host >= 0.53.1, base64 to 0.53.0,
+    /// whose jg-mcp trims utf8 `data` before its emptiness check, refusing a
+    /// lone `\r`, space or tab "missing required argument `data`" (API_GAPS
+    /// #51). The version comes from [`Remote::host_ping`], once per
+    /// connection (the first write pings when nothing did yet); a failed
+    /// ping falls back to base64 for that write.
     pub async fn pane_write(&self, pane: &str, data: &str) -> Result<()> {
+        let utf8 = self.pane_write_utf8().await;
         let mut rest = data;
         while !rest.is_empty() {
             let mut cut = rest.len().min(PANE_WRITE_MAX);
@@ -144,14 +170,32 @@ impl Remote {
                 cut -= 1;
             }
             let (chunk, tail) = rest.split_at(cut);
-            self.run(PaneWriteArgs::new(base64(chunk.as_bytes()), pane).encoding(WriteEncoding::Base64)).await?;
+            let args = if utf8 {
+                PaneWriteArgs::new(chunk, pane).encoding(WriteEncoding::Utf8)
+            } else {
+                PaneWriteArgs::new(base64(chunk.as_bytes()), pane).encoding(WriteEncoding::Base64)
+            };
+            self.run(args).await?;
             rest = tail;
         }
         Ok(())
     }
 
-    /// `pane_write` of raw bytes (base64 on the wire), in calls of at most
-    /// [`PANE_WRITE_MAX`] bytes.
+    /// Whether [`Remote::pane_write`] sends utf8 on this connection: the
+    /// host is >= 0.53.1 ([`writes_utf8_exact`]). Pings once if no
+    /// version is known yet; an error counts as "no" and is not remembered.
+    pub async fn pane_write_utf8(&self) -> bool {
+        if let Some(k) = self.known_write_utf8() {
+            return k;
+        }
+        match self.host_ping().await {
+            Ok(p) => writes_utf8_exact(&p.version),
+            Err(_) => false,
+        }
+    }
+
+    /// `pane_write` of raw bytes (base64 on the wire, on every host: bytes
+    /// need not be UTF-8), in calls of at most [`PANE_WRITE_MAX`] bytes.
     pub async fn pane_write_bytes(&self, pane: &str, data: &[u8]) -> Result<()> {
         for chunk in data.chunks(PANE_WRITE_MAX) {
             self.run(PaneWriteArgs::new(base64(chunk), pane).encoding(WriteEncoding::Base64)).await?;

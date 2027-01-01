@@ -164,6 +164,7 @@ async fn interactive_terminal_calls() {
         "pane_open_shell",
         json!({"pane": "w1:p7", "qualified_id": "s/w1:p7", "session": "s", "tab": "w1:t3", "cwd": "/p/src", "owned": true}),
     )
+    .reply_json("ping", json!({"server_time_ms": 1767225600000i64, "version": "0.53.0"}))
     .reply("pane_write", "written")
     .reply_json("pane_resize", json!({"pane": "s/w1:p7", "cols": 120, "rows": 40}))
     .reply("pane_close", "closed s/w1:p7");
@@ -172,7 +173,8 @@ async fn interactive_terminal_calls() {
     assert_eq!((sh.id(), sh.owned), ("s/w1:p7", true));
     assert_eq!(mock.calls_of("pane_open_shell")[0], json!({"cwd": "src", "command": "cargo test", "project": "/p"}));
 
-    // Base64 even for text: 0.53 trims utf8 data, refusing a lone "\r" (API_GAPS #51).
+    // Base64 even for text on 0.53.0: it trims utf8 data, refusing a lone "\r"
+    // (API_GAPS #51). 0.53.1 gets utf8: tests/sdk0531.rs.
     r.pane_write(sh.id(), "ls\r").await.unwrap();
     assert_eq!(mock.calls_of("pane_write")[0], json!({"pane": "s/w1:p7", "data": base64(b"ls\r"), "encoding": "base64", "project": "/p"}));
     r.pane_write_bytes(sh.id(), &[0x1b, b'[', b'A']).await.unwrap();

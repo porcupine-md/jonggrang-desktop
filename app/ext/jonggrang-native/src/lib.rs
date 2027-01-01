@@ -805,10 +805,11 @@ impl Jg {
     /// terminal emits it (`\r` is Enter, `\u0003` ctrl+c, escape sequences and
     /// mouse reports as is), in 64 KiB calls. No confirm for an owned pane or
     /// an agent's pane. A 0.52 host rejects with `unsupported: …`.
-    /// Sent base64: the 0.53 host trims `data` before checking it is there,
-    /// so a lone Enter (`\r`) or space as utf8 is refused as "missing".
+    /// Sent utf8 to a host >= 0.53.1 (version from `ping`, once per
+    /// connection); base64 to 0.53.0, which trims utf8 `data` before checking
+    /// it is there, refusing a lone Enter (`\r`) or space (API_GAPS #51).
     pub async fn pane_write(pane: String, data: String) -> Result<String, String> {
-        tool_call(move |r| async move { r.pane_write_bytes(&pane, data.as_bytes()).await }).await
+        tool_call(move |r| async move { r.pane_write(&pane, &data).await }).await
     }
 
     /// `pane_resize` (0.53, control): sizes a pane this connection opened
@@ -1744,6 +1745,21 @@ mod tests {
         assert!(sent[0].get("queue").is_none());
         assert_eq!(sent[1]["queue"], true);
         Jg::set_project(Some("app".into()));
+
+        // 0.53 pane_write: utf8 to a 0.53.1 host (a lone Enter is kept), base64 to 0.53.0
+        // (API_GAPS #51); the version comes from one ping per connection.
+        for (version, enc, data) in [("0.53.1", "utf8", "\r".to_owned()), ("0.53.0", "base64", jg_bridge::base64(b"\r"))] {
+            let m = MockTransport::new();
+            m.reply_json("ping", json!({"server_time_ms": 1, "version": version})).reply("pane_write", "(ok)");
+            set_fixed(Remote::new(Arc::new(m.clone())));
+            block(Jg::pane_write("s/w1:p7".into(), "\r".into())).unwrap();
+            block(Jg::pane_write("s/w1:p7".into(), "\r".into())).unwrap();
+            let w = m.calls_of("pane_write");
+            assert_eq!((w[1]["encoding"].as_str(), w[1]["data"].as_str()), (Some(enc), Some(data.as_str())), "{version}");
+            assert_eq!(w[0], w[1]);
+            assert_eq!(m.calls_of("ping").len(), 1, "{version}");
+        }
+        set_fixed(Remote::new(Arc::new(mock.clone())));
 
         // 0.50 agent tools.
         // 0.51: pane_list's schema has all_sessions.

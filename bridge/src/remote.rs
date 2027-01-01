@@ -74,6 +74,9 @@ pub struct Remote {
 #[derive(Default)]
 struct Caps {
     sessions: tokio::sync::OnceCell<bool>,
+    /// Whether `pane_write` takes utf8 data byte-exact (host >= 0.53.1):
+    /// set from the first `ping` / `host_info` version seen.
+    write_utf8: std::sync::OnceLock<bool>,
 }
 
 /// Whether `tools/list` definitions show 0.51's cross-session panes:
@@ -166,6 +169,17 @@ impl Remote {
     /// needs no long-poll; 0.48 iroh/lite, 0.52 stdio).
     pub fn pushes_events(&self) -> bool {
         self.t.pushes_events()
+    }
+
+    /// Records the host's jonggrang version (from `ping` / `host_info`) for
+    /// the per-connection choices that depend on it. First one wins.
+    pub(crate) fn note_host_version(&self, version: &str) {
+        let _ = self.caps.write_utf8.set(crate::terminal::writes_utf8_exact(version));
+    }
+
+    /// Whether this host's `pane_write` takes utf8 as is, when known yet.
+    pub(crate) fn known_write_utf8(&self) -> Option<bool> {
+        self.caps.write_utf8.get().copied()
     }
 
     /// Reports a connection error to the owning connection; returns it.

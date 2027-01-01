@@ -31,13 +31,16 @@ arguments (the ssh target), so one script covers every case:
   (pane `early`: the snapshot comes before the reply); `state` answers
   `{cancelled, unsubscribed}`; `task_list` answers `[]`.
 
+- `v0531`: a 0.53.1 host (implies `v053`): `ping` says 0.53.1 and
+  `pane_write` takes utf8 data byte-exact (only empty data is refused).
+
 - `v053`: a 0.53 host (implies `v052`): every error result carries the
   stable `data.code` besides the finer `jonggrang.code`, JSON-RPC errors
   carry `error.data.code`; lists and answers `ping` ({server_time_ms,
   version}), `pane_open_shell` (owned pane `w1:p7`, echoing cwd/command),
   `pane_write` (records `{pane, data, encoding, text}`, `text` decoded,
   read back with `writes`; whitespace-only utf8 data is refused like
-  jg-mcp 0.53, API_GAPS #51)
+  jg-mcp 0.53.0, API_GAPS #51)
   and `pane_resize` (only `w1:p7`; other panes refused); pushes a
   `project.opened` event and a `pane.process` `exited` event with no
   `exit_code` after the `task.done` of `events/subscribe`.
@@ -56,6 +59,7 @@ import threading
 import time
 
 args = " ".join(sys.argv[1:])
+V0531 = "v0531" in args
 V053 = "v053" in args
 V052 = "v052" in args or V053
 V051 = "v051" in args or V052
@@ -197,7 +201,8 @@ for line in sys.stdin:
             "ping", "pane_open_shell", "pane_write", "pane_resize", "writes"):
         name, a = p.get("name"), p.get("arguments") or {}
         if name == "ping":
-            text(id_, json.dumps({"server_time_ms": 1767225600000, "version": "0.53.0"}))
+            text(id_, json.dumps({"server_time_ms": 1767225600000,
+                                  "version": "0.53.1" if V0531 else "0.53.0"}))
         elif name == "pane_open_shell":
             text(id_, json.dumps({"pane": "w1:p7", "qualified_id": "s/w1:p7", "session": "s",
                                   "tab": "w1:t3", "cwd": a.get("cwd") or "/p", "owned": True,
@@ -205,9 +210,9 @@ for line in sys.stdin:
         elif name == "pane_write":
             enc = a.get("encoding", "base64")
             data = a.get("data") or ""
-            # Like jg-mcp 0.53 (API_GAPS #51): utf8 data is trimmed before the
-            # emptiness check, so a lone "\r" is refused.
-            if enc == "utf8" and not data.strip():
+            # Like jg-mcp 0.53.0 (API_GAPS #51): utf8 data is trimmed before the
+            # emptiness check, so a lone "\r" is refused. 0.53.1 takes it as is.
+            if enc == "utf8" and not (data if V0531 else data.strip()):
                 text(id_, "pane_write: missing required argument `data`", True, "bad_argument")
             else:
                 raw = base64.b64decode(data).decode("utf-8", "replace") if enc == "base64" else data
@@ -259,7 +264,7 @@ for line in sys.stdin:
         elif name == "argv":
             text(id_, json.dumps(sys.argv[1:]))
         elif name == "host_info":
-            h = {"host": "fake", "version": "0.53.0" if V053 else "0.50.0" if V050 else "0.49.0",
+            h = {"host": "fake", "version": "0.53.1" if V0531 else "0.53.0" if V053 else "0.50.0" if V050 else "0.49.0",
                  "os": "linux", "arch": "x86_64"}
             if V050:
                 h["path"] = "/opt/jonggrang/bin/jonggrang"
