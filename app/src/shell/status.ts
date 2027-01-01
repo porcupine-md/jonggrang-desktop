@@ -177,8 +177,11 @@ export function middleTruncate(path: string, max = 28): string {
 }
 
 /** The task a non-worker row names after its role: a reviewer's task under review (review_list),
- * else the agent's own task. */
-export function roleTask(store: Pick<Store, "reviewQueue">, name: string, role: string | null, own: string | null): string | null {
+ * else the agent's own task. A finished task (done, approval) is not named (v6 F8: the row kept
+ * "tally-cli" after it was done). */
+export function roleTask(store: Pick<Store, "reviewQueue"> & Partial<Pick<Store, "tasks">>, name: string, role: string | null, own: string | null): string | null {
+  const st = own ? store.tasks?.().find((t) => t.id === own)?.status : undefined;
+  if (st === "done" || st === "approval") own = null;
   if (own || role !== "reviewer") return own;
   const q = store.reviewQueue();
   const r = q?.reviewers.find((x) => x.name === name);

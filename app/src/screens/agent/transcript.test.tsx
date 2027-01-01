@@ -98,8 +98,8 @@ test("approval: MCP tools show without `$`; the trust dialog's cursor keys get r
   };
   const b = answerButtons(trust);
   expect(b.map((x) => [x.label, x.hint, x.key, x.role])).toEqual([
-    ["No", "1", "enter", "deny"],
-    ["Yes, I trust this folder", "2", "down enter", "once"],
+    ["Exit", "1", "enter", "deny"],
+    ["Trust this folder", "2", "down enter", "once"],
   ]);
   expect(answerKeyFor(b, "2")).toBe("down enter");
   expect(commandLine(trust)).toBe("/tmp/app");

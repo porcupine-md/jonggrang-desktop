@@ -26,6 +26,8 @@ import {
 import {
   attentionCountOf as countOf,
   isPlainQuestion,
+  isScreenBox,
+  trustKeys,
   isTrustPrompt,
   localCommandOf,
   needsInputOfHost,
@@ -35,6 +37,8 @@ import {
   structuredPromptOf,
   transcriptItemsOf,
 } from "./agentModel";
+import { answerButtons, trustBannerText } from "../screens/agent/ApprovalCard";
+import { roleTask } from "../shell/status";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 20, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 20 };
 
@@ -693,4 +697,89 @@ test("questionChoices: quick replies only when the question lists 2 to 6 choices
   expect(questionChoices("- red\n- blue")).toEqual(["red", "blue"]);
   expect(questionChoices("Mau tim mengerjakan apa?")).toEqual([]);
   expect(questionChoices("1. only one")).toEqual([]);
+});
+
+// ------------------------------------------------------- v6 needs-you (F3, F4, F8)
+
+const TRUST_SCREEN = " Do you trust the files in this folder?\n\n /home/user/app\n\n ❯ 1. Yes, proceed\n   2. No, exit\n\n Enter to confirm · Esc to exit\n";
+
+test("v6 F8: a blocked program_status counts only without a host state and until answered", () => {
+  const pane = { id: "w1:p2", focused: false, program_status: { state: "blocked", seen: false, source: "agent", kind: "permission" } } as Pane;
+  expect(agentStatesOf({ pane, now: 0 })[0]).toBe("needs-you");
+  expect(agentStatesOf({ pane: { ...pane, program_status: { ...pane.program_status!, kind: "trust" } }, now: 0 })[0]).toBe("needs-you");
+  // Answered from the app: the stale `blocked` no longer says needs you.
+  expect(agentStatesOf({ pane, now: 0, answered: true })).not.toContain("needs-you");
+  // A 0.50 host's state decides; the parsed screen (needsInput) still does.
+  expect(agentStatesOf({ pane, now: 0, hostState: "working" })[0]).toBe("working");
+  expect(agentStatesOf({ pane, now: 0, hostState: "working", needsInput: { kind: "permission", title: "Bash", question: "", options: [{ key: "1", label: "Yes" }], raw_box: "" } })[0]).toBe("needs-you");
+});
+
+test("v6 F4: which parsed screens count whatever the host says; the trust dialog's keys and card labels", () => {
+  const plain = { kind: "question" as const, title: "Question", question: "Which one?", options: [], raw_box: "" };
+  expect(isScreenBox(plain)).toBe(false);
+  expect(isScreenBox({ ...plain, options: [{ key: "1", label: "A" }] })).toBe(true);
+  expect(isScreenBox({ ...plain, kind: "permission" })).toBe(true);
+  const trust = nativeParsers.detectNeedsInput(TRUST_SCREEN, "claude")!;
+  expect(isTrustPrompt(trust)).toBe(true);
+  expect(isScreenBox(trust)).toBe(true);
+  expect(trustKeys(trust)).toEqual({ trust: "1", exit: "2" });
+  const cursor = { ...trust, options: [{ key: "enter", label: "No, exit" }, { key: "down enter", label: "Yes, I trust this folder" }] };
+  expect(trustKeys(cursor)).toEqual({ trust: "down enter", exit: "enter" });
+  expect(trustKeys(plain)).toEqual({ trust: null, exit: null });
+  expect(answerButtons(cursor).map((b) => [b.label, b.key])).toEqual([["Exit", "enter"], ["Trust this folder", "down enter"]]);
+  expect(trustBannerText([])).toBe(null);
+  expect(trustBannerText(["lead"])).toBe("lead waits for a trust prompt");
+  expect(trustBannerText(["lead", "worker-1"])).toBe("2 agents wait for a trust prompt");
+});
+
+test("v6 F4: a permission box on a working agent's quiet screen is needs-you everywhere; answering clears it at once", async () => {
+  const { store, mock } = await v50();
+  expect(store.agentView("worker-3")?.state).toBe("working");
+  // Stacked prompts after parallel tool calls: the host still says working, the screen shows a box.
+  mock.setPaneText("w1:p4", V4_SCREENS.permission);
+  await until(() => store.agentView("worker-3")?.state === "needs-you");
+  const v = store.agentView("worker-3")!;
+  expect(v.hostState).toBe("working");
+  expect(v.needsInput?.kind).toBe("permission");
+  expect(store.attentionIn("needs-you").some((x) => x.agent === "worker-3")).toBe(true);
+  // One source: header (view.state), sidebar (view), board count and Inbox (attention) agree
+  // (a review for the user is needs-you too, in the Inbox's reviews section).
+  const needsYou = store.agentViews().filter((x) => x.state === "needs-you").map((x) => x.name).sort();
+  const listed = [...store.attentionIn("needs-you"), ...store.attentionIn("reviews")].map((x) => x.agent);
+  expect([...new Set(listed)].sort()).toEqual(needsYou);
+  // Answered: the pill and the item leave before any re-read.
+  mock.setPaneText("w1:p4", V4_SCREENS.working);
+  await store.approve("worker-3", "1");
+  expect(store.agentView("worker-3")?.state).toBe("working");
+  expect(store.attentionIn("needs-you").some((x) => x.agent === "worker-3")).toBe(false);
+  await sleep(150);
+  expect(store.agentView("worker-3")?.needsInput).toBe(null);
+  store.stop();
+});
+
+test("v6 F3: the trust dialog is needs-you with an Inbox item; Trust all sends each agent its trust key", async () => {
+  const { store, mock } = await v50();
+  mock.setPaneText("w1:p1", TRUST_SCREEN);
+  await store.checkNeedsInput("w1:p1");
+  await until(() => store.agentView("lead")?.state === "needs-you");
+  expect(store.trustWaiting().map((v) => v.name)).toEqual(["lead"]);
+  const item = store.attentionIn("needs-you").find((x) => x.agent === "lead");
+  expect(item?.verb).toBe("asks to trust this folder");
+  mock.setPaneText("w1:p1", V4_SCREENS.idle);
+  const r = await store.trustAll();
+  expect(r).toEqual({ trusted: ["lead"], failed: [] });
+  expect(mock.callsOf("paneKeys").at(-1)).toEqual(["w1:p1", ["1"]]);
+  expect(store.trustWaiting()).toEqual([]);
+  expect(store.agentView("lead")?.state).not.toBe("needs-you");
+  store.stop();
+});
+
+test("v6 F8: the sidebar subtitle drops a finished task", () => {
+  const tasks = [
+    { id: "tally-cli", title: "Tally", status: "done", assignee: "worker-1" },
+    { id: "docs", title: "Docs", status: "running", assignee: "worker-1" },
+  ];
+  const store = { reviewQueue: () => null, tasks: () => tasks } as never;
+  expect(roleTask(store, "worker-1", "worker", "tally-cli")).toBe(null);
+  expect(roleTask(store, "worker-1", "worker", "docs")).toBe("docs");
 });

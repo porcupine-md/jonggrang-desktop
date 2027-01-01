@@ -115,6 +115,15 @@ export function questionChoices(text: string | null | undefined): string[] {
  * title; its keys may be several pane_keys names, e.g. "down enter"). */
 export const isTrustPrompt = (n: NeedsInput | null | undefined): boolean => n?.kind === "question" && n.title === "Trust this folder?";
 
+/** The trust dialog's answers: the key that trusts the folder and the one that exits (null when
+ * the dialog lists no such row). A cursor list's answer is several keys ("down enter"). */
+export function trustKeys(n: NeedsInput | null | undefined): { trust: string | null; exit: string | null } {
+  if (!isTrustPrompt(n)) return { trust: null, exit: null };
+  const trust = n!.options.find((o) => /^yes\b/i.test(o.label))?.key ?? null;
+  const exit = n!.options.find((o) => /^no\b/i.test(o.label))?.key ?? null;
+  return { trust, exit };
+}
+
 /** One parsed transcript block (the bridge's `Item`). */
 export type TranscriptItem =
   | { type: "user"; text: string }
@@ -191,7 +200,23 @@ export interface AgentStateInput {
   /** 0.50 team_status `state` (working, needs_input, idle, blocked, failed): when set it decides
    * working, and the pane's program_status and output are not consulted for it. */
   hostState?: string | null;
+  /** The user answered the agent's prompt from the app and nothing newer was reported: a
+   * program_status still saying `blocked` is stale (F8). */
+  answered?: boolean;
 }
+
+/**
+ * A box read off the pane's screen that needs an answer whatever the host's state says (v6 F4:
+ * stacked permission prompts after parallel tool calls while the host says `working`): a
+ * permission or yes/no prompt, the trust dialog, a plan / picker box or a question with answer
+ * rows. A plain question (no rows) is the host's to report: the screen may show an old message.
+ */
+export const isScreenBox = (n: NeedsInput | null | undefined): boolean =>
+  !!n && (n.kind === "permission" || n.kind === "yes_no" || isTrustPrompt(n) || !!n.prompt || n.options.length > 0);
+
+/** The pane's program_status says it is blocked on a prompt (permission, question, trust). */
+export const blockedOnPrompt = (ps: { state?: string | null; kind?: string | null } | null | undefined): boolean =>
+  ps?.state === "blocked" && (ps.kind === "permission" || ps.kind === "question" || ps.kind === "trust");
 
 const DEAD = new Set(["stopped", "gone", "exited", "dead", "offline"]);
 
@@ -211,9 +236,10 @@ export function agentStatesOf(i: AgentStateInput): AgentState[] {
   const out = new Set<AgentState>();
   const ps = i.pane?.program_status ?? null;
   const task = i.task?.status ?? null;
-  const psKind = ps?.kind ?? null;
   if (i.needsInput || i.confirm || i.reviewForUser || i.leaseRequest) out.add("needs-you");
-  if (ps?.state === "blocked" && (psKind === "permission" || psKind === "question")) out.add("needs-you");
+  // A blocked program_status is a hint for hosts without a state (0.49); a 0.50 host's state and
+  // the parsed screen decide there, and an answered prompt's stale `blocked` never counts (F8).
+  if (!i.hostState && !i.answered && blockedOnPrompt(ps)) out.add("needs-you");
   if (task === "review" || ps?.state === "error" || i.agentStatus === "error" || i.agentStatus === "failed" || i.hostState === "failed") out.add("failed");
   if (task === "blocked" || task === "waiting" || i.hostState === "blocked") out.add("blocked");
   // Recent output is a working hint only where nothing better says so: never for Claude Code
@@ -868,14 +894,17 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       const answeredHere = rawHostState === "needs_input" && a.name in done && done[a.name] === (a.state_since ?? null);
       const hostState = answeredHere ? "working" : rawHostState;
       let needs = parsed;
-      if (hostState) {
-        const open = hostState === "needs_input" && !!a.needs_input;
-        // The trust dialog comes before Claude's hooks run: the host never reports it, the screen does.
-        const txItems = hostTx()[a.id]?.items;
-        needs = open ? needsInputOfHost(a.needs_input as HostNeedsInput, parsed, pendingToolTarget(txItems), pendingToolName(txItems)) : isTrustPrompt(parsed) ? parsed : null;
-      } else if (parsed && parsed.kind === "question" && !parsed.prompt) {
+      if (parsed && parsed.kind === "question" && !parsed.prompt) {
         const structured = structuredPromptOf(parsed);
         if (structured) needs = { ...parsed, prompt: structured };
+      }
+      if (hostState) {
+        const open = hostState === "needs_input" && !!a.needs_input;
+        const txItems = hostTx()[a.id]?.items;
+        // The host's prompt, with the screen's labels. Otherwise a box on the screen still needs
+        // you whatever the host says: the trust dialog comes before Claude's hooks run, and stacked
+        // prompts after parallel tool calls leave the host at `working` (v6 F3, F4).
+        needs = open ? needsInputOfHost(a.needs_input as HostNeedsInput, parsed, pendingToolTarget(txItems), pendingToolName(txItems)) : isScreenBox(needs) ? needs : null;
       }
       const confirm = paneId ? (confirms.find((c) => c.pane === paneId) ?? null) : null;
       const appr = task ? q?.approvals.find((x) => x.task === task.id) : undefined;
@@ -896,6 +925,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         now,
         workingWindowMs: windowMs,
         hostState,
+        answered: a.name in done,
       });
       const base = {
         id: a.id,
@@ -975,6 +1005,11 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   let lastRecheck = 0;
   let unsubscribe: (() => void) | null = null;
 
+  /** The name of the agent whose pane is `pane`, or null. */
+  function agentOfPane(pane: string): string | null {
+    return views().find((v) => v.pane === pane)?.name ?? null;
+  }
+
   function harnessOfPane(pane: string): string {
     const panes = host.panes();
     const a = (host.agents() as AgentSummary[]).find((x) => paneOfAgent(x, panes, host.projectRoot?.(), host.paneSession?.())?.id === pane);
@@ -1044,6 +1079,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         out[e.pane] = at;
         scheduleCheck(e.pane);
       } else if (e.type === "pane_change" && e.pane && e.what === "program_status_changed") {
+        // A new program_status: an earlier answer no longer hides it (older hosts).
+        if (!features()?.agent_state) clearAnswered(agentOfPane(e.pane));
         scheduleCheck(e.pane, 0);
       } else if (e.type === "agent_status" && e.pane) {
         scheduleCheck(e.pane);
@@ -1062,12 +1099,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         if (hostQueueOn()) void refreshHostQueue();
       } else if (e.type === "agent_state" && e.agent) {
         // A new state: an earlier answer no longer hides anything.
-        const name = nameOf(e.agent);
-        if (name && name in answered()) {
-          const next = { ...answered() };
-          delete next[name];
-          answered.set(next);
-        }
+        clearAnswered(nameOf(e.agent));
       }
     }
     if (out) {
@@ -1092,9 +1124,30 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     pollActivity(now);
     if (host.online() && now - lastRecheck >= recheckMs) {
       lastRecheck = now;
-      for (const pane of Object.keys(needsInput())) void checkPane(pane);
+      for (const pane of sweepPanes(now)) void checkPane(pane);
     }
     evaluate(now);
+  }
+
+  /**
+   * The panes to read again on a recheck: those showing a prompt (until it leaves), those whose
+   * program_status or host state says they wait on one the screen has not shown yet (the trust
+   * dialog from before the app connected), and those of working agents whose output went quiet
+   * (a box that stopped the spinner, v6 F4).
+   */
+  function sweepPanes(now: number): string[] {
+    const out = new Set(Object.keys(needsInput()));
+    const last = lastOutput();
+    const panes = host.panes() as Pane[];
+    for (const v of views()) {
+      if (!v.pane || v.needsInput || out.has(v.pane)) continue;
+      const ps = panes.find((p) => p.id === v.pane)?.program_status ?? null;
+      const waits = blockedOnPrompt(ps) || v.hostState === "needs_input";
+      const at = last[v.pane];
+      const quiet = (v.busy || v.state === "working") && (at == null || now - at >= quietMs);
+      if (waits || quiet) out.add(v.pane);
+    }
+    return [...out];
   }
 
   function evaluate(now = Date.now()): void {
@@ -1168,6 +1221,19 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     }
   }
 
+  /** Answers the agent's prompt with the exact key the CLI expects ("1", "2", "3", "y", "Escape");
+   * a cursor list's answer is several keys, space-separated ("down enter"). The card and the
+   * needs-you state clear at once (F8); the screen is read again for a stacked prompt. */
+  async function approve(agent: string, key: string): Promise<void> {
+    const pane = paneFor(agent);
+    await host.paneKeys(pane, key.split(" ").filter(Boolean));
+    setNeeds(pane, null);
+    markAnswered(agent);
+    scheduleCheck(pane);
+  }
+
+  const trustWaiting = computed<AgentView[]>(() => liveAgentViews().filter((v) => isTrustPrompt(v.needsInput)));
+
   // --- prompt queue ---
   const sending = new Set<string>();
   /** Host prompt ids already sent with send_now for a plain question (never twice). */
@@ -1183,8 +1249,9 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     // A plain question reads a typed reply: it never holds a message back.
     if (isPlainQuestion(v.needsInput)) return !!v.confirm;
     if (v.needsInput || v.confirm) return true;
+    if (v.hostState || v.name in answered()) return false;
     const ps = v.pane ? ((host.panes() as Pane[]).find((p) => p.id === v.pane)?.program_status ?? null) : null;
-    return ps?.state === "blocked" && (ps.kind === "permission" || ps.kind === "question");
+    return blockedOnPrompt(ps);
   }
 
   /** Sends the queued prompt. A failure stays on the chip (error, text kept); `auto` sends never toast. */
@@ -1244,11 +1311,21 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     return v?.pane ? { [v.pane]: Date.now() } : {};
   }
 
-  /** Hides the host's needs_input for `agent` until its state changes (0.50). */
+  /** Hides the host's needs_input for `agent` until its state changes (0.50), and its pane's
+   * `blocked` program_status until that changes (older hosts): the pill clears at once (F8). */
   function markAnswered(agent: string): void {
     const a = agentById(agent);
-    if (!a || !features()?.agent_state || a.state !== "needs_input") return;
-    answered.set({ ...answered(), [a.name]: a.state_since ?? null });
+    if (!a) return;
+    const hostAsks = !!features()?.agent_state && a.state === "needs_input";
+    // -1 never matches a state_since: it only hides a stale program_status.
+    answered.set({ ...answered(), [a.name]: hostAsks ? (a.state_since ?? null) : -1 });
+  }
+
+  function clearAnswered(name: string | null): void {
+    if (!name || !(name in answered())) return;
+    const next = { ...answered() };
+    delete next[name];
+    answered.set(next);
   }
 
   function markFailed(agent: string, text: string, error: string): void {
@@ -1560,12 +1637,32 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     },
     /** Answers the agent's prompt with the exact key the CLI expects ("1", "2", "3", "y", "Escape");
      * a cursor list's answer is several keys, space-separated ("down enter"). */
-    async approve(agent: string, key: string): Promise<void> {
-      const pane = paneFor(agent);
-      await host.paneKeys(pane, key.split(" ").filter(Boolean));
-      setNeeds(pane, null);
-      markAnswered(agent);
-      scheduleCheck(pane);
+    approve,
+    /** Agents of this project waiting on Claude Code's "Trust this folder?" dialog (the board's
+     * banner: "N agents wait for a trust prompt · Trust all"). */
+    trustWaiting,
+    /**
+     * Trusts the folder for every agent on the trust dialog: each gets its own dialog's trust key
+     * (numbered `1` or a cursor list's `down enter`). Returns the agents answered and the failures;
+     * one failure does not stop the others.
+     */
+    async trustAll(): Promise<{ trusted: string[]; failed: { agent: string; error: string }[] }> {
+      const trusted: string[] = [];
+      const failed: { agent: string; error: string }[] = [];
+      for (const v of trustWaiting()) {
+        const key = trustKeys(v.needsInput).trust;
+        if (!key) {
+          failed.push({ agent: v.name, error: "the trust dialog shows no Yes row: answer it in the Terminal" });
+          continue;
+        }
+        try {
+          await approve(v.name, key);
+          trusted.push(v.name);
+        } catch (e) {
+          failed.push({ agent: v.name, error: message(e) });
+        }
+      }
+      return { trusted, failed };
     },
     /** Answers the agent's free-form question: agent_prompt `answer` on a 0.50 host (delivered
      * while it needs input), else typed into its pane. */

@@ -28,7 +28,7 @@ export function answerButtons(n: NeedsInput): AnswerButton[] {
     // A cursor list's answer is several keys ("down enter"): its cap is the row number.
     const hint = escHint ? "esc" : o.key.includes(" ") || o.key === "enter" ? String(i + 1) : o.key;
     if (isDeny(o)) {
-      deny.push({ key: escHint ? "Escape" : o.key, label: n.kind === "permission" ? "Deny" : "No", hint, role: "deny" });
+      deny.push({ key: escHint ? "Escape" : o.key, label: isTrustPrompt(n) ? "Exit" : n.kind === "permission" ? "Deny" : "No", hint, role: "deny" });
       return;
     }
     rest.push({ key: o.key, label: shortLabel(o.label, n), hint, role: "other" });
@@ -40,6 +40,8 @@ export function answerButtons(n: NeedsInput): AnswerButton[] {
 export function shortLabel(label: string, n: NeedsInput): string {
   // Claude writes "don’t" with a curly apostrophe and adds " · auto mode handles …" explanations.
   const l = label.replace(/\s*\(.*?\)\s*$/, "").replace(/’/g, "'").split(" · ")[0].trim();
+  // v6 F3: the trust card reads "Trust this folder / Exit".
+  if (isTrustPrompt(n) && /^yes\b/i.test(l)) return "Trust this folder";
   if (n.kind !== "permission") return l;
   if (/^yes$/i.test(l)) return "Allow once";
   if (/session/i.test(l)) return "Allow for session";
@@ -196,6 +198,36 @@ export function PromptBar(props: { needs: NeedsInput; onAnswer: (key: string) =>
       <Label size="sm" tone="muted" class="flex-1">keys go to the pane</Label>
       <AnswerButtons buttons={buttons()} onAnswer={props.onAnswer} prefix="prompt-bar" size="sm" />
     </View>
+  );
+}
+
+/** The board banner's text: "2 agents wait for a trust prompt" (null when none waits). */
+export function trustBannerText(agents: readonly string[]): string | null {
+  if (agents.length === 0) return null;
+  return agents.length === 1 ? `${agents[0]} waits for a trust prompt` : `${agents.length} agents wait for a trust prompt`;
+}
+
+export interface TrustAllBannerProps {
+  /** The agents on the trust dialog (`store.trustWaiting()` names). */
+  agents: readonly string[];
+  canAct: boolean;
+  /** `store.trustAll()`: each agent gets its own dialog's trust key. */
+  onTrustAll: () => void;
+}
+
+/** v6 F3: "N agents wait for a trust prompt · Trust all" (the board mounts it above its lanes). */
+export function TrustAllBanner(props: TrustAllBannerProps) {
+  return (
+    <If when={trustBannerText(props.agents)}>
+      <View testID="trust-banner" class="h-10 flex-row items-center gap-2 rounded-lg border border-tone-amber bg-tone-amber-bg px-3">
+        <Icon testID="trust-banner-icon" name="shield-alert" size={14} tone="amber" />
+        <Label testID="trust-banner-text" size="sm" tone="strong" medium>{trustBannerText(props.agents)!}</Label>
+        <Label size="sm" tone="muted" truncate class="flex-1">{props.agents.join(", ")}</Label>
+        <If when={props.canAct}>
+          <ActionButton testID="trust-all" label={props.agents.length === 1 ? "Trust" : "Trust all"} kind="attention" size="sm" onPress={props.onTrustAll} />
+        </If>
+      </View>
+    </If>
   );
 }
 
