@@ -1,16 +1,22 @@
-// The queued chip and the composer (v4-SPEC §3.1, §3.2). Enter sends, or
-// queues while the agent is busy (one chip per agent, held by the store, lost
-// on quit: API gap 33); Shift+Enter is a newline; Cmd/Ctrl+Enter types the
-// text straight into the terminal (pane_send). `@` opens a file picker and
-// inserts `@path` (shown as blue mono chips), `/` lists the harness's slash
-// commands (typed into the pane). Stop (esc) shows while the agent is busy.
-// The toolbar has the model and the context meter; autonomy and attachments
-// have no operator call yet and are not drawn.
-import { effect, signal, Text, View } from "nsh";
+// The queued chip and the composer (v4-SPEC §3.1, §3.2; design/v5-GAPS.md
+// §1.4, §1.5, §11). Enter sends, or queues while the recipient is busy (the
+// store holds one chip per agent); Shift+Enter is a newline; Cmd/Ctrl+Enter
+// types the text straight into the terminal. The toolbar: the recipient chip
+// (choose the agent the message goes to; `@agent ` at the start of the text
+// switches it too), `@` (file mention) and attach (the project's files: the
+// operator has no upload), the model picker (`/model <id>` typed into the
+// pane), the autonomy picker (the Claude Code footer's mode; shift+tab until it
+// matches), the context meter ("124k / 200k"), Stop and the round send button.
+// A send to another agent leaves the view where it is and shows "Sent to X ·
+// View". `mini` is the split's one-line composer. ⌘L (shell/menu.ts
+// composerFocusRequest) focuses the input.
+import { cleanup, effect, type InputRef, type JSX, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
-import type { QueuedPrompt } from "../../store";
-import { ActionButton, errorText, Label } from "../../ui";
-import { insertMention, contextMeter, mentionQuery, mentionsOf, SLASH_COMMANDS, slashQuery } from "./model";
+import type { QueuedPrompt, Store } from "../../store";
+import { ActionButton, errorText, Icon, IconButton, Label, Menu, type MenuEntry } from "../../ui";
+import { composerFocusRequest } from "../../shell/menu";
+import { insertMention, kTokens, mentionQuery, mentionsOf, SLASH_COMMANDS, slashQuery } from "./model";
+import { leadingAgent, RecipientChip, RecipientMenu, recipientsOf, type RecipientOption } from "./Recipient";
 
 export interface QueuedChipProps {
   agent: string;
@@ -29,8 +35,12 @@ export function QueuedChip(props: QueuedChipProps) {
         <Label testID="queued-text" class="flex-1" tone="text" truncate>{`“${props.queued.text}”`}</Label>
         <Label size="sm" tone="faint">{`sends when ${props.agent} is free${props.queued.volatile ? " · lost if the app quits" : ""}`}</Label>
         <If when={props.canAct}>
-          <ActionButton testID="queued-edit" label="Edit" kind="ghost" size="sm" onPress={props.onEdit} />
-          <ActionButton testID="queued-remove" label="Remove" kind="ghost" size="sm" onPress={props.onRemove} />
+          <Tipped text="Edit">
+            <IconButton testID="queued-edit" icon="pencil" label="Edit" tone="muted" size="sm" onPress={props.onEdit} />
+          </Tipped>
+          <Tipped text="Remove">
+            <IconButton testID="queued-remove" icon="close" label="Remove" tone="muted" size="sm" onPress={props.onRemove} />
+          </Tipped>
           <ActionButton testID="queued-send" label="Send now" kind="neutral" size="sm" onPress={props.onSendNow} />
         </If>
       </View>
@@ -42,10 +52,66 @@ export function QueuedChip(props: QueuedChipProps) {
   );
 }
 
+// ------------------------------------------------------------------ pure helpers
+
+/** The meter: fill 0..1, the label ("124k / 200k", "124k", "53%"), a tooltip past 100 %. */
+export function composerMeter(
+  used: number | null | undefined,
+  tokens: number | null | undefined,
+  budget: number | null | undefined,
+): { fill: number; label: string; tip: string | null } | null {
+  const t = typeof tokens === "number" && tokens >= 0 ? tokens : null;
+  const u = typeof used === "number" && Number.isFinite(used) && used >= 0 ? used : null;
+  // The budget: the host's, else derived from tokens / used.
+  const b = typeof budget === "number" && budget > 0 ? budget : t != null && u != null && u > 0 ? Math.round(t / u) : null;
+  if (t != null && b != null) {
+    const ratio = t / b;
+    const label = `${kTokens(t)} / ${kTokens(b)}`;
+    return { fill: Math.min(1, ratio), label, tip: ratio > 1 ? `host reports ${label}: past its budget` : null };
+  }
+  if (t != null) return { fill: 0, label: kTokens(t), tip: null };
+  if (u != null) return { fill: Math.min(1, u), label: u > 1 ? "100%+" : `${Math.round(u * 100)}%`, tip: u > 1 ? `host reports ${Math.round(u * 100)}% of its budget` : null };
+  return null;
+}
+
+/** Claude Code's permission modes, in its shift+tab cycle order. */
+export type Autonomy = "ask" | "edits" | "plan" | "bypass";
+export const AUTONOMY_LABEL: Record<Autonomy, string> = {
+  ask: "Ask before commands",
+  edits: "Auto-accept edits",
+  plan: "Plan mode",
+  bypass: "Bypass permissions",
+};
+
+/** The mode a Claude Code screen's footer shows (the last lines), or null when it shows no footer. */
+export function autonomyOf(screen: string | null | undefined): Autonomy | null {
+  if (!screen) return null;
+  const tail = screen.trimEnd().split("\n").slice(-6).join("\n");
+  if (/bypass permissions on/i.test(tail)) return "bypass";
+  if (/accept edits on/i.test(tail)) return "edits";
+  if (/plan mode on/i.test(tail)) return "plan";
+  if (/\? for shortcuts|shift\+tab to cycle/i.test(tail)) return "ask";
+  return null;
+}
+
+/** The models the harness's `/model` takes (Claude Code's aliases); none: no menu. */
+export const HARNESS_MODELS: Record<string, string[]> = {
+  claude: ["opus", "sonnet", "haiku"],
+};
+
+/** After a send to another agent: the toast line. */
+export interface SentNote {
+  agent: string;
+  how: "sent" | "queued";
+}
+
+// ------------------------------------------------------------------ Composer
+
 export interface ComposerProps {
+  /** The agent of the view (the default recipient). */
   agent: string;
   harness: string;
-  /** The agent is busy: Stop shows, Enter queues. */
+  /** The view's agent is busy: Stop shows, Enter queues. */
   busy: boolean;
   /** The Terminal tab: the placeholder names ⌘⏎. */
   terminal?: boolean;
@@ -54,16 +120,34 @@ export interface ComposerProps {
   model?: string | null;
   /** 0..1 of the context window. */
   contextUsed?: number | null;
-  /** Tokens used, when the host reports them. */
+  /** Tokens in the context window (team_status `context_tokens`). */
   tokens?: number | null;
+  /** The budget that counts as 100 % (`context_budget`); without it, derived from tokens / used. */
+  budget?: number | null;
   /** A draft to edit (the queued chip's Edit). */
   draft?: () => string | null;
   onDraftTaken?: () => void;
+  /** Sends to the view's agent. */
   send: (text: string) => Promise<"sent" | "queued">;
   typeToTerminal: (text: string) => Promise<void>;
   stop: () => void;
   /** Files under a directory for the `@` picker. */
   files?: (dir: string) => Promise<string[]>;
+  /** The store: turns on the recipient menu (live agents), sends to other agents, the
+   * autonomy picker (the pane's footer) and the recipient's meter. Without it the chip
+   * only names `agent`. */
+  store?: Store;
+  /** The first recipient (default `agent`): "lead" for the Board's ⌘L dock. */
+  recipient?: string;
+  /** "to" before the chip (the Board dock). */
+  prefix?: string;
+  /** The toast's View: open that agent. Without it the toast has no View. */
+  onViewAgent?: (agent: string) => void;
+  /** Esc in an empty composer (the Board dock closes). */
+  onClose?: () => void;
+  /** Focus the input when it mounts (the Board dock). */
+  autoFocus?: boolean;
+  testID?: string;
 }
 
 export function Composer(props: ComposerProps) {
@@ -71,7 +155,20 @@ export function Composer(props: ComposerProps) {
   const sending = signal(false);
   const error = signal<string | null>(null);
   const picks = signal<string[]>([]);
+  // The recipient: the one picked for this view's agent, else the first (a new view agent, as
+  // when the workspace shows another agent, readdresses the draft).
+  const first = () => props.recipient ?? props.agent;
+  const picked = signal<{ base: string; name: string } | null>(null);
+  const to = () => (picked()?.base === first() ? picked()!.name : first());
+  const setTo = (name: string) => picked.set({ base: first(), name });
+  const menuOpen = signal(false);
+  const focused = signal(false);
+  const note = signal<SentNote | null>(null);
+  const switching = signal(false);
+  let input: InputRef | undefined;
   let cmdEnter = false;
+  let noteTimer: ReturnType<typeof setTimeout> | undefined;
+  cleanup(() => noteTimer !== undefined && clearTimeout(noteTimer));
 
   effect(() => {
     const d = props.draft?.();
@@ -81,7 +178,38 @@ export function Composer(props: ComposerProps) {
     }
   });
 
-  // `@query`: files of the query's directory whose name starts with the rest.
+  // ⌘L focuses the input (ignore the value the counter has when it mounts).
+  let seen = untracked(composerFocusRequest);
+  effect(() => {
+    const n = composerFocusRequest();
+    if (n !== seen) {
+      seen = n;
+      input?.focus();
+    }
+  });
+
+  const options = (): RecipientOption[] => (props.store ? recipientsOf(props.store.liveAgentViews(), { leadFirst: props.recipient === "lead" }) : []);
+  const names = () => options().map((o) => o.name);
+  const self = () => to() === props.agent;
+  const target = () => options().find((o) => o.name === to()) ?? null;
+  const view = () => (self() || !props.store ? null : props.store.agentView(to()));
+  const harness = () => target()?.harness ?? (self() ? props.harness : "claude");
+  const busy = () => (self() ? props.busy : !!view()?.busy);
+
+  /** A draft edit: `@agent ` at the start switches the recipient and drops the token. */
+  const edit = (value: string) => {
+    const hit = props.store ? leadingAgent(value, names()) : null;
+    if (hit) setTo(hit.name);
+    draft.set(hit ? hit.rest : value);
+  };
+
+  // `@query`: agents first (a lone `@name` at the start), then files of the query's directory.
+  const agentPicks = () => {
+    const m = /^@([\w.-]*)$/.exec(draft());
+    if (!m || !props.store) return [];
+    const q = m[1].toLowerCase();
+    return names().filter((n) => n.toLowerCase().startsWith(q) && n !== to());
+  };
   effect(() => {
     const q = mentionQuery(draft());
     if (q == null || !props.files) {
@@ -101,7 +229,16 @@ export function Composer(props: ComposerProps) {
 
   const slash = () => {
     const q = slashQuery(draft());
-    return q == null ? [] : (SLASH_COMMANDS[props.harness] ?? SLASH_COMMANDS.claude).filter((c) => c.startsWith(`/${q}`));
+    return q == null ? [] : (SLASH_COMMANDS[harness()] ?? SLASH_COMMANDS.claude).filter((c) => c.startsWith(`/${q}`));
+  };
+
+  /** Types into the recipient's pane (the view's agent through the workspace's path). */
+  const typeTo = (text: string) => (self() || !props.store ? props.typeToTerminal(text) : props.store.typeToPane(to(), text));
+
+  const showNote = (n: SentNote) => {
+    note.set(n);
+    if (noteTimer !== undefined) clearTimeout(noteTimer);
+    noteTimer = setTimeout(() => note.set(null), 6000);
   };
 
   const run = async (fn: () => Promise<unknown>) => {
@@ -117,32 +254,105 @@ export function Composer(props: ComposerProps) {
       sending.set(false);
     }
   };
+  const sendText = async (t: string) => {
+    if (self() || !props.store) return props.send(t);
+    const name = to();
+    const how = await props.store.prompt(name, t);
+    showNote({ agent: name, how });
+    return how;
+  };
   /** ⏎: a slash command goes into the pane; anything else is sent or queued. */
   const submit = () => {
     const t = draft().trim();
     if (!t) return;
     if (cmdEnter) {
       cmdEnter = false;
-      return void run(() => props.typeToTerminal(t));
+      return void run(() => typeTo(t));
     }
-    if (/^\/\S+$/.test(t)) return void run(() => props.typeToTerminal(t));
-    void run(() => props.send(t));
+    if (/^\/\S+$/.test(t)) return void run(() => typeTo(t));
+    void run(() => sendText(t));
   };
   const typeNow = () => {
     const t = draft().trim();
-    if (t) void run(() => props.typeToTerminal(t));
+    if (t) void run(() => typeTo(t));
+  };
+  const pick = (name: string) => {
+    setTo(name);
+    menuOpen.set(false);
+    input?.focus();
+  };
+  /** `@` and attach: start a mention at the end of the draft (the picker opens on it). */
+  const mention = () => {
+    const d = draft();
+    draft.set(d === "" || /\s$/.test(d) ? `${d}@` : `${d} @`);
+    input?.focus();
   };
 
-  const meter = () => contextMeter(props.contextUsed, props.tokens);
+  // Model: the recipient's, else the harness's name ("claude").
+  const model = () => {
+    if (self() && props.model) return props.model;
+    const a = props.store?.agents().find((x) => x.name === to());
+    return typeof a?.model === "string" && a.model ? a.model : harness();
+  };
+  const models = () => HARNESS_MODELS[harness()] ?? [];
+
+  // Autonomy: parsed from the recipient's pane footer (Claude Code only).
+  const pane = () => props.store?.agentView(to())?.pane ?? null;
+  const screen = () => (pane() ? props.store!.paneText()[pane()!] ?? null : null);
+  const autonomy = () => (harness() === "claude" ? autonomyOf(screen()) : null);
+  const setAutonomy = async (want: Autonomy) => {
+    const p = pane();
+    if (!p || !props.store || switching()) return;
+    switching.set(true);
+    error.set(null);
+    try {
+      // shift+tab cycles the modes; re-read the screen after each press, at most one full cycle.
+      for (let i = 0; i < 4 && autonomy() !== want; i++) {
+        await props.store.paneKeys(p, ["shift+tab"]);
+        for (let w = 0; w < 10 && autonomyOf(props.store.paneText()[p]) === autonomyOf(screen()); w++) await sleep(60);
+        await sleep(150);
+      }
+      if (autonomy() !== want) error.set(`${to()} did not switch to ${AUTONOMY_LABEL[want]} (its mode: ${AUTONOMY_LABEL[autonomy() ?? "ask"]})`);
+    } catch (e) {
+      error.set(errorText(e));
+    } finally {
+      switching.set(false);
+    }
+  };
+
+  const meter = () => {
+    if (self()) return composerMeter(props.contextUsed, props.tokens, props.budget ?? ownBudget());
+    const v = view();
+    return v ? composerMeter(null, v.contextTokens, v.contextBudget) : null;
+  };
+  const ownBudget = () => props.store?.agentView(props.agent)?.contextBudget ?? null;
+
   const placeholder = () =>
-    props.terminal
-      ? `Message ${props.agent}…  Enter queues while busy · ⌘⏎ types straight into the terminal`
-      : `Message ${props.agent}…`;
+    props.terminal && self()
+      ? `Message ${to()}…  Enter queues while busy · ⌘⏎ types straight into the terminal`
+      : `Message ${to()}…`;
+  const sendTip = () => (busy() ? "Queue ⏎" : "Send ⏎");
+  const canSend = () => !!draft().trim() && !sending();
 
   return (
-    <View testID="composer" class="gap-1.5">
-      <If when={picks().length > 0 || slash().length > 0}>
+    <View testID={props.testID ?? "composer"} class="gap-1.5">
+      <If when={menuOpen() && props.store}>
+        <RecipientMenu testID="recipient-menu" options={options()} current={to()} onPick={pick} onClose={() => menuOpen.set(false)} />
+      </If>
+      <If when={agentPicks().length > 0 || picks().length > 0 || slash().length > 0}>
         <View testID="composer-picker" class="gap-0.5 rounded-lg border border-border bg-popover p-1">
+          <Each of={agentPicks()}>
+            {(n) => (
+              <BaseButton
+                testID={`composer-pick-agent-${n()}`}
+                accessibilityLabel={`Send to ${n()}`}
+                onPress={() => (draft.set(""), pick(n()))}
+                class="h-7 flex-row items-center gap-2 rounded-md px-2 hover:bg-raised">
+                <Icon name="at-sign" size={13} color="muted-foreground" />
+                <Text class="text-[12.5px] leading-[16px] font-medium text-popover-foreground">{n()}</Text>
+              </BaseButton>
+            )}
+          </Each>
           <Each of={picks().length ? picks() : slash()}>
             {(p) => (
               <BaseButton
@@ -156,7 +366,11 @@ export function Composer(props: ComposerProps) {
           </Each>
         </View>
       </If>
-      <View class={`rounded-xl border border-border bg-surface ${props.mini ? "flex-row items-center gap-2 px-3 py-1.5" : "gap-2 px-3.5 pb-2.5 pt-3"}`}>
+      <View
+        testID="composer-box"
+        onFocusIn={() => focused.set(true)}
+        onFocusOut={() => focused.set(false)}
+        class={`rounded-xl border bg-surface ${focused() ? "border-primary" : "border-border"} ${props.mini ? "flex-row items-center gap-2 px-3 py-1" : "gap-2 px-3.5 pb-2.5 pt-3"}`}>
         <If when={mentionsOf(draft()).length > 0 && !props.mini}>
           <View testID="composer-chips" class="flex-row flex-wrap gap-1">
             <Each of={mentionsOf(draft())}>
@@ -166,56 +380,143 @@ export function Composer(props: ComposerProps) {
         </If>
         <Input
           testID="composer-input"
+          ref={(r: InputRef) => {
+            input = r;
+            if (props.autoFocus) queueMicrotask(() => r.focus());
+          }}
           multiline
           submitBehavior="submit"
           class={`${props.mini ? "flex-1" : "min-h-[22px]"} text-[14px] leading-[20px] text-foreground`}
           placeholder={placeholder()}
           value={draft()}
-          onChange={(e) => draft.set(e.value)}
+          onChange={(e) => edit(e.value)}
           onKeyDown={(e) => {
             if (e.key === "Enter" && (e.modifiers.platform || e.modifiers.control)) cmdEnter = true;
+            if (e.key === "Escape" && !draft() && props.onClose) props.onClose();
           }}
           onSubmit={submit}
         />
         <View class="flex-row items-center gap-2">
           <If when={!props.mini}>
-            <Text class="text-[13px] leading-[16px] text-muted-foreground">@</Text>
-            <If when={props.model}>
-              <Label testID="composer-model" size="sm" tone="muted">{props.model ?? ""}</Label>
+            <RecipientChip
+              testID="composer-recipient"
+              name={to()}
+              harness={harness()}
+              prefix={props.prefix}
+              open={menuOpen()}
+              disabled={!props.store}
+              onPress={() => menuOpen.set(!menuOpen())}
+            />
+            <Tipped text="Mention a file or an agent (@)">
+              <IconButton testID="composer-at" icon="at-sign" label="Mention" tone="muted" size="sm" onPress={mention} />
+            </Tipped>
+            <If when={props.files}>
+              <Tipped text="Attach a project file">
+                <IconButton testID="composer-attach" icon="paperclip" label="Attach a project file" tone="muted" size="sm" onPress={mention} />
+              </Tipped>
+            </If>
+            <If when={models().length > 0} else={<Label testID="composer-model" size="sm" tone="muted">{model()}</Label>}>
+              <Menu
+                testID="composer-model-menu"
+                placement="top"
+                items={models().map((m): MenuEntry => ({ id: m, label: m, checked: model().toLowerCase().includes(m) }))}
+                onSelect={(m) => void run(() => typeTo(`/model ${m}`))}
+                trigger={
+                  <View testID="composer-model" accessibilityLabel={`Model: ${model()}`} class="h-6 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-raised">
+                    <Text class="text-[13px] leading-[16px] text-muted-foreground">{model()}</Text>
+                    <Icon name="chevron-down" size={12} color="muted-foreground" />
+                  </View>
+                }
+              />
+            </If>
+            <If when={autonomy()}>
+              <Menu
+                testID="composer-autonomy-menu"
+                placement="top"
+                items={(Object.keys(AUTONOMY_LABEL) as Autonomy[]).map((a): MenuEntry => ({ id: a, label: AUTONOMY_LABEL[a], checked: a === autonomy() }))}
+                onSelect={(a) => void setAutonomy(a as Autonomy)}
+                trigger={
+                  <View testID="composer-autonomy" accessibilityLabel={`Autonomy: ${AUTONOMY_LABEL[autonomy()!]}`} class="h-6 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-raised">
+                    <Icon name="shield-alert" size={13} color={autonomy() === "bypass" ? "tone-amber" : "muted-foreground"} />
+                    <Text testID="composer-autonomy-label" class="text-[13px] leading-[16px] text-muted-foreground">
+                      {switching() ? "Switching…" : AUTONOMY_LABEL[autonomy()!]}
+                    </Text>
+                    <Icon name="chevron-down" size={12} color="muted-foreground" />
+                  </View>
+                }
+              />
             </If>
             <View class="flex-1" />
             <If when={meter()}>
               <View
                 testID="composer-context"
                 accessibilityLabel={meter()?.tip ?? meter()?.label ?? ""}
-                tooltip={meter()?.tip ? <MeterTip text={meter()!.tip!} /> : undefined}
+                tooltip={meter()?.tip ? <Tip text={meter()!.tip!} mono /> : undefined}
                 class="flex-row items-center gap-2"
               >
                 <View class="h-1 w-14 overflow-hidden rounded-full bg-raised">
                   <View class="h-1 bg-muted-foreground" style={{ width: `${Math.round((meter()?.fill ?? 0) * 100)}%` }} />
                 </View>
-                <Label testID="composer-context-label" size="sm" tone="faint">{meter()?.label ?? ""}</Label>
+                <Text testID="composer-context-label" class="font-mono text-[12px] leading-[16px] text-faint">{meter()?.label ?? ""}</Text>
               </View>
             </If>
           </If>
-          <If when={props.terminal && draft().trim()}>
+          <If when={props.terminal && self() && draft().trim()}>
             <ActionButton testID="composer-type" label="Type" trailing="⌘⏎" kind="ghost" size="sm" onPress={typeNow} />
           </If>
-          <If when={props.busy}>
-            <ActionButton testID="composer-stop" label="Stop" trailing="esc" kind="neutral" size="sm" onPress={props.stop} />
+          <If when={busy()}>
+            <BaseButton
+              testID="composer-stop"
+              accessibilityLabel={`Stop ${to()}`}
+              onPress={() => (self() || !props.store ? props.stop() : void props.store.stopAgent(to()).catch((e) => error.set(errorText(e))))}
+              class="h-[26px] flex-row items-center gap-1.5 rounded-md border border-border px-2 hover:bg-raised">
+              <Icon name="square" size={12} color="foreground" />
+              <Text class="text-[12.5px] leading-[16px] font-medium text-foreground">Stop</Text>
+              <If when={!props.mini}>
+                <Text class="rounded-[4px] bg-raised px-1 font-mono text-[10.5px] leading-[14px] text-muted-foreground">esc</Text>
+              </If>
+            </BaseButton>
           </If>
-          <ActionButton
-            testID="composer-send"
-            label={props.busy ? "Queue" : "Send"}
-            trailing="⏎"
-            kind="primary"
-            size="sm"
-            busy={sending()}
-            disabled={!draft().trim()}
-            onPress={submit}
-          />
+          <If
+            when={!props.mini}
+            else={
+              <BaseButton
+                testID="composer-send"
+                accessibilityLabel={sendTip()}
+                disabled={!canSend()}
+                busy={sending()}
+                onPress={submit}
+                class={`h-[26px] flex-row items-center rounded-md border border-border px-2 hover:bg-raised ${canSend() ? "" : "opacity-50"}`}>
+                <Text class="text-[12.5px] leading-[16px] font-medium text-foreground">{sendTip()}</Text>
+              </BaseButton>
+            }>
+            <BaseButton
+              testID="composer-send"
+              accessibilityLabel={sendTip()}
+              disabled={!canSend()}
+              busy={sending()}
+              tooltip={<Tip text={sendTip()} />}
+              onPress={submit}
+              class={`h-7 w-7 items-center justify-center rounded-full ${canSend() ? "bg-primary hover:opacity-90" : "bg-raised"}`}>
+              <Icon name="arrow-up" size={15} strokeWidth={2.25} color={canSend() ? "primary-foreground" : "muted-foreground"} />
+            </BaseButton>
+          </If>
         </View>
       </View>
+      <If when={note()}>
+        <View testID="composer-sent" class="h-8 flex-row items-center gap-2 self-start rounded-lg border border-border bg-popover px-3">
+          <Icon name="circle-check" size={14} color="tone-green" />
+          <Text testID="composer-sent-text" class="text-[12.5px] leading-[16px] text-popover-foreground">
+            {note()!.how === "queued" ? `Queued for ${note()!.agent}` : `Sent to ${note()!.agent}`}
+          </Text>
+          <If when={props.onViewAgent}>
+            <BaseButton testID="composer-sent-view" accessibilityLabel={`View ${note()!.agent}`} onPress={() => props.onViewAgent!(note()!.agent)} class="rounded-md px-1 hover:bg-raised">
+              <Text class="text-[12.5px] leading-[16px] font-medium text-tone-blue">View</Text>
+            </BaseButton>
+          </If>
+          <IconButton testID="composer-sent-close" icon="x" label="Dismiss" tone="muted" size="sm" onPress={() => note.set(null)} />
+        </View>
+      </If>
       <If when={error()}>
         <Label testID="composer-error" size="sm" tone="red">{`✖ ${error()}`}</Label>
       </If>
@@ -223,11 +524,17 @@ export function Composer(props: ComposerProps) {
   );
 }
 
-/** The meter's tooltip past 100 %: the host's raw numbers. */
-function MeterTip(props: { text: string }) {
+const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+
+/** A hover tooltip around a control. */
+function Tipped(props: { text: string; children: JSX.Element }) {
+  return <View tooltip={<Tip text={props.text} />}>{props.children}</View>;
+}
+
+function Tip(props: { text: string; mono?: boolean }) {
   return (
     <View class="rounded-sm border border-border bg-popover px-2 py-1">
-      <Text class="font-mono text-[11px] leading-[14px] text-popover-foreground">{props.text}</Text>
+      <Text class={`${props.mono ? "font-mono" : ""} text-[11px] leading-[14px] text-popover-foreground`}>{props.text}</Text>
     </View>
   );
 }

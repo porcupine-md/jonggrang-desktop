@@ -66,6 +66,8 @@ export function keymap(): KeymapEntry[] {
     { id: "palette", group: "Navigate", action: "Palette", keys: [L(S.palette())], bound: true },
     { id: "new-task", group: "Board", action: "New task (to the lead)", keys: ["N"], bound: false },
     { id: "filter", group: "Board", action: "Filter tasks", keys: ["/"], bound: false },
+    { id: "open-drawer", group: "Board", action: "Open the task drawer", keys: [L("enter")], bound: false },
+    { id: "message-lead", group: "Board", action: "Message the lead", keys: [L(S.focusComposer())], bound: true },
     { id: "close-drawer", group: "Board", action: "Close the drawer", keys: [L("escape")], bound: false },
     { id: "tabs", group: "Agent", action: "Conversation / Terminal", keys: [L("mod+j"), L("mod+t")], bound: false },
     { id: "composer", group: "Agent", action: "Focus the composer", keys: [L(S.focusComposer())], bound: true },
@@ -90,8 +92,11 @@ export function keymap(): KeymapEntry[] {
 }
 
 /**
- * ⌘L: a screen with a composer focuses it when this changes (the agent workspace; on the Board,
- * the lead composer). The value is a counter; react to changes, not to the value.
+ * ⌘L: a screen with a composer focuses it when this changes. The agent workspace's Composer
+ * focuses its input by itself. The Board opens its docked composer to the lead
+ * (`<Composer recipient="lead" prefix="to" autoFocus onClose={…} />` from screens/agent) and closes
+ * it on Esc. The value is a counter: react to changes, not to the value, and ignore the value it
+ * has when the screen mounts.
  */
 export const composerFocusRequest = signal(0);
 export const requestComposerFocus = () => composerFocusRequest.set(composerFocusRequest() + 1);

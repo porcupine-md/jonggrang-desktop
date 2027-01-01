@@ -1,0 +1,157 @@
+// The composer's recipient (design/v5-GAPS.md §11): the chip "to ◉ worker-2 ⌄"
+// at the left of the toolbar and its menu of live agents (harness, name,
+// role · task, state pill, ⌘-number), "lead" first on the Board, type to
+// filter. The Board's empty box and its ⌘L dock (C4) use the same pieces.
+// Plain props: the Composer maps the store's agent views with recipientsOf.
+import { platform, signal, Text, View } from "nsh";
+import { Button as BaseButton, Input } from "nsh/base";
+import type { AgentView } from "../../store";
+import { HarnessIcon, Icon, KeyChip, StatePill, type PillState } from "../../ui";
+
+/** One agent the composer can address. */
+export interface RecipientOption {
+  name: string;
+  harness: string;
+  role: string | null;
+  /** The task id it works on, if any. */
+  task: string | null;
+  state: PillState;
+}
+
+/** The live agents as recipients; `leadFirst` (the Board) puts the lead on top. Gone agents are left out. */
+export function recipientsOf(views: readonly AgentView[], opts: { leadFirst?: boolean } = {}): RecipientOption[] {
+  const out = views.map(
+    (v): RecipientOption => ({ name: v.name, harness: v.harness, role: v.role, task: v.task?.id ?? null, state: v.state as PillState }),
+  );
+  if (!opts.leadFirst) return out;
+  const lead = out.filter((o) => o.role === "lead");
+  return [...lead, ...out.filter((o) => o.role !== "lead")];
+}
+
+/** The options whose name, role or task contains `query` (case ignored). */
+export function filterRecipients(options: readonly RecipientOption[], query: string): RecipientOption[] {
+  const q = query.trim().toLowerCase().replace(/^@/, "");
+  if (!q) return [...options];
+  return options.filter((o) => [o.name, o.role ?? "", o.task ?? ""].some((s) => s.toLowerCase().includes(q)));
+}
+
+/**
+ * `@agent` at the start of the draft: the agent it names and the text without it, or null.
+ * Only a known agent counts (`@src/x.ts` stays a file mention); the match ignores case.
+ */
+export function leadingAgent(draft: string, names: readonly string[]): { name: string; rest: string } | null {
+  const m = /^@([\w.-]+)(\s+|$)/.exec(draft);
+  if (!m || !m[2]) return null; // still typing the name: wait for the space
+  const name = names.find((n) => n.toLowerCase() === m[1].toLowerCase());
+  return name ? { name, rest: draft.slice(m[0].length) } : null;
+}
+
+/** "role · task" under a recipient's name (workers: the task alone). */
+export const recipientDetail = (o: RecipientOption): string =>
+  [o.role && o.role !== "worker" ? o.role : null, o.task].filter(Boolean).join(" · ");
+
+export interface RecipientChipProps {
+  /** The addressed agent's name. */
+  name: string;
+  harness: string;
+  /** "to" before the chip (the Board dock and empty box). */
+  prefix?: string;
+  open?: boolean;
+  disabled?: boolean;
+  onPress?: () => void;
+  testID?: string;
+}
+
+/** The chip: harness icon 14 + name + chevron, raised, h-24, radius 6. */
+export function RecipientChip(props: RecipientChipProps) {
+  const id = () => props.testID ?? "recipient";
+  return (
+    <View class="shrink-0 flex-row items-center gap-1.5">
+      <If when={props.prefix}>
+        <Text class="text-[12.5px] leading-[16px] text-muted-foreground">{props.prefix!}</Text>
+      </If>
+      <BaseButton
+        testID={id()}
+        accessibilityLabel={`Recipient: ${props.name}`}
+        disabled={props.disabled}
+        selected={props.open}
+        onPress={props.onPress}
+        tooltip={props.disabled ? undefined : <Tip text="Choose who gets this message" />}
+        class="h-6 flex-row items-center gap-1.5 rounded-md bg-raised px-2 hover:bg-surface1 selected:bg-surface1">
+        <HarnessIcon harness={props.harness} size={16} />
+        <Text testID={`${id()}-name`} class="text-[12.5px] leading-[16px] font-medium text-strong">{props.name}</Text>
+        <If when={!props.disabled}>
+          <Icon name="chevron-down" size={12} color="muted-foreground" />
+        </If>
+      </BaseButton>
+    </View>
+  );
+}
+
+export interface RecipientMenuProps {
+  options: RecipientOption[];
+  /** The addressed agent (checked in the list). */
+  current: string;
+  onPick: (name: string) => void;
+  onClose: () => void;
+  testID?: string;
+}
+
+/** The menu: a filter field over the agents; ⏎ picks the first match, Esc closes. */
+export function RecipientMenu(props: RecipientMenuProps) {
+  const id = () => props.testID ?? "recipient-menu";
+  const query = signal("");
+  const shown = () => filterRecipients(props.options, query());
+  return (
+    <View testID={id()} class="gap-0.5 rounded-lg border border-border bg-popover p-1">
+      <Input
+        testID={`${id()}-filter`}
+        class="h-7 rounded-md px-2 text-[13px] leading-[18px] text-popover-foreground"
+        placeholder="Send to…"
+        value={query()}
+        onChange={(e) => query.set(e.value)}
+        onSubmit={() => {
+          const first = shown()[0];
+          if (first) props.onPick(first.name);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === "Escape") return props.onClose();
+          // ⌘1…⌘6 picks a row (the numbers the rows show).
+          const n = Number(e.key);
+          if ((e.modifiers.platform || e.modifiers.control) && n >= 1 && n <= 6 && shown()[n - 1]) props.onPick(shown()[n - 1].name);
+        }}
+      />
+      <If when={shown().length === 0}>
+        <Text testID={`${id()}-empty`} class="px-2 py-1 text-[12.5px] leading-[16px] text-muted-foreground">No agent matches</Text>
+      </If>
+      <Each of={shown()}>
+        {(o, i) => (
+          <BaseButton
+            testID={`${id()}-${o().name}`}
+            accessibilityLabel={`Send to ${o().name}`}
+            selected={o().name === props.current}
+            onPress={() => props.onPick(o().name)}
+            class="h-8 flex-row items-center gap-2 rounded-md px-2 hover:bg-raised selected:bg-raised">
+            <HarnessIcon harness={o().harness} size={16} />
+            <Text class="text-[13px] leading-[18px] font-medium text-popover-foreground">{o().name}</Text>
+            <Text class="flex-1 text-[12px] leading-[16px] text-muted-foreground line-clamp-1">{recipientDetail(o())}</Text>
+            <StatePill state={o().state} />
+            <If when={i() < 6}>
+              <KeyChip keys={`${modKey()}${i() + 1}`} />
+            </If>
+          </BaseButton>
+        )}
+      </Each>
+    </View>
+  );
+}
+
+const modKey = () => (platform.os === "macos" || platform.os === "ios" ? "⌘" : "Ctrl+");
+
+function Tip(props: { text: string }) {
+  return (
+    <View class="rounded-sm border border-border bg-popover px-2 py-1">
+      <Text class="text-[11.5px] leading-[14px] text-popover-foreground">{props.text}</Text>
+    </View>
+  );
+}

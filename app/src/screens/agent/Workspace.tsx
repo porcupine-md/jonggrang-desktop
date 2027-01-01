@@ -207,6 +207,11 @@ export function AgentPanel(props: PanelProps) {
         typeToTerminal={typeToTerminal}
         stop={() => void s.stopAgent(name()).catch(() => undefined)}
         files={files}
+        store={s}
+        onViewAgent={(n) => {
+          const base = props.item.kind === "agent" ? props.item : null;
+          props.shell.open({ kind: "agent", name: n, project: base?.project ?? null, machine: base?.machine ?? null });
+        }}
       />
     </If>
   );
