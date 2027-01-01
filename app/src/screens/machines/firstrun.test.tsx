@@ -1,7 +1,7 @@
 // First run / connect (v4 §3.6): the checklist model, and the screen over the mock store (firstrun.entry.tsx).
 import { expect, open, test } from "nsh/test";
 import type { ConnState, Machine, Project } from "../../store";
-import { canOpen, checklist, defaultProject, jonggrangDetail, lastUsed, loginFix, partialFailures, pickerProjects, relaunchCheck, teamHarnesses, type CheckInput, type LastOpened } from "../firstrun";
+import { canOpen, checklist, defaultProject, harnessLogins, jonggrangDetail, lastUsed, loginFix, partialFailures, pickerProjects, relaunchCheck, shortPath, teamHarnesses, type CheckInput, type LastOpened } from "../firstrun";
 
 const ENTRY = "./firstrun.entry.tsx";
 const joined = (app: { texts(s?: string | null): string[] }, sel: string) => app.texts(sel).join(" ");
@@ -120,6 +120,8 @@ test("desktop first run: this computer by default, no jonggrang → install fix;
   expect(joined(app, "id:firstrun-step-project-detail")).toBe("app");
   await app.waitFor("id:firstrun-project-app-count");
   expect(joined(app, "id:firstrun-project-app-count")).toContain("agents");
+  // Paths are home-relative (v5 §7).
+  expect(joined(app, "id:firstrun-project-app-path")).toBe("~/code/app");
   // Agent logins: the harnesses of the team, sign-in unknown (API gap), with the login command.
   await app.waitFor("id:firstrun-login-claude");
   expect(joined(app, "id:firstrun-login-claude")).toContain("sign-in unknown");
@@ -138,8 +140,8 @@ test("desktop first run: SSH tile shows the ssh form; a missing jonggrang on the
   await app.type("id:ssh-target", "me@nojg");
   await app.press("id:ssh-connect");
   await app.waitFor("id:firstrun-step-jonggrang-fix");
-  expect(joined(app, "id:firstrun-step-reachable-glyph")).toBe("✓");
-  expect(joined(app, "id:firstrun-step-jonggrang-glyph")).toBe("✗");
+  expect(app.shows("id:firstrun-step-reachable-glyph-circle-check")).toBe(true);
+  expect(app.shows("id:firstrun-step-jonggrang-glyph-circle-x")).toBe(true);
   expect(joined(app, "id:firstrun-checks-host")).toContain("me@nojg");
   // Another host brings the form back.
   await app.press("id:firstrun-ssh-change");
@@ -218,4 +220,18 @@ test("desktop first run: a host with 22 projects shows 5, then Show all 22 with 
   await app.press("id:firstrun-project-less");
   expect(app.shows("id:firstrun-project-more")).toBe(true);
   expect(app.shows("id:firstrun-project-svc-07")).toBe(true);
+});
+
+test("model: home-relative project paths and harness_status sign-ins (v5 §7)", () => {
+  expect(shortPath("/home/me/code/app")).toBe("~/code/app");
+  expect(shortPath("/Users/me/code/app", "main")).toBe("~/code/app · main");
+  expect(shortPath("/root")).toBe("~");
+  expect(shortPath("/srv/app")).toBe("/srv/app");
+  const status = [
+    { harness: "claude", installed: true, logged_in: true as const },
+    { harness: "pi", installed: true, logged_in: false as const },
+    { harness: "codex", installed: false, logged_in: "unknown" as const },
+  ];
+  expect(harnessLogins(["claude", "pi", "codex", "gemini"], status).map((l) => l.state)).toEqual(["ok", "logged_out", "missing", "unknown"]);
+  expect(harnessLogins(["claude"], null)).toEqual([{ harness: "claude", state: "unknown" }]);
 });

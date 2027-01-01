@@ -83,7 +83,7 @@ export function GoToAnything(props: GoToAnythingProps) {
             phone() ? undefined : (
               <View testID="goto-shortcuts" role="button" accessibilityLabel="All shortcuts" onPress={() => props.controller.openShortcuts()}>
                 <View class="flex-row items-center gap-1">
-                  <Label size="sm" tone="muted">Shortcuts</Label>
+                  <Label size="sm" tone="muted">All shortcuts</Label>
                   <KeyHint label={sheetKey()} />
                 </View>
               </View>

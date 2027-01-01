@@ -6,7 +6,7 @@
 import { cleanup, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { Input } from "nsh/base";
 import type { AttentionItem, GateLog, Store } from "../../store";
-import { ActionButton, Banner, HarnessIcon, Label, Pill } from "../../ui";
+import { ActionButton, Banner, HarnessIcon, Icon, KeyChip, Label, Pill, type IconName } from "../../ui";
 import type { ScreenProps, ShellApi } from "../types";
 import {
   SECTION_LABEL,
@@ -103,8 +103,31 @@ function TaskChip(props: { it: AttentionItem }) {
 }
 
 /** A button with its key cap ("Allow once 1", "Deny esc"). */
-function KeyButton(props: { label: string; hint?: string; kind?: "attention" | "neutral" | "primary" | "ghost"; onPress: () => void; disabled?: boolean; testID?: string }) {
-  return <ActionButton testID={props.testID} label={props.label} trailing={props.hint ? ` ${props.hint}` : undefined} kind={props.kind ?? "neutral"} size="md" disabled={props.disabled} onPress={props.onPress} />;
+function KeyButton(props: {
+  label: string;
+  hint?: string;
+  icon?: IconName;
+  kind?: "attention" | "neutral" | "primary" | "ghost" | "outline" | "danger";
+  onPress: () => void;
+  disabled?: boolean;
+  testID?: string;
+}) {
+  return <ActionButton testID={props.testID} label={props.label} icon={props.icon} keyHint={props.hint} kind={props.kind ?? "neutral"} size="md" disabled={props.disabled} onPress={props.onPress} />;
+}
+
+/** "Open agent" with the arrow-up-right icon (v5 §6). */
+function OpenAgent(props: { c: Ctx; it: AttentionItem; testID?: string }) {
+  return <ActionButton testID={props.testID} label="Open agent" icon="arrow-up-right" kind="ghost" size="md" onPress={() => openAgent(props.c, props.it)} />;
+}
+
+/** A small icon + label line ("circle-check gate passed"). */
+function IconLine(props: { icon: IconName; text: string; tone: "green" | "muted"; testID?: string }) {
+  return (
+    <View testID={props.testID} accessibilityLabel={props.text} class="flex-row items-center gap-1.5">
+      <Icon name={props.icon} size={14} tone={props.tone} />
+      <Label size="sm" tone={props.tone}>{props.text}</Label>
+    </View>
+  );
 }
 
 function MonoBlock(props: { children: any; testID?: string }) {
@@ -130,10 +153,22 @@ function PermissionBody(props: { c: Ctx; it: AttentionItem }) {
         </If>
       </MonoBlock>
       <View class="flex-row flex-wrap items-center gap-2">
-        <ActionButton testID={`${tid()}-open`} label="Open agent" trailing=" ↗" kind="ghost" size="md" onPress={() => openAgent(props.c, props.it)} />
+        <OpenAgent testID={`${tid()}-open`} c={props.c} it={props.it} />
         <View class="flex-1" />
         <If when={props.c.store.canAct()}>
-          <Each of={buttons()} key={(b) => b.key}>
+          <Each of={buttons().filter((b) => b.kind === "danger")} key={(b) => b.key}>
+            {(b) => (
+              <KeyButton
+                testID={`${tid()}-key-${b().hint}`}
+                label={b().label}
+                hint={b().hint}
+                kind={b().kind}
+                onPress={() => run(props.c, props.c.store.approve(props.it.agent!, b().key))}
+              />
+            )}
+          </Each>
+          <View class="w-3" />
+          <Each of={buttons().filter((b) => b.kind !== "danger")} key={(b) => b.key}>
             {(b) => (
               <KeyButton
                 testID={`${tid()}-key-${b().hint}`}
@@ -197,7 +232,7 @@ function ConfirmBody(props: { c: Ctx; it: AttentionItem }) {
       <Label testID={`${itemTestId(props.it)}-confirm`} class="flex-1" tone="muted">
         {`Confirm ${cf().tool}${cf().why ? ` (${cf().why})` : ""} in candi on ${host()}${cf().client ? ` · from ${cf().client}` : ""}`}
       </Label>
-      <ActionButton label="Open agent" trailing=" ↗" kind="ghost" size="md" onPress={() => openAgent(props.c, props.it)} />
+      <OpenAgent c={props.c} it={props.it} />
     </View>
   );
 }
@@ -212,7 +247,7 @@ function LeaseBody(props: { c: Ctx; it: AttentionItem }) {
           <Label size="sm" tone="muted">{l().reason!}</Label>
         </If>
       </View>
-      <ActionButton label="Open agent" trailing=" ↗" kind="ghost" size="md" onPress={() => openAgent(props.c, props.it)} />
+      <OpenAgent c={props.c} it={props.it} />
     </View>
   );
 }
@@ -227,12 +262,12 @@ function ReviewBody(props: { c: Ctx; it: AttentionItem }) {
   };
   return (
     <View class="flex-row flex-wrap items-center gap-3">
-      <Label testID={`${tid()}-gate`} size="sm" tone="green">✓ gate passed</Label>
+      <IconLine testID={`${tid()}-gate`} icon="circle-check" text="gate passed" tone="green" />
       <If when={commit()}>
         <Mono text={commit()} tone="muted" />
       </If>
       <Each of={others()}>
-        {(o) => <Label size="sm" tone="muted">{`✓ ${o()}`}</Label>}
+        {(o) => <IconLine icon="check" text={o()} tone="muted" />}
       </Each>
       <View class="flex-1" />
       <KeyButton testID={`${tid()}-open`} label="Open review" hint="⏎" onPress={() => openItem(props.c, props.it)} />
@@ -290,16 +325,16 @@ function FailedBody(props: { c: Ctx; it: AttentionItem; failure: () => GateFailu
           {task() ? (props.missing() ? "Task is in review, leases released · no gate log" : "Task is in review, leases released") : (props.it.verb ?? "")}
         </Label>
         <If when={props.full()}>
-          <ActionButton testID={`${tid()}-gatelog`} label={showLog() ? "Hide log" : "Gate log"} kind="ghost" size="md" onPress={() => showLog.set(!showLog())} />
+          <ActionButton testID={`${tid()}-gatelog`} label={showLog() ? "Hide log" : "Gate log"} icon="file-text" kind="ghost" size="md" onPress={() => showLog.set(!showLog())} />
         </If>
         <If when={!task()}>
-          <ActionButton label="Open agent" trailing=" ↗" kind="ghost" size="md" onPress={() => openAgent(props.c, props.it)} />
+          <OpenAgent c={props.c} it={props.it} />
         </If>
         <If when={props.c.store.canAct() && task()}>
           <KeyButton testID={`${tid()}-retry`} label="Retry" hint="R" onPress={() => run(props.c, props.c.store.taskRetry(task()!.id))} />
         </If>
         <If when={props.c.store.canAct() && props.it.agent && task()}>
-          <ActionButton testID={`${tid()}-send`} label={`Send failure to ${props.it.agent}`} kind="primary" size="md" onPress={sendFailure} />
+          <ActionButton testID={`${tid()}-send`} label={`Send failure to ${props.it.agent}`} icon="send" kind="primary" size="md" onPress={sendFailure} />
         </If>
       </View>
     </View>
@@ -374,7 +409,7 @@ function DoneRow(props: { c: Ctx; it: AttentionItem; focused: boolean; now: numb
       }}
       class={`h-10 flex-row items-center gap-2.5 rounded-[8px] border-[1.5px] bg-surface px-3.5 ${props.focused ? "border-tone-blue" : "border-transparent"}`}
     >
-      <Text class="font-sans text-[13px] text-tone-green">✓</Text>
+      <Icon testID={`${itemTestId(it())}-check`} name="circle-check" size={16} tone="green" />
       <If when={it().task}>
         <Mono text={it().task!.id} tone="muted" />
         <Label class="flex-1" tone="strong" truncate>{it().task!.title}</Label>
@@ -424,20 +459,11 @@ function HintBar() {
   return (
     <View testID="inbox-hints" class="hidden h-9 flex-row items-center gap-4 border-t border-hairline px-6 md:flex">
       <Each of={HINTS}>
-        {(h) => (
-          <View class="flex-row items-center gap-1.5">
-            <View class="h-[18px] items-center justify-center rounded-[4px] bg-raised px-1.5">
-              <Mono text={h()[0]} tone="muted" />
-            </View>
-            <Label size="sm" tone="muted">{h()[1]}</Label>
-          </View>
-        )}
+        {(h) => <KeyChip keys={h()[0]} label={h()[1]} />}
       </Each>
       <View class="flex-1" />
       <Label size="sm" tone="muted">Next needs-you item from anywhere</Label>
-      <View class="h-[18px] items-center justify-center rounded-[4px] bg-raised px-1.5">
-        <Mono text="⌥⌘A" tone="muted" />
-      </View>
+      <KeyChip keys="⌥⌘A" />
     </View>
   );
 }
@@ -534,7 +560,7 @@ export function InboxScreen(props: ScreenProps) {
         <Label testID="inbox-title" size="lg" tone="strong">Inbox</Label>
         <Label testID="inbox-subtitle" class="flex-1" size="sm" tone="muted" truncate>{headerLine(counts())}</Label>
         <SegmentTabs value={segment()} counts={counts()} onChange={(s) => segment.set(s)} />
-        <ActionButton testID="inbox-mark-all" label="✓ Mark all read" kind="ghost" size="md" disabled={counts().done === 0} onPress={markAll} />
+        <ActionButton testID="inbox-mark-all" label="Mark all read" icon="check-check" kind="ghost" size="md" disabled={counts().done === 0} onPress={markAll} />
       </View>
       <If when={error()}>
         <View class="px-5 pt-3">

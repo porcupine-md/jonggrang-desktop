@@ -58,9 +58,10 @@ function SheetPanel(props: { keymap: readonly KeymapRow[]; onClose: () => void }
                       </View>
                       <Each of={g().rows}>
                         {(r) => (
-                          <View testID={`shortcut-${r().id}`} class="h-7 flex-row items-center gap-2 border-b border-hairline">
-                            <Label class="flex-1" truncate>{r().action}</Label>
-                            <View class="flex-row items-center gap-1">
+                          <View testID={`shortcut-${r().id}`} class="min-h-7 flex-row items-center gap-2 border-b border-hairline py-1">
+                            {/* v5 §10: the label wraps instead of truncating (Linux Ctrl chips are wide). */}
+                            <Label testID={`shortcut-${r().id}-label`} class="flex-1">{r().action}</Label>
+                            <View class="shrink-0 flex-row items-center gap-1">
                               <Each of={[...r().keys]}>
                                 {(k) => (
                                   <If when={k() !== "…"} else={<Text class="font-mono text-[11px] leading-[14px] text-faint">…</Text>}>

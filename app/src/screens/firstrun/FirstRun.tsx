@@ -12,13 +12,13 @@ import { cleanup, Clipboard, computed, effect, Scroll, signal, Text, untracked, 
 import { Button as BaseButton, Input } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import type { Machine, Project, Store } from "../../store";
-import { ActionButton, HarnessIcon, Icon, type IconName, Label, LetterAvatar, Mono, V3_RADIUS, type V3Tone } from "../../ui";
+import { ActionButton, HarnessIcon, Icon, type IconName, Label, LetterAvatar, Mono, Spinner, V3_RADIUS, type V3Tone } from "../../ui";
 import type { NavItem, ShellApi } from "../types";
 import { SshSetup } from "../machines/AddMachine";
 import { machineConn, machineKind, machineSlug, machineTarget, sortMachines, transportTag } from "../machines/model";
 import { Pairing } from "../machines/Pairing";
 import { ServerIcon } from "../machines/parts";
-import { canOpen, checklist, defaultProject, hostLabel, lastUsed, partialFailures, pickerProjects, PICKER_CAP, stepGlyph, teamHarnesses, type CheckInput, type Choice, type HarnessLogin, type Step, type StepState } from "./model";
+import { canOpen, checklist, defaultProject, hostLabel, harnessLogins, lastUsed, partialFailures, pickerProjects, PICKER_CAP, shortPath, stepIcon, teamHarnesses, type CheckInput, type Choice, type HarnessLogin, type Step, type StepState } from "./model";
 
 export interface FirstRunProps {
   store: Store;
@@ -38,9 +38,9 @@ export interface FirstRunProps {
 }
 
 const TILES: { id: Choice; title: string; sub: string; icon: IconName }[] = [
-  { id: "local", title: "Use this computer", sub: "Local socket, no setup", icon: "home" },
+  { id: "local", title: "Use this computer", sub: "Local socket, no setup", icon: "laptop" },
   { id: "ssh", title: "SSH", sub: "user@host", icon: "terminal" },
-  { id: "pair", title: "Pair", sub: "QR, ticket or URI", icon: "grid" },
+  { id: "pair", title: "Pair", sub: "QR, ticket or URI", icon: "qr-code" },
 ];
 
 const STEP_TONE: Record<StepState, V3Tone> = { ok: "green", running: "blue", pending: "faint", warn: "amber", error: "red" };
@@ -159,6 +159,7 @@ export function FirstRun(props: FirstRunProps) {
     if (online()) {
       void store.refreshMachines();
       void store.refreshAll().then(() => store.refreshProjectTeams(true));
+      void store.refreshHarnesses().catch(() => {});
       void readHost();
     } else dial(m, true);
   };
@@ -179,8 +180,8 @@ export function FirstRun(props: FirstRunProps) {
     const team = store.currentProject() === p && store.board() ? store.agents() : (store.projectTeams()[p]?.agents ?? []);
     return teamHarnesses(team as { harness?: string | null; kind?: string | null }[]);
   });
-  // The host cannot report sign-ins yet (API gap: agent logins): every harness is "unknown".
-  const logins = computed<HarnessLogin[]>(() => harnesses().map((h) => ({ harness: h, state: "unknown" })));
+  // harness_status (0.50) reports installed / logged in; an older host leaves every harness "unknown".
+  const logins = computed<HarnessLogin[]>(() => harnessLogins(harnesses(), online() ? store.harnesses() : null));
 
   const input = computed<CheckInput>(() => ({
     machine: target(),
@@ -256,7 +257,7 @@ export function FirstRun(props: FirstRunProps) {
       }}
     >
       <Scroll class="flex-1">
-        <View class="w-full max-w-[600px] flex-col gap-4 self-center px-4 pb-10 pt-16">
+        <View class="w-full max-w-[600px] flex-col gap-4 self-center px-4 pb-10 pt-16 lg:pt-[120px]">
           <View class="flex-col items-center gap-1.5">
             <Label testID="firstrun-title" size="xl" tone="strong">Connect a machine</Label>
             <Label testID="firstrun-intro" size="sm" tone="muted">jonggrang runs your agents on a machine. Pick where, and we'll check it step by step.</Label>
@@ -291,7 +292,7 @@ export function FirstRun(props: FirstRunProps) {
 
             <If when={props.notice && !showSshForm() && !showPairing()}>
               <View testID="firstrun-notice" class={`flex-row items-center gap-2 bg-tone-amber-bg px-3 py-2 ${V3_RADIUS.row}`}>
-                <Text class="font-sans text-[13px] leading-[16px] text-tone-amber">⚠</Text>
+                <Icon name="circle-alert" size={14} tone="amber" />
                 <Label size="sm" tone="amber" class="flex-1">{`Couldn't reopen your last project. ${props.notice ?? ""}`}</Label>
               </View>
             </If>
@@ -305,7 +306,7 @@ export function FirstRun(props: FirstRunProps) {
                   <If when={choice() === "ssh" && target()}>
                     <ActionButton testID="firstrun-ssh-change" label="Other host…" kind="ghost" size="sm" onPress={() => sshForm.set(true)} />
                   </If>
-                  <ActionButton testID="firstrun-recheck" label="↻ Re-check" kind="ghost" size="sm" onPress={recheck} />
+                  <ActionButton testID="firstrun-recheck" label="Re-check" icon="refresh" kind="ghost" size="sm" onPress={recheck} />
                 </View>
                 <Each of={steps()} key={(s) => s.id}>
                   {(s) => (
@@ -412,26 +413,20 @@ function Tile(props: { id: Choice; title: string; sub: string; icon: IconName; a
   );
 }
 
-/** The glyph of a step: ✓ / spinner / ◯ / ⚠ / ✗, coloured. */
+/** The mark of a step: circle-check / spinner / circle-dashed / circle-alert / circle-x, coloured
+ * (v5 §7). The accessible name is the state. */
 function StepGlyph(props: { state: StepState; testID?: string }) {
   return (
     <View testID={props.testID} accessibilityLabel={props.state} class="h-5 w-5 items-center justify-center">
       <If
         when={props.state === "running"}
-        else={<Text class={`font-sans text-[13px] leading-[16px] ${toneClass(STEP_TONE[props.state])}`}>{stepGlyph(props.state)}</Text>}
+        else={<Icon testID={props.testID ? `${props.testID}-${stepIcon(props.state)}` : undefined} name={stepIcon(props.state)} size={16} tone={STEP_TONE[props.state]} />}
       >
-        <View
-          testID={props.testID ? `${props.testID}-spinner` : undefined}
-          class="h-[12px] w-[12px] rounded-full border-[1.5px] border-tone-blue/25 border-t-tone-blue"
-          style={{ animationName: "spin", animationDuration: 900, animationIterationCount: "infinite", animationTimingFunction: "linear", animationFrameRate: 30 }}
-        />
+        <Spinner testID={props.testID ? `${props.testID}-spinner` : undefined} size={12} label="" />
       </If>
     </View>
   );
 }
-
-const toneClass = (t: V3Tone) =>
-  ({ green: "text-tone-green", blue: "text-tone-blue", faint: "text-faint", amber: "text-tone-amber", red: "text-tone-red" } as Record<string, string>)[t] ?? "text-foreground";
 
 /** One check: glyph, title, detail; then its line, the fix box and any inline content. */
 function StepRow(props: {
@@ -472,9 +467,9 @@ function StepRow(props: {
           <Mono testID={`${id()}-fix-cmd`} size="sm" tone="text" class="flex-1" truncate>
             {`$ ${s().fix}${s().fixNote ? `    ${s().fixNote}` : ""}`}
           </Mono>
-          <ActionButton testID={`${id()}-copy`} label={props.copied ? "Copied" : "Copy"} kind="neutral" size="sm" onPress={() => props.onCopy(s().fix!)} />
+          <ActionButton testID={`${id()}-copy`} label={props.copied ? "Copied" : "Copy"} icon={props.copied ? "check" : "copy"} kind="neutral" size="sm" onPress={() => props.onCopy(s().fix!)} />
           <If when={props.onRun}>
-            <ActionButton testID={`${id()}-run`} label="Run in terminal" kind="neutral" size="sm" onPress={() => props.onRun?.(s().fix!)} />
+            <ActionButton testID={`${id()}-run`} label="Run in terminal" icon="square-terminal" kind="neutral" size="sm" onPress={() => props.onRun?.(s().fix!)} />
           </If>
         </View>
       </If>
@@ -500,10 +495,12 @@ function ProjectRow(props: { store: Store; name: string; path: string; active: b
     >
       <LetterAvatar name={props.name} size={20} />
       <Label tone="strong" medium>{props.name}</Label>
-      <Label size="sm" tone="faint" class="flex-1" truncate>{props.path}</Label>
+      <Mono testID={`firstrun-project-${props.name}-path`} size="sm" tone="subtext" class="flex-1" truncate>{shortPath(props.path)}</Mono>
       <Label testID={`firstrun-project-${props.name}-count`} size="sm" tone="faint">{countText()}</Label>
       <If when={props.active}>
-        <Text testID={`firstrun-project-${props.name}-chosen`} class="font-sans text-[13px] leading-[16px] text-tone-blue">✓</Text>
+        <View testID={`firstrun-project-${props.name}-chosen`} accessibilityLabel="chosen">
+          <Icon name="check" size={14} tone="blue" />
+        </View>
       </If>
     </BaseButton>
   );

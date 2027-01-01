@@ -8,7 +8,8 @@ export type Choice = "local" | "ssh" | "pair";
 export type StepState = "ok" | "running" | "pending" | "warn" | "error";
 export type StepId = "reachable" | "jonggrang" | "project" | "logins";
 
-/** A harness's sign-in as far as anything can tell. The host cannot report it yet (API gap): "unknown". */
+/** A harness's sign-in as far as anything can tell: harness_status (0.50) reports it; an older host
+ * (or a harness it can't check) is "unknown". */
 export type LoginState = "ok" | "logged_out" | "missing" | "unknown";
 
 export interface HarnessLogin {
@@ -209,6 +210,30 @@ export function canOpen(steps: Step[]): boolean {
 }
 
 /** The glyph of a step (with its colour it is never colour alone). */
+/** The drawn icon of a step state (v5 §7: circled icons; running is a spinner, not an icon). */
+export function stepIcon(s: StepState): "circle-check" | "circle-x" | "circle-alert" | "circle-dashed" {
+  return ({ ok: "circle-check", running: "circle-dashed", pending: "circle-dashed", warn: "circle-alert", error: "circle-x" } as const)[s];
+}
+
+/** Each team harness's sign-in from harness_status (null: the host can't report it → unknown). */
+export function harnessLogins(
+  team: string[],
+  status: { harness: string; installed: boolean; logged_in: boolean | "unknown" }[] | null,
+): HarnessLogin[] {
+  return team.map((h) => {
+    const s = status?.find((x) => x.harness.toLowerCase() === h.toLowerCase());
+    if (!s) return { harness: h, state: "unknown" };
+    if (!s.installed) return { harness: h, state: "missing" };
+    return { harness: h, state: s.logged_in === true ? "ok" : s.logged_in === false ? "logged_out" : "unknown" };
+  });
+}
+
+/** A project root shown home-relative (`/home/me/code/app` → `~/code/app`), with ` · branch` when known. */
+export function shortPath(path: string, branch?: string | null): string {
+  const p = path.replace(/^\/(?:home|Users)\/[^/]+(?=\/|$)/, "~").replace(/^\/root(?=\/|$)/, "~");
+  return branch ? `${p} · ${branch}` : p;
+}
+
 export function stepGlyph(s: StepState): string {
   return { ok: "✓", running: "◌", pending: "◯", warn: "⚠", error: "✗" }[s];
 }

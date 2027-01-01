@@ -5,7 +5,8 @@
 // Shortcuts come from the §4 keymap. Pure over the store: no UI.
 import type { MenuItem } from "nsh/desktop";
 import type { AgentState, AgentView, Store } from "../../store";
-import { TASK_STATUS, type PaletteItem, type TaskStatus, type V3Status } from "../../ui";
+import { TASK_STATUS, type IconName, type PaletteItem, type TaskStatus, type V3Status, type V3Tone } from "../../ui";
+import { shortPath } from "../firstrun/model";
 import { openTaskDrawer } from "../drawer";
 import type { NavItem, OpenMode, ShellApi, ViewId } from "../types";
 import type { OverlayController, Prefix } from "./controller";
@@ -30,7 +31,8 @@ export type PaletteMark =
   | { kind: "harness"; harness: string }
   | { kind: "avatar"; name: string }
   | { kind: "status"; status: V3Status } // dots / spinner only: a pill status goes in `status`
-  | { kind: "letter"; letter: string; mono?: boolean };
+  | { kind: "letter"; letter: string; mono?: boolean }
+  | { kind: "icon"; icon: IconName; tone?: V3Tone };
 
 /** A status pill's tone (§2): working blue, needs-you amber, failed red, blocked violet, done green. */
 export type PillTone = "blue" | "amber" | "red" | "violet" | "green" | "neutral";
@@ -70,13 +72,13 @@ export interface EntryContext {
 export const SECTIONS = ["Commands", "Agents", "Tasks", "Files"] as const;
 export const SECTION_PREFIX: Record<string, Prefix> = { Commands: ">", Agents: "@", Tasks: "#", Files: "/" };
 
-const VIEWS: [ViewId, string, number | null][] = [
-  ["board", "Board", 0],
-  ["inbox", "Inbox", 2],
-  ["activity", "Activity", null],
-  ["files", "Files", null],
-  ["memory", "Memory", null],
-  ["machines", "Machines", null],
+const VIEWS: [ViewId, string, number | null, IconName][] = [
+  ["board", "Board", 0, "kanban"],
+  ["inbox", "Inbox", 2, "tray"],
+  ["activity", "Activity", null, "bell"],
+  ["files", "Files", null, "file"],
+  ["memory", "Memory", null, "file-text"],
+  ["machines", "Machines", null, "server"],
 ];
 
 const taskSpec = (s?: string | null) => TASK_STATUS[(s ?? "queued") as TaskStatus] ?? TASK_STATUS.queued;
@@ -125,7 +127,7 @@ const AGENT_PILL: Record<AgentState, { label: string; tone: PillTone } | undefin
   failed: { label: "Failed", tone: "red" },
   blocked: { label: "Blocked", tone: "violet" },
   working: { label: "Working", tone: "blue" },
-  idle: undefined,
+  idle: { label: "Idle", tone: "neutral" },
   done: { label: "Done", tone: "green" },
 };
 
@@ -156,7 +158,12 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
 
   // ---- Commands: contextual first.
   const labels = new Set<string>();
-  const command = (id: string, label: string, run: () => void, o: { shortcut?: string; hint?: string; disabled?: boolean; keywords?: string[] } = {}) => {
+  const command = (
+    id: string,
+    label: string,
+    run: () => void,
+    o: { shortcut?: string; hint?: string; disabled?: boolean; keywords?: string[]; icon?: IconName; tone?: V3Tone } = {},
+  ) => {
     if (labels.has(label)) return;
     labels.add(label);
     const sc = o.shortcut;
@@ -166,6 +173,8 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       section: "Commands",
       hint: o.hint,
       keywords: o.keywords,
+      // v5 §9: every command has a leading icon (menu commands without one get a neutral chevron).
+      mark: { kind: "icon", icon: o.icon ?? "chevron", tone: o.tone ?? "muted" },
       // Raw bindings (`mod+d`, from the menu) are formatted; keymap keys already are.
       shortcut: sc ? (isBinding(sc) ? formatShortcut(sc) : sc) : undefined,
       disabled: o.disabled ?? false,
@@ -181,6 +190,8 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       shortcut: keyOf(km, "approve"),
       disabled: !store.canAct(),
       keywords: [t.title, "review"],
+      icon: "circle-check",
+      tone: "green",
     });
     command(
       `reject:${t.id}`,
@@ -189,7 +200,7 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
         shell.open({ kind: "view", view: "board", project }, "pin");
         openTaskDrawer(t.id, { tab: "changes" });
       },
-      { shortcut: keyOf(km, "reject"), disabled: !store.canAct(), keywords: [t.title, "review"] },
+      { hint: t.title, shortcut: keyOf(km, "reject"), disabled: !store.canAct(), keywords: [t.title, "review"], icon: "circle-x", tone: "red" },
     );
   }
   if (reviews.length > 0)
@@ -197,26 +208,46 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       hint: `${reviews.length} waiting for you`,
       shortcut: keyOf(km, "views", 2),
       keywords: ["review", "inbox"],
+      icon: "eye",
     });
+  // Failed gates the user can retry (the task is in review, its leases released).
+  for (const f of store.attentionIn("failed").filter((x) => x.kind === "failed" && x.task?.status === "review")) {
+    const t = f.task!;
+    command(`retry:${t.id}`, `Retry ${t.id}`, () => void store.taskRetry(t.id).catch(() => {}), {
+      hint: `Gate failed · ${t.title}`,
+      disabled: !store.canAct(),
+      keywords: [t.title, "gate", "failed"],
+      icon: "refresh",
+      tone: "red",
+    });
+  }
   const next = store.attentionIn("needs-you").find((x) => x.agent);
   if (next)
     command("next-needing", "Next needs-you item", () => shell.open({ kind: "agent", name: next.agent!, pane: next.pane, project, machine }, "pin"), {
       hint: `${next.agent} ${next.verb}`,
       shortcut: keyOf(km, "next-needs-you"),
+      icon: "circle-alert",
+      tone: "amber",
     });
-  for (const [v, label, key] of VIEWS)
-    command(`view:${v}`, label, () => shell.open({ kind: "view", view: v, project }, "pin"), { shortcut: key === null ? undefined : keyOf(km, "views", key), hint: "view" });
-  command("shortcuts", "Keyboard Shortcuts", controller.openShortcuts, { shortcut: keyOf(km, "shortcuts") });
-  command("sessions", "Switch Session or Project…", controller.openSessions);
+  // Views: no context line (v5 §9: the old muted "view" said nothing).
+  for (const [v, label, key, icon] of VIEWS)
+    command(`view:${v}`, label, () => shell.open({ kind: "view", view: v, project }, "pin"), { shortcut: key === null ? undefined : keyOf(km, "views", key), icon });
+  command("shortcuts", "Keyboard Shortcuts", controller.openShortcuts, { shortcut: keyOf(km, "shortcuts"), icon: "keyboard" });
+  command("sessions", "Switch Session or Project…", controller.openSessions, { icon: "chevrons-up-down" });
   for (const p of store.projects())
-    command(`project:${p.name}`, `Switch to ${p.name}`, () => shell.open({ kind: "project", name: p.name, machine }, "pin"), { hint: "project", keywords: [p.path] });
+    command(`project:${p.name}`, `Switch to ${p.name}`, () => shell.open({ kind: "project", name: p.name, machine }, "pin"), {
+      hint: p.path ? shortPath(p.path) : undefined,
+      keywords: [p.path],
+      icon: "folder",
+    });
   for (const m of store.machines())
     command(`machine:${m.name}`, `Machine ${m.name}`, () => shell.open({ kind: "machine", name: m.name }, "pin"), {
       hint: m.name === machine ? store.conn().state : m.transport,
+      icon: "server",
     });
   if (machine) {
-    command("reconnect", "Reconnect", () => void store.reconnect());
-    command("disconnect", "Disconnect", () => store.disconnect());
+    command("reconnect", "Reconnect", () => void store.reconnect(), { icon: "refresh" });
+    command("disconnect", "Disconnect", () => store.disconnect(), { icon: "x" });
   }
   for (const c of ctx.commands ?? []) command(c.id, c.label, c.run, { shortcut: c.shortcut });
   for (const c of menuCommands(ctx.menu ?? [])) command(`menu:${c.id}`, c.label, c.run, { shortcut: c.shortcut, disabled: c.disabled });
@@ -228,7 +259,8 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       label: a.name,
       section: "Agents",
       mark: { kind: "harness", harness: a.harness },
-      hint: [a.task?.id, a.activity].filter(Boolean).join(" · ") || (a.role ?? undefined),
+      // v5 §9: task · what it is doing; a task-less agent shows its role.
+      hint: [a.task?.id, a.activity].filter(Boolean).join(" · ") || [a.role, a.activity].filter(Boolean).join(" · ") || undefined,
       pill: AGENT_PILL[a.state],
       shortcut: i < 6 ? formatShortcut(`mod+${i + 4}`) : undefined,
       keywords: [a.role ?? "", a.harness, a.task?.title ?? ""],
@@ -241,7 +273,7 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       id: `pane:${p.id}`,
       label: name,
       section: "Agents",
-      mark: { kind: "letter", letter: "$", mono: true },
+      mark: { kind: "icon", icon: "square-terminal" },
       hint: p.cwd ?? p.id,
       keywords: [p.id, "shell"],
       run: open({ kind: "agent", name, pane: p.id, project: p.project ?? null, machine }),
@@ -256,7 +288,7 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       code: t.id,
       label: t.title,
       section: "Tasks",
-      mark: { kind: "letter", letter: "#", mono: true },
+      mark: { kind: "icon", icon: "kanban" },
       pill: taskPill(t.status),
       keywords: [t.assignee ?? "", spec.label],
       run: (mode) => {
@@ -274,7 +306,7 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       id: `file:${path}`,
       label: path,
       section: "Files",
-      mark: { kind: "letter", letter: "/", mono: true },
+      mark: { kind: "icon", icon: "file" },
       hint: task ? `in ${task}` : undefined,
       run: open({ kind: "view", view: "files", project }),
     });

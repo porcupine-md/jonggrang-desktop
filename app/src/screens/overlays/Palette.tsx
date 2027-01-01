@@ -6,7 +6,7 @@
 // ui's CommandPalette stays the v2 mono one for screens not yet on v3.
 import { Text, View, type JSX } from "nsh";
 import { Command, type CommandItem, type CommandRef } from "nsh/base";
-import { HarnessIcon, Icon, Label, LetterAvatar, StatusIndicator, V3_RADIUS } from "../../ui";
+import { HarnessIcon, Icon, type IconName, Label, LetterAvatar, StatusIndicator, V3_RADIUS, type V3Tone } from "../../ui";
 import type { PaletteMark, PaletteRow, PillTone } from "./entries";
 
 /** One footer hint: a key and what it does (`↵` open). */
@@ -79,6 +79,9 @@ export function PaletteMarkView(props: { mark: PaletteMark }) {
       </If>
       <If when={m().kind === "status"}>
         <StatusIndicator status={(m() as { status: "idle" }).status} />
+      </If>
+      <If when={m().kind === "icon"}>
+        <Icon testID={`mark-icon-${(m() as { icon: IconName }).icon}`} name={(m() as { icon: IconName }).icon} size={16} tone={(m() as { tone?: V3Tone }).tone ?? "muted"} />
       </If>
       <If when={m().kind === "letter"}>
         <View class={`h-4 w-4 items-center justify-center bg-raised ${V3_RADIUS.sm}`}>
@@ -185,11 +188,11 @@ export function V3Palette(props: V3PaletteProps) {
           (props.hints && props.hints.length > 0) || props.footerEnd ? (
             <View
               testID={props.testID ? `${props.testID}-footer` : undefined}
-              class={`${props.v4 ? "h-9 gap-2 border-t border-hairline px-3" : "h-8 gap-3 bg-raised/40 px-3"} flex-row items-center`}
+              class={`${props.v4 ? "h-9 gap-1.5 border-t border-hairline px-3" : "h-8 gap-3 bg-raised/40 px-3"} flex-row items-center`}
             >
               <Each of={props.hints ?? []}>
                 {(h) => (
-                  <View class="flex-row items-center gap-1">
+                  <View class={`shrink-0 flex-row items-center ${props.v4 ? "gap-0.5" : "gap-1"}`}>
                     <KeyHint label={h().key} />
                     <Label size="sm" tone="faint">{h().label}</Label>
                   </View>

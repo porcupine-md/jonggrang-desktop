@@ -40,7 +40,7 @@ test("palette: groups Commands, Agents, Tasks, Files in order, uppercase, over a
   expect(end.clipped).toBe(false);
   expect(end.x + end.width).toBeLessThanOrEqual(panel.x + panel.width);
   const footer = app.texts("id:goto-footer").join(" ");
-  for (const s of ["move", "run", "open in split", "Ctrl+⏎", "commands", "agents", "tasks", "Shortcuts", "Ctrl+Shift+/"]) expect(footer).toContain(s);
+  for (const s of ["move", "run", "open in split", "Ctrl+⏎", "commands", "agents", "tasks", "All shortcuts", "Ctrl+Shift+/"]) expect(footer).toContain(s);
   // Files sit below the fold of the list: a word brings them up, after the tasks.
   await app.type("id:goto", "login");
   await app.waitUntil(() => paletteText(app).includes("FILES"));
@@ -58,6 +58,8 @@ test("palette: contextual review commands first, with keymap shortcuts; the firs
   expect(t).toContain("Reject api-auth with comments");
   expect(t).toContain("Open review queue");
   expect(t).toContain("1 waiting for you");
+  // v5 §9: commands lead with drawn icons (approve, reject, review queue, views).
+  for (const i of ["circle-check", "circle-x", "eye", "kanban", "tray"]) expect(app.shows(`id:mark-icon-${i}`)).toBe(true);
   const texts = app.texts();
   for (const k of ["Ctrl+⏎", "Ctrl+Shift+R", "Ctrl+3", "Ctrl+1"]) expect(texts).toContain(k);
   // Approve is the topmost row and is selected: Return approves.
@@ -174,6 +176,8 @@ test("shortcut sheet: three columns listing the §4 keymap; esc closes", async (
   expect(app.layout("id:shortcuts-col-2")!.x).toBeLessThan(app.layout("id:shortcuts-col-3")!.x);
   for (const r of ROWS) expect(app.shows(`id:shortcut-${r}`)).toBe(true);
   expect(app.texts("id:shortcut-views").join(" ")).toContain("Ctrl+2");
+  // v5 §10: the label wraps rather than truncating beside the wide Linux chips.
+  expect(app.layout("id:shortcut-views-label")!.clipped).toBe(false);
   expect(app.texts("id:shortcut-agent").join(" ")).toContain("…");
   expect(app.texts("id:shortcut-reject").join(" ")).toContain("Ctrl+Shift+R");
   expect(app.texts("id:shortcut-move-focus").join(" ")).toContain("Ctrl+Alt+→");

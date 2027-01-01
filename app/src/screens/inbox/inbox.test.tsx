@@ -168,15 +168,15 @@ test("permission buttons come from the parsed options: Deny esc … Allow once 1
   const perm = nativeParsers.detectNeedsInput(V4_SCREENS.permission, "claude")!;
   const b = promptButtons(perm);
   expect(b.map((x) => `${x.label}|${x.key}|${x.kind}`)).toEqual([
-    "Deny|Escape|neutral",
-    "Always allow rm -rf target/ node_mod…|2|neutral",
+    "Deny|Escape|danger",
+    "Always allow rm -rf target/ node_mod…|2|ghost",
     "Allow once|1|attention",
   ]);
   const session = promptButtons({
     kind: "permission", title: "Edit", question: "?", command: "rm -rf target/", raw_box: "",
     options: [{ key: "1", label: "Yes" }, { key: "2", label: "Yes, allow all edits during this session" }, { key: "3", label: "No" }],
   });
-  expect(session.map((x) => x.label)).toEqual(["Deny", "Allow for session", "Allow once"]);
+  expect(session.map((x) => `${x.label}|${x.kind}`)).toEqual(["Deny|danger", "Allow for session|outline", "Allow once|attention"]);
   expect(promptButtons({ kind: "permission", title: "", question: "", raw_box: "", options: [] })).toEqual([]);
   const it = item("permission:a", "needs-you", "permission", { needsInput: perm });
   expect(digitAnswer(it, "2")).toBe("2");

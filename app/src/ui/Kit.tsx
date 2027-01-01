@@ -302,9 +302,10 @@ export const HarnessAvatar = HarnessIcon;
 
 // ---------------------------------------------------------------- ActionButton
 
-/** primary = blue; neutral = raised fill; ghost = text only; attention = amber (Yes on a
- * confirm); danger = red tint with red text (Stop agent). */
-export type ActionKind = "primary" | "neutral" | "ghost" | "attention" | "danger";
+/** primary = blue; neutral = raised fill; ghost = text only; outline = hairline border, no
+ * fill ("Allow for session"); attention = amber (Yes on a confirm); danger = red tint with
+ * red text (Stop agent, Deny). */
+export type ActionKind = "primary" | "neutral" | "ghost" | "outline" | "attention" | "danger";
 /** sm 22pt (pane header Yes/No), md 28pt (desktop), lg 44pt (touch). */
 export type ActionSize = "sm" | "md" | "lg";
 
@@ -312,6 +313,7 @@ const ACTION_BOX: Record<ActionKind, string> = {
   primary: "bg-tone-blue hover:opacity-90",
   neutral: "bg-raised hover:bg-surface1",
   ghost: "hover:bg-raised",
+  outline: "border border-hairline hover:bg-raised",
   attention: "bg-tone-amber hover:opacity-90",
   danger: "bg-tone-red-bg hover:opacity-90",
 };
@@ -319,8 +321,25 @@ const ACTION_TEXT: Record<ActionKind, string> = {
   primary: "text-on-tone",
   neutral: "text-strong",
   ghost: "text-foreground",
+  outline: "text-strong",
   attention: "text-on-tone",
   danger: "text-tone-red",
+};
+const ACTION_ICON: Record<ActionKind, "on-tone" | "strong" | "foreground" | "tone-red"> = {
+  primary: "on-tone",
+  neutral: "strong",
+  ghost: "foreground",
+  outline: "strong",
+  attention: "on-tone",
+  danger: "tone-red",
+};
+const ACTION_HINT: Record<ActionKind, string> = {
+  primary: "bg-on-tone/20 text-on-tone",
+  neutral: "bg-surface1 text-muted-foreground",
+  ghost: "bg-raised text-muted-foreground",
+  outline: "bg-raised text-muted-foreground",
+  attention: "bg-on-tone/20 text-on-tone",
+  danger: "bg-tone-red/15 text-tone-red",
 };
 const ACTION_SIZE: Record<ActionSize, string> = { sm: "h-[22px] px-2", md: "h-7 px-3", lg: "h-11 px-4" };
 const ACTION_TEXT_SIZE: Record<ActionSize, string> = {
@@ -335,6 +354,10 @@ export interface ActionButtonProps {
   size?: ActionSize;
   /** Text after the label (`›` on "Open pane ›"). */
   trailing?: string;
+  /** A drawn line icon before the label (v5 §13: no text glyphs as icons). */
+  icon?: IconName;
+  /** A key cap after the label ("esc", "1", "⌘⏎"), tinted to the button. */
+  keyHint?: string;
   disabled?: boolean;
   busy?: boolean;
   onPress?: () => void;
@@ -354,9 +377,15 @@ export function ActionButton(props: ActionButtonProps) {
       onPress={props.onPress}
       class={`flex-row items-center justify-center gap-1 ${V3_RADIUS.row} ${ACTION_SIZE[s()]} ${ACTION_BOX[k()]} ${props.disabled ? "opacity-50" : ""}`}
     >
+      <If when={props.icon}>
+        <Icon testID={props.testID ? `${props.testID}-icon` : undefined} name={props.icon!} size={s() === "lg" ? 16 : 14} color={ACTION_ICON[k()]} />
+      </If>
       <Text class={`font-sans font-medium ${ACTION_TEXT_SIZE[s()]} ${ACTION_TEXT[k()]}`}>{props.label}</Text>
       <If when={props.trailing}>
         <Text class={`font-sans ${ACTION_TEXT_SIZE[s()]} ${ACTION_TEXT[k()]}`}>{props.trailing!}</Text>
+      </If>
+      <If when={props.keyHint}>
+        <Text testID={props.testID ? `${props.testID}-hint` : undefined} class={`ml-0.5 rounded-[3px] px-1 font-mono text-[10px] leading-[14px] ${ACTION_HINT[k()]}`}>{props.keyHint!}</Text>
       </If>
     </BaseButton>
   );

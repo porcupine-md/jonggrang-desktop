@@ -96,7 +96,9 @@ export interface PromptButton {
   label: string;
   /** The key cap beside the label: "1", "esc". */
   hint: string;
-  kind: "attention" | "neutral";
+  /** v5 §1.3 button styles: Deny danger (left), Always allow ghost, the other choices
+   * outline, the final Allow amber. */
+  kind: "danger" | "ghost" | "outline" | "attention";
 }
 
 const short = (s: string, n = 24) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
@@ -126,10 +128,10 @@ export function promptButtons(n: NeedsInput | null | undefined): PromptButton[] 
   for (const d of deny) {
     // Claude's "No, and tell Claude …" is answered with esc, which its label names.
     const esc = n.kind === "permission" || /\besc\b/i.test(d.o.label);
-    out.push({ key: esc ? "Escape" : d.o.key, label: "Deny", hint: esc ? "esc" : d.o.key, kind: "neutral" });
+    out.push({ key: esc ? "Escape" : d.o.key, label: "Deny", hint: esc ? "esc" : d.o.key, kind: "danger" });
   }
-  for (const r of rest) out.push({ key: r.o.key, label: r.label, hint: r.o.key, kind: "neutral" });
-  yes.forEach((y, i) => out.push({ key: y.o.key, label: y.label === y.o.label && n.kind === "yes_no" ? "Yes" : y.label, hint: y.o.key, kind: i === yes.length - 1 ? "attention" : "neutral" }));
+  for (const r of rest) out.push({ key: r.o.key, label: r.label, hint: r.o.key, kind: /^always/i.test(r.label) ? "ghost" : "outline" });
+  yes.forEach((y, i) => out.push({ key: y.o.key, label: y.label === y.o.label && n.kind === "yes_no" ? "Yes" : y.label, hint: y.o.key, kind: i === yes.length - 1 ? "attention" : "outline" }));
   return out;
 }
 
