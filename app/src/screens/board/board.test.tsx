@@ -4,7 +4,7 @@
 // reviews, leases, log). Plus the pure models.
 import { expect, open, test } from "nsh/test";
 import type { AgentView, Board, TaskSummary } from "../../store";
-import { type Card, cardsOf, cardState, columnOf, columnsFor, columnsOf, effectiveStatus, footMeta, gateOf, headerLine, listRowsOf, NO_FILTER, openDeps, sortCards, sortRows, statusCounts, stepRow } from "./kanbanModel";
+import { type Card, cardsOf, cardState, columnOf, columnsFor, columnsOf, effectiveStatus, footMeta, gateOf, headerLine, listRowsOf, NO_FILTER, openDeps, PAGE, pageOf, sortCards, sortRows, statusCounts, stepRow } from "./kanbanModel";
 import { parseBoardStatuses, parseBoardViews } from "../../settings";
 import { contextMeter } from "../agent";
 import { trustFailureText } from "./trust";
@@ -862,4 +862,36 @@ test("held list: a row that leaves while the pointer is over the list stays fade
   await app.hover("id:board-filter");
   await app.waitUntil(() => !app.shows("id:board-row-search-gone"), { timeout: 5000 });
   expect(app.shows("id:board-row-search")).toBe(false);
+});
+
+// v6-PERF C7: long columns and lists render the first PAGE cards/rows, then "Show N more".
+const LONG = "./board.long.entry.tsx";
+
+test("long board model: pageOf caps at PAGE and counts the rest", () => {
+  const xs = Array.from({ length: 93 }, (_, i) => i);
+  expect(pageOf(xs, false).shown.length).toBe(PAGE);
+  expect(pageOf(xs, false).more).toBe(93 - PAGE);
+  expect(pageOf(xs, true)).toEqual({ shown: xs, more: 0 });
+  expect(pageOf(xs.slice(0, PAGE), false).more).toBe(0);
+});
+
+test("long board: Queued shows the first 30 cards and Show N more; the List caps too", async () => {
+  const app = await open(LONG, DESKTOP);
+  await app.waitFor("id:board-card-q01");
+  // The fixture's `docs` is queued too: 91 cards, 30 shown.
+  expect(app.texts("id:board-col-queued-count").join("")).toBe("91");
+  expect(app.shows("id:board-card-q29")).toBe(true);
+  expect(app.shows("id:board-card-q30")).toBe(false);
+  expect(app.accessibility("id:board-col-queued-more")!.label).toBe("Show 61 more");
+  await app.press("id:board-col-queued-more");
+  await app.waitFor("id:board-card-q90");
+  expect(app.accessibility("id:board-col-queued-more")!.label).toBe("Show fewer");
+  await app.press("id:board-view-list");
+  await app.waitFor("id:board-row-q01");
+  expect(app.shows("id:board-row-q90")).toBe(false);
+  const more = app.accessibility("id:board-list-more")!.label;
+  expect(more).toMatch(/^Show \d+ more$/);
+  await app.press("id:board-list-more");
+  await app.waitFor("id:board-row-q90");
+  expect(app.accessibility("id:board-list-more")!.label).toBe("Show fewer");
 });

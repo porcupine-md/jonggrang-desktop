@@ -34,6 +34,8 @@ import {
   mineIds,
   NO_FILTER,
   openDeps,
+  PAGE,
+  pageOf,
   REVIEW_NOTE,
   statusCounts,
   STATUS_FILTERS,
@@ -589,6 +591,8 @@ export function KanbanBoard(props: KanbanProps) {
 
   // Column ⋯ menus: collapse a column to its head, sort it, and Done's "Show all".
   const collapsedCols = signal<Record<string, boolean>>({});
+  /** Columns past PAGE cards that show every card ("Show N more" pressed). */
+  const showMore = signal<Record<string, boolean>>({});
   const sortBy = signal<Record<string, SortBy>>({});
   const colMenu = (id: string) => [
     { id: "collapse", label: collapsedCols()[id] ? "Expand" : "Collapse" },
@@ -609,6 +613,8 @@ export function KanbanBoard(props: KanbanProps) {
       <Each of={columns()} key={(c) => c.spec.id}>
         {(col) => {
           const held = heldList(() => sortCards(col().cards, sortBy()[col().spec.id] ?? "board"), (c) => c.task.id, boardHover.over);
+          // v6-PERF C7: the first PAGE cards, then "Show N more" (keyed, so a new task adds one card).
+          const page = () => pageOf(held(), !!showMore()[col().spec.id]);
           return (
           <View testID={`board-col-${col().spec.id}`} class="w-[218px] shrink-0 flex-col gap-2">
             <View class="h-6 flex-row items-center gap-2 px-1">
@@ -637,7 +643,18 @@ export function KanbanBoard(props: KanbanProps) {
                 <If when={col().spec.id === "review" && col().cards.length > 0}>
                   <Label size="xs" tone="faint" class="px-1">{REVIEW_NOTE}</Label>
                 </If>
-                <Each of={held()} key={(h) => h.key}>{(h) => card(() => h().item, () => h().gone)}</Each>
+                <Each of={page().shown} key={(h) => h.key}>{(h) => card(() => h().item, () => h().gone)}</Each>
+                <If when={page().more > 0 || (!!showMore()[col().spec.id] && held().length > PAGE)}>
+                  <View
+                    testID={`board-col-${col().spec.id}-more`}
+                    role="button"
+                    accessibilityLabel={page().more > 0 ? `Show ${page().more} more` : "Show fewer"}
+                    onPress={() => showMore.set({ ...showMore(), [col().spec.id]: !showMore()[col().spec.id] })}
+                    class="h-7 items-center justify-center rounded-[6px] hover:bg-raised"
+                  >
+                    <Label size="sm" tone="muted">{page().more > 0 ? `Show ${page().more} more` : "Show fewer"}</Label>
+                  </View>
+                </If>
                 <If when={col().cards.length === 0 && !(col().spec.id === "queued" && store.canAct())}>
                   <Label size="sm" tone="faint" class="px-1">{filtered() ? "No matching tasks" : col().spec.empty}</Label>
                 </If>

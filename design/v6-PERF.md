@@ -243,6 +243,10 @@ Both layouts render every card. Queued held 77–93 cards.
 **Fix:** render the first ≈30 cards per column and load more as the user scrolls (or "Show 63 more"), and key `Each`
 by task id so a `task.added` adds one card.
 **Expected:** the toggle takes <150 ms, and `task.added` no longer rebuilds the column.
+**Done (perf-board):** `kanbanModel.PAGE` = 30. Each Kanban column and the List render the first 30 cards/rows, then
+"Show N more" (toggles to "Show fewer"). Both were already keyed by task id through `heldList`. Headless test run on
+91 Queued cards (`board.long.entry.tsx`), press → first card/row drawn, harness polling included: capped toggle
+128–164 ms each way; with every card rendered, Kanban took 230 ms. Not yet measured on a real host.
 
 ### C8. Lists move under the pointer (seen again: F5)
 The sidebar re-sorted between two clicks and opened the wrong agent twice. The board's Queued column shifted when

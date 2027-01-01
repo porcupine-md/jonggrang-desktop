@@ -31,6 +31,16 @@ export const REVIEW_NOTE = "Gate passed and committed; waiting for a reviewer la
 /** Done shows this many cards, then "Show N older". */
 export const DONE_VISIBLE = 4;
 
+/** Kanban columns and the List render this many cards/rows, then "Show N more" (v6-PERF C7:
+ * 90 cards per toggle took 430–540 ms). */
+export const PAGE = 30;
+
+/** The first `PAGE` of `items` unless `all`, and how many more wait behind "Show N more" (pure). */
+export function pageOf<T>(items: readonly T[], all: boolean, page = PAGE): { shown: readonly T[]; more: number } {
+  if (all || items.length <= page) return { shown: items, more: 0 };
+  return { shown: items.slice(0, page), more: items.length - page };
+}
+
 /** The column a task sits in. A failed gate (`review`) stays in Doing with a red border;
  * cancelled tasks are not on the board (null). */
 export function columnOf(t: TaskSummary, all: readonly TaskSummary[]): ColumnId | null {

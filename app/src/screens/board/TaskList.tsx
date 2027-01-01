@@ -8,7 +8,7 @@ import { type ConfirmSpec, HarnessIcon, Icon, Label, Menu, TaskStatusIcon } from
 import { heldList, listHover } from "../../ui/holdOrder";
 import { ago } from "../machines/rows";
 import * as A from "./actions";
-import { footMeta, gateOf, openDeps, stepRow, type Card } from "./kanbanModel";
+import { footMeta, gateOf, openDeps, PAGE, pageOf, stepRow, type Card } from "./kanbanModel";
 import { taskSince, taskStatus } from "./model";
 import { CardStatus, GateMark, IconButton } from "./parts";
 import { Code } from "./v3";
@@ -68,6 +68,9 @@ export function TaskList(props: TaskListProps) {
   // faded there (no presses) and collapses once the pointer leaves.
   const listHov = listHover();
   const held = heldList(props.rows, (c) => c.task.id, listHov.over);
+  // v6-PERF C7: the first PAGE rows, then "Show N more" (keyed by task id).
+  const showMore = signal(false);
+  const page = () => pageOf(held(), showMore());
 
   const row = (c: () => Card, left: () => boolean = () => false) => {
     const id = () => c().task.id;
@@ -186,7 +189,18 @@ export function TaskList(props: TaskListProps) {
         </View>
       </If>
       <Scroll testID="board-list-rows" class="flex-1" contentClass="flex-col gap-0.5 px-4 pb-4 pt-3" {...listHov.hoverProps}>
-        <Each of={held()} key={(h) => h.key}>{(h) => row(() => h().item, () => h().gone)}</Each>
+        <Each of={page().shown} key={(h) => h.key}>{(h) => row(() => h().item, () => h().gone)}</Each>
+        <If when={page().more > 0 || (showMore() && held().length > PAGE)}>
+          <View
+            testID="board-list-more"
+            role="button"
+            accessibilityLabel={page().more > 0 ? `Show ${page().more} more` : "Show fewer"}
+            onPress={() => showMore.set(!showMore())}
+            class="h-7 flex-row items-center rounded-[6px] px-3 hover:bg-raised"
+          >
+            <Label size="sm" tone="muted">{page().more > 0 ? `Show ${page().more} more` : "Show fewer"}</Label>
+          </View>
+        </If>
         <If when={props.rows().length === 0}>{emptyLine}</If>
         <If when={props.older() > 0 || (props.showOlder() && props.status() === "all")}>
           <View
