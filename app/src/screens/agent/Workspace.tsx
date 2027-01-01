@@ -194,6 +194,11 @@ export function AgentPanel(props: PanelProps) {
     else await s.typeToPane(name(), text);
   };
   const setTab = (t: WorkspaceTab) => setTabOf(name(), t);
+  /** Why the Conversation is empty: no pane to read (gone, or in a session this connection does not list), else no output yet. */
+  const emptyText = () =>
+    c.pane() || view()?.pane
+      ? "Nothing in this agent's scrollback yet."
+      : `${name()} has no pane here: it may have left the team or run in another candi session.`;
 
   const splitTargets = (): MenuEntry[] =>
     s.agentViews()
@@ -363,7 +368,7 @@ export function AgentPanel(props: PanelProps) {
                 </View>
               </View>
             }>
-            <TranscriptList items={s.transcript(name())} density={density()} agent={name()} onDiff={(f) => task() && openTask(task()!.id, { tab: "changes", file: f })} onOpenTerminal={() => setTab("terminal")} />
+            <TranscriptList items={s.transcript(name())} density={density()} agent={name()} onDiff={(f) => task() && openTask(task()!.id, { tab: "changes", file: f })} onOpenTerminal={() => setTab("terminal")} emptyText={emptyText()} />
             <View class="gap-2 px-6 pb-4">
               <If when={box() && !box()!.prompt}>
                 <ApprovalCard

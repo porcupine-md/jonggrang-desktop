@@ -13,6 +13,7 @@ import type { TranscriptItem } from "../../store";
 import { Icon, Label, Spinner } from "../../ui";
 import {
   type Density,
+  atScrollEnd,
   isExpanded,
   onlyRaw,
   RAW_CAP,
@@ -320,19 +321,45 @@ export interface TranscriptListProps {
   onDiff?: (path: string) => void;
   /** The "Live terminal" notice's link (no notice link when unset). */
   onOpenTerminal?: () => void;
+  /** The line shown when there are no items (default: nothing in the scrollback yet). */
+  emptyText?: string;
   testID?: string;
 }
 
-/** The whole Conversation: bottom-anchored, scrolled to the end as it grows. */
+/**
+ * The whole Conversation: bottom-anchored. It scrolls to the end once when it first has items
+ * (and again when the agent changes), then follows new items only while the user is at the
+ * bottom: reading older output is never pulled down, and opening an agent does not jump twice.
+ */
 export function TranscriptList(props: TranscriptListProps) {
   let scroll: ScrollRef | undefined;
+  /** The viewport's bottom is at the content's end (within STICK_SLACK). */
+  let atEnd = true;
+  /** It has scrolled to the end for this agent already. */
+  let placed = false;
+  let placedFor: string | undefined;
   const shown = () => shownItems(props.items, props.density ?? "normal");
   effect(() => {
-    shown().length;
+    const n = shown().length;
+    const agent = props.agent;
+    if (agent !== placedFor) {
+      placedFor = agent;
+      placed = false;
+      atEnd = true;
+    }
+    if (n === 0) return;
+    if (placed && !atEnd) return;
+    placed = true;
     queueMicrotask(() => scroll?.scrollToEnd({ animated: false }));
   });
   return (
-    <Scroll testID={props.testID ?? "conversation"} ref={(r) => (scroll = r)} class="flex-1" contentClass="justify-end gap-3 px-6 py-4">
+    <Scroll
+      testID={props.testID ?? "conversation"}
+      ref={(r) => (scroll = r)}
+      onScroll={(e) => (atEnd = atScrollEnd(e))}
+      scrollEventThrottle={100}
+      class="flex-1"
+      contentClass="justify-end gap-3 px-6 py-4">
       <If when={onlyRaw(props.items)}>
         <View testID="live-terminal-notice" class="flex-row items-center gap-2 rounded-md border border-hairline bg-surface px-3 py-2">
           <Icon name="square-terminal" size={14} tone="blue" />
@@ -345,7 +372,7 @@ export function TranscriptList(props: TranscriptListProps) {
         </View>
       </If>
       <If when={props.items.length === 0}>
-        <Label testID="conversation-empty" size="sm" tone="faint" class="self-center">Nothing in this agent's scrollback yet.</Label>
+        <Label testID="conversation-empty" size="sm" tone="faint" class="self-center">{props.emptyText ?? "Nothing in this agent's scrollback yet."}</Label>
       </If>
       <Each of={shown()}>{(s) => <TranscriptItemView item={s()} agent={props.agent} onDiff={props.onDiff} />}</Each>
     </Scroll>

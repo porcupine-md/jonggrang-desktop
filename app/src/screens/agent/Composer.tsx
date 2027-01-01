@@ -655,7 +655,7 @@ export function Composer(props: ComposerProps) {
           }}
           multiline
           submitBehavior="submit"
-          class={`${props.mini ? "flex-1" : "min-h-[22px]"} text-[14px] leading-[20px] text-foreground`}
+          class={`${props.mini ? "flex-1" : "min-h-[22px] max-h-[200px]"} text-[14px] leading-[20px] text-foreground`}
           placeholder={placeholder()}
           value={draft()}
           onChange={(e) => edit(e.value)}

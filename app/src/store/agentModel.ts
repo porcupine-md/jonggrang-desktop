@@ -1804,6 +1804,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   const txWatchers = new Map<string, number>();
   const txFetching = new Set<string>();
   const txAgain = new Set<string>();
+  /** Pane reads kept while a host transcript has no events yet, by agent id: stopped at the first. */
+  const txPaneUntilItems = new Map<string, () => void>();
 
   function resetTx(id: string): void {
     const cur = hostTx()[id];
@@ -1826,6 +1828,11 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         let items = transcriptItemsOf(r.events ?? [], [...base]);
         if (items.length > MAX_ITEMS) items = items.slice(items.length - MAX_ITEMS);
         hostTx.set({ ...hostTx(), [id]: { items, cursor: r.cursor || cur.cursor, supported: r.supported !== false } });
+        if (items.length > 0) {
+          const stop = txPaneUntilItems.get(id);
+          txPaneUntilItems.delete(id);
+          stop?.();
+        }
         if (!r.more || r.supported === false) break;
       }
     } catch (e) {
@@ -2036,8 +2043,10 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       if (v && features()?.transcript) {
         const t = hostTx()[v.id];
         if (!t) return [];
-        if (t.supported) return t.items;
-        // supported: false (pi, opencode): the pane's scrollback, as on older hosts.
+        if (t.supported && (t.items.length > 0 || !v.pane)) return t.items;
+        // supported: false (opencode, gemini), or a host transcript with no events yet (a pi agent
+        // that has not had a turn): the pane's scrollback, as on older hosts, so a pane with output
+        // never reads "nothing in the scrollback".
       }
       if (!v?.pane) return [];
       // The model's own 1 Hz read; else what another watcher (a terminal view) polled.
@@ -2068,11 +2077,23 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       let stopped = false;
       let stopPane: (() => void) | null = null;
       void fetchTranscript(id).then(() => {
-        if (!stopped && hostTx()[id]?.supported === false && v.pane) stopPane = watchScrollback(v.pane);
+        const t = hostTx()[id];
+        if (stopped || !t || !v.pane) return;
+        if (t.supported === false) stopPane = watchScrollback(v.pane);
+        else if (t.items.length === 0) {
+          // No events yet: show the pane until the first ones arrive, then stop reading it.
+          const stop = watchScrollback(v.pane);
+          stopPane = stop;
+          txPaneUntilItems.set(id, () => {
+            if (stopPane === stop) stopPane = null;
+            stop();
+          });
+        }
       });
       return () => {
         if (stopped) return;
         stopped = true;
+        txPaneUntilItems.delete(id);
         const n = (txWatchers.get(id) ?? 1) - 1;
         if (n > 0) txWatchers.set(id, n);
         else txWatchers.delete(id);

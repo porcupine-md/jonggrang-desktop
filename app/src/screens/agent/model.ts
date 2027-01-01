@@ -703,3 +703,11 @@ export function jonggrangAllowKey(n: NeedsInput | null | undefined, hostTool?: s
 /** A jonggrang tool's permission prompt, read off the screen (the one "Always allow jonggrang
  * tools" answers by itself): it has an option that always allows that same tool. */
 export const isJonggrangToolPrompt = (n: NeedsInput | null | undefined, hostTool?: string | null): boolean => jonggrangAllowKey(n, hostTool) !== null;
+
+/** How close (pt) to the end a scroll view still counts as at the end (it keeps following). */
+export const STICK_SLACK = 24;
+
+/** Whether a scroll view shows its content's end (within STICK_SLACK): the Conversation follows new items only then. */
+export function atScrollEnd(e: { offset: { y: number }; contentSize: { height: number }; size: { height: number } }): boolean {
+  return e.offset.y + e.size.height >= e.contentSize.height - STICK_SLACK;
+}
