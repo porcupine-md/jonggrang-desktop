@@ -27,8 +27,16 @@ export function projectWorkspace(project: Project | null | undefined, session: s
   return project.workspace;
 }
 
-/** The project a pane belongs to: its agent's project first, then its own, then its workspace's. */
+/** A pane id qualified with `session` (`<session>/<pane>`, 0.51); an id already qualified, or no
+ * session, is returned as it is. */
+export function qualifyPane(id: string, session: string | null | undefined): string {
+  return !session || id.includes("/") ? id : `${session}/${id}`;
+}
+
+/** The project a pane belongs to: its agent's project first, then its own, then its workspace's
+ * (in the pane's own session on a 0.51 host, else the connection's `session`). */
 export function projectOfPane(projects: Project[], pane: Pane, session?: string | null): Project | null {
+  session = pane.session ?? session;
   const agentProject = findProject(projects, pane.agent?.project);
   if (agentProject) return agentProject;
   const own = findProject(projects, pane.project);

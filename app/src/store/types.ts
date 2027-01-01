@@ -193,6 +193,8 @@ export interface AgentFeatures {
   prompt_queue: boolean;
   interrupt: boolean;
   harness_status: boolean;
+  /** 0.51: pane_list {all_sessions} lists every candi session in scope; pane calls take qualified ids. */
+  pane_sessions?: boolean;
 }
 
 /** One `agent_transcript` event (0.50). */
@@ -326,7 +328,13 @@ export interface PaneAgent {
 }
 
 export interface Pane {
+  /** The id pane calls take. The store keys panes by `qualified_id` when the host sends one (0.51),
+   * so this is `<session>/<pane>` there: bare ids repeat across candi sessions. */
   id: string;
+  /** 0.51: the candi session the pane lives in. */
+  session?: string | null;
+  /** 0.51: `<session>/<pane>`, unique on the host. */
+  qualified_id?: string | null;
   workspace?: string | null;
   tab?: string | null;
   title?: string | null;

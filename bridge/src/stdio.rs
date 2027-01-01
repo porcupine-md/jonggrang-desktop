@@ -745,6 +745,16 @@ impl Transport for StdioTransport {
         })
     }
 
+    fn tools(&self) -> BoxFut<'_, Result<Vec<Value>>> {
+        Box::pin(async move {
+            let r = self.main.request("tools/list", json!({})).await?;
+            Ok(r.get("tools")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default())
+        })
+    }
+
     fn ping(&self) -> BoxFut<'_, Result<()>> {
         Box::pin(async move {
             // The long-poll child dying is a lost connection too.

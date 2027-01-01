@@ -521,9 +521,19 @@ impl Jg {
         json_call(move |r| async move { r.tab_list(workspace.as_deref()).await }).await
     }
 
-    /// `pane_list`, optionally of one workspace.
+    /// Every pane the connection reaches: JSON `{panes, unreachable?}`. On a
+    /// 0.51 host (`agentFeatures().pane_sessions`) every candi session in
+    /// scope (`pane_list {all_sessions}`; panes carry `session` and
+    /// `qualified_id`, which every pane call takes), else the own session's.
+    /// With `workspace`: that workspace of the own session only.
     pub async fn panes(workspace: Option<String>) -> Result<String, String> {
-        json_call(move |r| async move { r.pane_list(workspace.as_deref()).await }).await
+        json_call(move |r| async move {
+            match workspace {
+                Some(w) => r.pane_list(Some(&w)).await,
+                None => r.panes().await,
+            }
+        })
+        .await
     }
 
     /// `pane_read`: plain text (not JSON).
@@ -622,7 +632,8 @@ impl Jg {
     // --- 0.50: agent transcript, prompt queue, interrupt, harnesses ---
 
     /// What the host offers of the 0.50 agent API (from tools/list): JSON
-    /// `{transcript, agent_state, prompt_queue, interrupt, harness_status}`,
+    /// `{transcript, agent_state, prompt_queue, interrupt, harness_status,
+    /// pane_sessions}` (`pane_sessions`: 0.51 cross-session panes),
     /// all false on a 0.49 host (use parseTranscript / detectNeedsInput, the
     /// app's own queue and paneKeys esc then).
     pub async fn agent_features() -> Result<String, String> {
@@ -1429,10 +1440,26 @@ mod tests {
         Jg::set_project(Some("app".into()));
 
         // 0.50 agent tools.
-        mock.set_tools(&["agent_transcript", "agent_prompt_list", "agent_interrupt", "harness_status"]);
+        // 0.51: pane_list's schema has all_sessions.
+        mock.set_tool_defs(vec![
+            json!({"name": "agent_transcript"}),
+            json!({"name": "agent_prompt_list"}),
+            json!({"name": "agent_interrupt"}),
+            json!({"name": "harness_status"}),
+            json!({"name": "pane_list", "inputSchema": {"properties": {"all_sessions": {"type": "boolean"}}}}),
+        ]);
         let f: Value = serde_json::from_str(&block(Jg::agent_features()).unwrap()).unwrap();
         assert_eq!(f["transcript"], true);
         assert_eq!(f["interrupt"], true);
+        assert_eq!(f["pane_sessions"], true);
+        mock.reply_json("pane_list", json!({"panes": [
+            {"id": "ign/w1:p1", "session": "ign", "qualified_id": "ign/w1:p1"}
+        ]}));
+        let panes: Value = serde_json::from_str(&block(Jg::panes(None)).unwrap()).unwrap();
+        assert_eq!(panes["panes"][0]["qualified_id"], "ign/w1:p1");
+        assert_eq!(mock.calls_of("pane_list")[0], json!({"all_sessions": true}));
+        block(Jg::panes(Some("w1".into()))).unwrap();
+        assert_eq!(mock.calls_of("pane_list")[1], json!({"workspace": "w1"}));
         mock.reply_json(
             "agent_transcript",
             json!({"agent": "a1", "supported": true, "cursor": "9.0",

@@ -13,6 +13,12 @@ arguments (the ssh target), so one script covers every case:
   `agent_prompt` with queue, `agent_prompt_list` / `_cancel` / `_send_now`,
   `agent_interrupt`, `harness_status`, `host_info` with `path`); without it
   the fake is a 0.49 host and answers them `unknown tool`
+- `v051`: a 0.51 host (implies `v050`): `pane_list`'s schema in tools/list
+  has `all_sessions`; `pane_list {all_sessions}` lists panes of sessions
+  `s` (own, bare ids) and `jg-api` (qualified ids), each with `session`
+  and `qualified_id`; without `v051`, `pane_list` answers the own
+  session's panes in the 0.50 shape (no session fields, extra arguments
+  ignored). `pane_read` echoes its arguments as JSON.
 
 Tools: `echo` (returns its arguments), `slow` (sleeps `ms`, answered on a
 thread so later requests overtake it), `fail` (isError with a code),
@@ -27,7 +33,8 @@ import threading
 import time
 
 args = " ".join(sys.argv[1:])
-V050 = "v050" in args
+V051 = "v051" in args
+V050 = "v050" in args or V051
 V050_TOOLS = ["agent_transcript", "agent_prompt_list", "agent_prompt_cancel",
               "agent_prompt_send_now", "agent_interrupt", "harness_status"]
 QUEUE = []
@@ -87,7 +94,16 @@ for line in sys.stdin:
                  "agent_prompt", "host_info"]
         if V050:
             names += V050_TOOLS
-        out({"jsonrpc": "2.0", "id": id_, "result": {"tools": [{"name": n} for n in names]}})
+        names += ["pane_list", "pane_read"]
+        tools = [{"name": n} for n in names]
+        props = {"workspace": {"type": "string"}}
+        if V051:
+            for k in ("all_sessions", "session", "project"):
+                props[k] = {"type": "string"}
+        for t in tools:
+            if t["name"] == "pane_list":
+                t["inputSchema"] = {"type": "object", "properties": props}
+        out({"jsonrpc": "2.0", "id": id_, "result": {"tools": tools}})
     elif method == "tools/call":
         name, a = p.get("name"), p.get("arguments") or {}
         if name == "echo":
@@ -160,6 +176,25 @@ for line in sys.stdin:
                 {"harness": "claude", "installed": True, "path": "/usr/bin/claude",
                  "version": "2.1.0", "logged_in": True, "how": "credentials file", "transcript": True},
                 {"harness": "pi", "installed": False, "logged_in": "unknown", "transcript": False}]}))
+        elif name == "pane_list":
+            own = [{"id": "w1:p1", "workspace": "w1", "kind": "agent", "title": "lead"}]
+            if not V051:
+                text(id_, json.dumps({"panes": own}))
+            else:
+                for p_ in own:
+                    p_["session"], p_["qualified_id"] = "s", "s/" + p_["id"]
+                other = [{"id": "jg-api/w1:p1", "session": "jg-api", "qualified_id": "jg-api/w1:p1",
+                          "workspace": "w1", "kind": "agent", "title": "lead"}]
+                if a.get("all_sessions") and (a.get("project") or a.get("session")):
+                    text(id_, "all_sessions lists every session in scope: not with session or project",
+                         True, "invalid")
+                elif a.get("all_sessions"):
+                    text(id_, json.dumps({"panes": own + other,
+                                          "unreachable": [{"session": "gone", "error": "no socket"}]}))
+                else:
+                    text(id_, json.dumps({"panes": own}))
+        elif name == "pane_read":
+            text(id_, json.dumps(a))
         elif name == "events_wait":
             text(id_, json.dumps({"cursor": "c%d" % os.getpid(), "events": []}))
         else:

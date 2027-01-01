@@ -28,6 +28,7 @@
 
 import { batch, computed, Notifications, signal } from "nsh";
 import { Jg } from "jonggrang-native";
+import { qualifyPane } from "./scope";
 import type {
   Agent,
   AgentFeatures,
@@ -428,6 +429,9 @@ export interface ModelHost {
   panes(): Pane[];
   /** The open project's root path (panes of other projects never match an agent by name). */
   projectRoot?(): string | null;
+  /** 0.51: the candi session the open project runs in, when pane ids are qualified (team_status's
+   * agent `pane` is bare, in that session); null otherwise. */
+  paneSession?(): string | null;
   paneText(): Record<string, string>;
   visiblePanes(): string[];
   confirms(): HostConfirm[];
@@ -607,14 +611,17 @@ export function paneInRoot(pane: Pane, root: string | null | undefined): boolean
  * (the open project's path) a pane that says it belongs to another project never matches, by id
  * or by name: every team has a `lead`, and Stop / answers would go into another project's pane.
  */
-export function paneOfAgent(a: { name: string; pane?: unknown; status?: string | null }, panes: Pane[], root?: string | null): Pane | null {
+export function paneOfAgent(a: { name: string; pane?: unknown; status?: string | null }, panes: Pane[], root?: string | null, session?: string | null): Pane | null {
   // A gone agent has no pane: a pane with its name belongs to another project's agent.
   if (a.status === "gone") return null;
   const inRoot = (p: Pane) => paneInRoot(p, root);
   // Pane ids repeat across candi sessions (`w1:p1` in each), and pane_list lists only the
   // connection's session: a team in another session has its `pane` id on someone else's pane.
+  // 0.51: panes are keyed `<session>/<pane>` and team_status's `pane` is bare in the project's
+  // session (`session`), so qualify it first.
   if (typeof a.pane === "string") {
-    const p = panes.find((x) => x.id === a.pane);
+    const want = session ? qualifyPane(a.pane, session) : a.pane;
+    const p = panes.find((x) => x.id === want) ?? (want !== a.pane ? panes.find((x) => x.id === a.pane) : undefined);
     if (p && inRoot(p)) return p;
   }
   return panes.find((p) => p.agent?.name === a.name && inRoot(p)) ?? null;
@@ -728,7 +735,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     const done = answered();
     const tools = lastTool();
     return (host.agents() as AgentSummary[]).map((a) => {
-      const pane = paneOfAgent(a, panes, host.projectRoot?.());
+      const pane = paneOfAgent(a, panes, host.projectRoot?.(), host.paneSession?.());
       const task = taskOfAgent(a, tasks);
       const paneId = pane?.id ?? null;
       const parsed = paneId ? (ni[paneId] ?? null) : null;
@@ -820,7 +827,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
 
   function harnessOfPane(pane: string): string {
     const panes = host.panes();
-    const a = (host.agents() as AgentSummary[]).find((x) => paneOfAgent(x, panes, host.projectRoot?.())?.id === pane);
+    const a = (host.agents() as AgentSummary[]).find((x) => paneOfAgent(x, panes, host.projectRoot?.(), host.paneSession?.())?.id === pane);
     return a ? harnessOf(a) : "claude";
   }
 
@@ -876,7 +883,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
 
   const agentPaneIds = () => {
     const panes = host.panes();
-    return (host.agents() as AgentSummary[]).map((a) => paneOfAgent(a, panes, host.projectRoot?.())?.id).filter((x): x is string => !!x);
+    return (host.agents() as AgentSummary[]).map((a) => paneOfAgent(a, panes, host.projectRoot?.(), host.paneSession?.())?.id).filter((x): x is string => !!x);
   };
 
   function onEvents(events: JgEvent[], at: number): void {

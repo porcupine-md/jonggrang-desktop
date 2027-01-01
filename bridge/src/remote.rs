@@ -22,7 +22,11 @@ use crate::transport::{Transport, TransportKind};
 /// 0.50 agent tools as the SDK's `api::TOOLS` lists them). On a host
 /// with several projects in scope, such a call without `project` is refused
 /// with `project_ambiguous`: [`Remote::call`] adds the scoped project to
-/// these, and only these (pane_*, tab_*, workspace_* take none). Typed calls
+/// these, and only these (tab_*, workspace_* and pane_list take none). 0.51
+/// pane tools take `project` too: a bare pane id then means the pane in the
+/// candi session that runs the project (a qualified `<session>/<pane>` wins
+/// over it; a 0.50 host ignores it). `pane_list` is left out on purpose:
+/// with `project` it lists only that project's session. Typed calls
 /// ([`Remote::run`]) fill it from the SDK argument struct's `project` slot.
 pub const PROJECT_TOOLS: &[&str] = &[
     "project_open", "team_up", "team_down", "session_move", "team_status", "task_list", "task_get",
@@ -36,6 +40,9 @@ pub const PROJECT_TOOLS: &[&str] = &[
     // 0.50
     "agent_transcript", "agent_prompt_list", "agent_prompt_cancel", "agent_prompt_send_now",
     "agent_interrupt",
+    // 0.51
+    "pane_read", "pane_send", "pane_keys", "pane_split", "pane_close", "pane_focus", "pane_zoom",
+    "split_resize",
 ];
 
 /// Whether `tool` takes a `project` argument ([`PROJECT_TOOLS`]).
@@ -52,6 +59,24 @@ pub struct Remote {
     t: Arc<dyn Transport>,
     project: Option<String>,
     health: Option<mpsc::UnboundedSender<Error>>,
+    /// What the host offers, read once per connection (clones share it).
+    caps: Arc<Caps>,
+}
+
+#[derive(Default)]
+struct Caps {
+    sessions: tokio::sync::OnceCell<bool>,
+}
+
+/// Whether `tools/list` definitions show 0.51's cross-session panes:
+/// `pane_list`'s input schema has `all_sessions`.
+pub fn pane_sessions_in(defs: &[Value]) -> bool {
+    defs.iter()
+        .find(|t| t.get("name").and_then(Value::as_str) == Some("pane_list"))
+        .and_then(|t| t.get("inputSchema").or_else(|| t.get("input_schema")))
+        .and_then(|s| s.get("properties"))
+        .and_then(|p| p.get("all_sessions"))
+        .is_some()
 }
 
 impl std::fmt::Debug for Remote {
@@ -88,6 +113,7 @@ impl Remote {
             t,
             project: None,
             health: None,
+            caps: Arc::default(),
         }
     }
 
@@ -249,13 +275,43 @@ impl Remote {
         self.run(a).await
     }
 
-    /// `pane_list`, optionally of one workspace.
+    /// `pane_list` of the operator's own candi session, optionally of one
+    /// workspace. Never names the scoped project (a 0.51 host would list
+    /// that project's session instead).
     pub async fn pane_list(&self, workspace: Option<&str>) -> Result<PaneList> {
         let mut a = PaneListArgs::new();
         if let Some(w) = workspace {
             a = a.workspace(w);
         }
-        self.run(a).await
+        self.unscoped().run(a).await
+    }
+
+    /// Whether the host lists the panes of every candi session in its scope
+    /// (0.51: `pane_list` takes `all_sessions`; panes carry `session` and
+    /// `qualified_id`; pane tools take `<session>/<pane>`). Read from
+    /// `tools/list` once per connection; false when it cannot say.
+    pub async fn pane_sessions(&self) -> Result<bool> {
+        let t = self.t.clone();
+        let health = self.clone();
+        self.caps
+            .sessions
+            .get_or_try_init(|| async move {
+                let defs = health.report(t.tools().await)?;
+                Ok(pane_sessions_in(&defs))
+            })
+            .await
+            .copied()
+    }
+
+    /// Every pane this connection can reach: on a 0.51 host
+    /// ([`Remote::pane_sessions`]) `pane_list {all_sessions: true}` (every
+    /// session in scope, the own one first, `unreachable` naming the ones
+    /// it could not reach), else the own session's `pane_list`.
+    pub async fn panes(&self) -> Result<PaneList> {
+        if !self.pane_sessions().await? {
+            return self.pane_list(None).await;
+        }
+        self.unscoped().run(PaneListArgs::new().all_sessions(true)).await
     }
 
     /// `pane_read`: the pane's recent text (plain, no ANSI attributes);
@@ -325,7 +381,7 @@ impl Remote {
             self.team_status(),
             self.workspace_list(),
             self.tab_list(None),
-            self.pane_list(None),
+            self.panes(),
         );
         let mut s = Snapshot::default();
         let mut errors = Vec::new();

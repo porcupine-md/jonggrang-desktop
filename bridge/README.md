@@ -80,11 +80,10 @@ Candi session, like `jonggrang attach --remote <target> -s S`:
 `jonggrang-sdk` comes from git, pinned to a public rev:
 
 ```toml
-jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "8b04669b01e9ada71b864c26831d30d59696260c" } # v0.50.0 tag
+jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "8a6e85a16d2fcb5bc49c1e44e452bf4ca87b99f8" } # v0.51.0 tag
 ```
 
-The v0.50.0 tag is `8b04669b`: the release commit `834137f6` plus one CI
-test fix outside the SDK, so the SDK sources are the same.
+The v0.51.0 tag is `8a6e85a1`.
 `spikes/mobile-sdk/Cargo.toml` should use the same rev (it still names the
 0.48 rev `4a5dd289` until a task that leases it bumps it). To bump it,
 change `rev` in both, then refresh the lockfiles:
@@ -94,6 +93,22 @@ cargo update -p jonggrang-sdk --manifest-path bridge/Cargo.toml
 (cd app/ext/jonggrang-native && cargo update -p jonggrang-sdk)
 (cd spikes/mobile-sdk && cargo update -p jonggrang-sdk)
 ```
+
+## Panes across sessions (0.51)
+
+`Remote::pane_sessions()` reads `tools/list` once per connection
+(`Transport::tools`: `pane_list`'s input schema has `all_sessions`); it is also
+`Features::pane_sessions` (native `agentFeatures().pane_sessions`).
+`Remote::panes()` (native `panes()` with no workspace, and `snapshot`) is
+`pane_list {all_sessions: true}` there, else the own session's list;
+`pane_list` itself stays unscoped (with `project` a 0.51 host lists only that
+session; `all_sessions` with `project` is refused). Pane tools (`pane_read`,
+`pane_send`, `pane_keys`, `pane_zoom`, ...) are in `PROJECT_TOOLS`: they carry
+the scoped project, so a bare id means the project's session; a qualified
+`<session>/<pane>` wins; a 0.50 host ignores the argument. `EventFilter.session`
+watches another session's candi events. The store keys panes by
+`qualified_id`, qualifies team_status's bare agent `pane` with the project's
+session and the own session's event / confirm pane ids with the connection's.
 
 ## Operator tools (0.49: 85)
 

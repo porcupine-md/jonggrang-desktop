@@ -90,13 +90,19 @@ export function realHostBackend(): MockBackend {
  * A host with two candi sessions, reached over ssh (so the connection can move between them):
  * `desktop` runs in `main` and `lapis` in `ign`, each on workspace `w1` with a pane `w1:p1` named
  * `lead` (ids and names repeat across sessions). pane_list / workspace_list answer for the session
- * the machine is scoped to, like a real operator.
+ * the machine is scoped to, like a real operator (0.50).
+ *
+ * `crossSession` makes it a 0.51 host: pane_list {all_sessions} lists both sessions (the own one's
+ * ids bare, the other's qualified, each with `session` and `qualified_id`), agentFeatures says
+ * `pane_sessions`, team_status agents carry their bare `pane`, and paneRead / paneKeys take either
+ * id form (a bare id is the own session's).
  */
 export class TwoSessionHost extends MockBackend {
   /** Panes and workspaces by session. */
   bySession: Record<string, { panes: Pane[]; workspaces: Workspace[] }>;
+  readonly crossSession: boolean;
 
-  constructor() {
+  constructor(crossSession = false) {
     const data = mockData();
     const boards = realBoards();
     const lapis = `${H}/IGN/lapis`;
@@ -112,11 +118,17 @@ export class TwoSessionHost extends MockBackend {
     data.board = boards.desktop;
     data.tabs = [];
     super(data);
+    this.crossSession = crossSession;
     this.ambiguousProject = true;
     this.projectBoards = {
       desktop: boards.desktop,
-      lapis: { project: lapis, tasks: [], agents: [agent("lead", "lead", "working", lapis)], leases: [] } as unknown as Board,
+      lapis: { project: lapis, tasks: [], agents: [{ ...agent("lead", "lead", "working", lapis), pane: "w1:p1" }], leases: [] } as unknown as Board,
     };
+    if (crossSession) {
+      const b = this.projectBoards.desktop as unknown as { agents: Agent[] };
+      b.agents = b.agents.map((a) => (a.name === "lead" ? ({ ...a, pane: "w1:p1" } as Agent) : a));
+      this.data.paneText = { "main/w1:p1": "desktop lead screen", "ign/w1:p1": "lapis lead screen" };
+    }
     const pane = (name: string, project: string): Pane => ({
       id: "w1:p1",
       workspace: "w1",
@@ -139,12 +151,33 @@ export class TwoSessionHost extends MockBackend {
     if (p && this.projectBoards[p.name]) this.data.board = this.projectBoards[p.name];
     return super.teamStatus();
   }
+  private own(): string {
+    return this.data.projects.session ?? "main";
+  }
   private slice() {
-    return this.bySession[this.data.projects.session ?? "main"] ?? { panes: [], workspaces: [] };
+    return this.bySession[this.own()] ?? { panes: [], workspaces: [] };
+  }
+  /** A pane id as a 0.51 host resolves it: qualified, or bare in the own session. */
+  private qualify(id: string): string {
+    return id.includes("/") ? id : `${this.own()}/${id}`;
   }
   panes() {
-    this.data.panes = this.slice().panes;
+    if (!this.crossSession) {
+      this.data.panes = this.slice().panes;
+      return super.panes();
+    }
+    const own = this.own();
+    const order = [own, ...Object.keys(this.bySession).filter((s) => s !== own)];
+    this.data.panes = order.flatMap((s) =>
+      this.bySession[s].panes.map((p) => ({ ...p, session: s, qualified_id: `${s}/${p.id}`, id: s === own ? p.id : `${s}/${p.id}` })),
+    );
     return super.panes();
+  }
+  agentFeatures() {
+    return super.agentFeatures().then((f) => ({ ...f, pane_sessions: this.crossSession }));
+  }
+  paneRead(pane: string, lines?: number, screen?: boolean) {
+    return super.paneRead(this.crossSession ? this.qualify(pane) : pane, lines, screen);
   }
   workspaces() {
     this.data.workspaces = this.slice().workspaces;

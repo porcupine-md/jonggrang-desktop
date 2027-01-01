@@ -826,3 +826,26 @@ test("project pick by root: a repeated name opens the folder picked, shown by it
   expect(store.projectRoot()).toBe("/old/app");
   store.stop();
 });
+
+test("0.51 host: one connection serves every session's project, panes keyed by qualified id, no session switch", async () => {
+  const mock = new TwoSessionHost(true);
+  const store = createStore(mock, { ...FAST, switchCheckMs: 50 });
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", DESKTOP);
+  await until(() => store.online() && store.projects().length === 2 && store.panes().length === 2);
+  expect(store.panes().map((p) => p.id)).toEqual(["main/w1:p1", "ign/w1:p1"]);
+  expect(store.paneSessions()).toBe(true);
+  await until(() => store.agentView("lead")?.pane === "main/w1:p1");
+  await store.setProject(LAPIS);
+  await until(() => store.agents().some((a) => a.project === LAPIS));
+  await until(() => store.agentView("lead")?.pane === "ign/w1:p1");
+  expect(store.projectSession()).toBe(null);
+  expect(mock.callsOf("setMachineSession")).toHaveLength(0);
+  expect(store.session()).toBe("main");
+  // The own session's bare event ids are qualified.
+  store.applyEvents([{ type: "pane_change", what: "title", pane: "w1:p1", raw: { title: "renamed" } }]);
+  expect(store.panes().find((p) => p.id === "main/w1:p1")!.title).toBe("renamed");
+  expect(store.panes().find((p) => p.id === "ign/w1:p1")!.title).not.toBe("renamed");
+  store.stop();
+});

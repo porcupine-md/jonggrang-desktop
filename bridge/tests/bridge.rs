@@ -150,7 +150,9 @@ async fn typed_calls_fill_the_project_and_decode() {
 
     let calls = mock.calls();
     assert_eq!(calls[0], ("team_status".into(), json!({"project": "app"})));
-    assert_eq!(calls[2], ("pane_read".into(), json!({"pane": "w1:p1", "lines": 50})));
+    // SDK 0.51: pane tools take `project` (a bare id means that project's
+    // session); a 0.50 host ignores the argument.
+    assert_eq!(calls[2], ("pane_read".into(), json!({"pane": "w1:p1", "lines": 50, "project": "app"})));
     assert_eq!(
         calls[3],
         ("review_approve".into(), json!({"task": "t1", "note": "lgtm", "project": "app"}))

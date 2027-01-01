@@ -16,7 +16,7 @@ import type { Backend } from "./backend";
 import { createAgentModel, type AgentModelOptions } from "./agentModel";
 import { applyDelta, deltaOf } from "./delta";
 import { handled } from "./promise";
-import { findProject, isProjectAmbiguous, liveAgents, type ProjectTeam } from "./scope";
+import { findProject, isProjectAmbiguous, liveAgents, qualifyPane, type ProjectTeam } from "./scope";
 import type {
   AgentAddInput,
   AgentFeatures,
@@ -405,8 +405,15 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
 
   /** The open project, as the host's list has it. */
   const openProject = computed(() => findProject(projects(), currentRoot() ?? scopeOf(currentProject())));
-  /** The session the open project runs in when it is not the connection's, else null. */
+  /** 0.51: one connection reaches the panes of every candi session in scope (pane_list
+   * {all_sessions}; panes keyed by their qualified id). Session-follow is then never needed. */
+  const paneSessions = computed(() => !!agentFeatures()?.pane_sessions || panes().some((p) => !!p.qualified_id));
+  /** A bare pane id of the connection's own session (events, confirms) as the store keys it. */
+  const qid = (id: string): string => (paneSessions() ? qualifyPane(id, session()) : id);
+  /** The session the open project runs in when it is not the connection's and the connection
+   * cannot reach its panes (a host before 0.51), else null. */
   const projectSession = computed(() => {
+    if (paneSessions()) return null;
     const want = openProject()?.session;
     const have = session();
     return want && have && want !== have ? want : null;
@@ -698,6 +705,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       const now = Date.now();
       const seeded = (await backend.pendingConfirms())
         .map((c) => hostConfirmOf(c, now))
+        .map((c) => (c?.pane ? { ...c, pane: qid(c.pane) } : c))
         .filter((c): c is HostConfirm => c !== null && !liveResolved.has(c.id));
       const ids = new Set(seeded.map((c) => c.id));
       const live = confirms().filter((c) => liveAdded.has(c.id) && !ids.has(c.id));
@@ -712,8 +720,9 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   function applyConfirm(e: Extract<JgEvent, { type: "host" }>, receivedAt: number): void {
     const raw = e.raw ?? {};
     if (e.what === "confirm_pending") {
-      const c = hostConfirmOf(raw, receivedAt);
-      if (!c) return;
+      const c0 = hostConfirmOf(raw, receivedAt);
+      if (!c0) return;
+      const c = c0.pane ? { ...c0, pane: qid(c0.pane) } : c0;
       if (seeding > 0) liveAdded.add(c.id);
       if (!confirms().some((x) => x.id === c.id)) confirms.set([...confirms(), c]);
     } else if (e.what === "confirm_resolved") {
@@ -800,7 +809,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   async function refreshPanes(): Promise<void> {
     if (switching() !== null) return;
     reloadLayouts();
-    const list = await backend.panes();
+    // 0.51: key every pane by `<session>/<pane>` (bare ids repeat across sessions); pane calls take it.
+    const list = (await backend.panes()).map((p) => (p.qualified_id && p.id !== p.qualified_id ? { ...p, id: p.qualified_id } : p));
     if (switching() !== null) return;
     const ids = new Set(list.map((p) => p.id));
     batch(() => {
@@ -945,6 +955,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
 
   /** Applies one batch of events. Exported for tests through the store. */
   function apply(events: JgEvent[], receivedAt = Date.now()): void {
+    events = qualifyEvents(events);
     let ws = false;
     let tb = false;
     let pn = false;
@@ -1016,6 +1027,20 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     if (pj) refreshProjects().catch(background);
   }
 
+  /** 0.51: the own session's events name panes by their bare id; the store keys them qualified.
+   * Ids already qualified (another session's events) and 0.50 hosts are left alone. */
+  function qualifyEvents(events: JgEvent[]): JgEvent[] {
+    if (!paneSessions()) return events;
+    return events.map((e) => {
+      let out = e;
+      if ("pane" in e && typeof e.pane === "string" && !e.pane.includes("/")) out = { ...e, pane: qid(e.pane) } as JgEvent;
+      if (out.type === "host" && out.what === "seen" && Array.isArray(out.raw?.panes)) {
+        out = { ...out, raw: { ...out.raw, panes: (out.raw.panes as unknown[]).map((p) => (typeof p === "string" ? qid(p) : p)) } };
+      }
+      return out;
+    });
+  }
+
   /** Buffers a batch and hands it to the listeners, before the store applies it:
    * listeners see the panes as they were when the event arrived. A throwing
    * listener is reported and never stops the loop. */
@@ -1042,8 +1067,9 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         if (b.reset) {
           await refreshAll();
         } else if (b.events.length > 0) {
-          deliver(b.events);
-          apply(b.events);
+          const evs = qualifyEvents(b.events);
+          deliver(evs);
+          apply(evs);
         }
       } catch (e) {
         if (!running || myGen !== gen) return;
@@ -1149,6 +1175,10 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     currentProject,
     /** The open project's root path (a name when the host's list does not know it yet). */
     projectRoot: (): string | null => currentRoot() ?? scopeOf(currentProject()),
+    /** 0.51: the open project's candi session when panes are keyed by qualified id, else null. */
+    paneSession: (): string | null => (paneSessions() ? (openProject()?.session ?? session()) : null),
+    /** 0.51: whether this connection reaches every candi session's panes (no session switch). */
+    paneSessions,
     /** The open project's session when the connection serves another one (its panes are not
      * listed here), else null. */
     projectSession,
@@ -1556,6 +1586,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       tasks,
       panes,
       projectRoot: store.projectRoot,
+      paneSession: store.paneSession,
       paneText,
       visiblePanes,
       confirms,

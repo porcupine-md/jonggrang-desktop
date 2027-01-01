@@ -562,8 +562,13 @@ pub struct EventFilter {
     /// Only events of these projects (names or roots; 0.48 hosts). Empty:
     /// the `Remote`'s project, or every project in scope.
     pub projects: Vec<String>,
-    /// Only events of this pane.
+    /// Only events of this pane: bare, or qualified `<session>/<pane>`
+    /// (0.51: then that session's candi events).
     pub pane: Option<String>,
+    /// 0.51: watch this candi session's events instead of the operator's
+    /// own (its events carry `session` and qualified pane ids). A 0.50 host
+    /// ignores it.
+    pub session: Option<String>,
     /// With `pane`: wait until its output matches this regular expression.
     pub output: Option<String>,
     /// Seconds each long-poll waits on the host (default 30, at most 60).
@@ -606,6 +611,9 @@ impl Remote {
         if let Some(p) = &filter.pane {
             a = a.pane(p.clone());
         }
+        if let Some(s) = &filter.session {
+            a = a.session(s.clone());
+        }
         if let Some(o) = &filter.output {
             a = a.output(o.clone());
         }
@@ -628,6 +636,7 @@ impl Remote {
             projects: f.projects.clone(),
             kinds: f.kinds.clone(),
             pane: f.pane.clone(),
+            session: f.session.clone(),
             output: f.output.clone(),
             timeout: f.timeout,
         }

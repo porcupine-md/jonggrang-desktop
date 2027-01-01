@@ -15,12 +15,12 @@ name = "jg_bridge"
 path = "src/lib.rs"
 
 [dependencies]
-# The jonggrang client SDK, pinned to a public git rev (the v0.50.0 tag); it is
+# The jonggrang client SDK, pinned to a public git rev (the v0.51.0 tag); it is
 # not on crates.io yet. Bump `rev` here and in spikes/mobile-sdk together.
 # For SDK development against a local checkout, see bridge/README.md
 # ("Local SDK override"). Default features: iroh with tls-auto, the desktop
 # extras and mdns.
-jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "8b04669b01e9ada71b864c26831d30d59696260c" }
+jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "8a6e85a16d2fcb5bc49c1e44e452bf4ca87b99f8" }
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "process", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

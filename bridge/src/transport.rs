@@ -53,6 +53,19 @@ pub trait Transport: Send + Sync + 'static {
     fn call_text<'a>(&'a self, tool: &'a str, args: Value) -> BoxFut<'a, Result<String>>;
     /// The tool names this connection lists (they depend on the mode).
     fn tool_names(&self) -> BoxFut<'_, Result<Vec<String>>>;
+    /// The tools this connection lists, as `tools/list` has them (`name`,
+    /// `inputSchema`, ...): what a host accepts beyond its tool names, e.g.
+    /// 0.51's `pane_list {all_sessions}`. Default: `{name}` each.
+    fn tools(&self) -> BoxFut<'_, Result<Vec<Value>>> {
+        Box::pin(async move {
+            Ok(self
+                .tool_names()
+                .await?
+                .into_iter()
+                .map(|n| serde_json::json!({ "name": n }))
+                .collect())
+        })
+    }
     /// A liveness check.
     fn ping(&self) -> BoxFut<'_, Result<()>>;
     /// Closes the connection.
@@ -218,6 +231,10 @@ impl Transport for SdkTransport {
         })
     }
 
+    fn tools(&self) -> BoxFut<'_, Result<Vec<Value>>> {
+        Box::pin(self.op.tools())
+    }
+
     fn ping(&self) -> BoxFut<'_, Result<()>> {
         Box::pin(self.op.ping())
     }
@@ -288,6 +305,7 @@ struct MockInner {
     replies: HashMap<String, VecDeque<MockReplyFn>>,
     calls: Vec<(String, Value)>,
     tools: Vec<String>,
+    defs: Option<Vec<Value>>,
     ping: Option<String>,
     closed: bool,
     grant: Option<Grant>,
@@ -339,6 +357,20 @@ impl MockTransport {
     /// The tool names [`Transport::tool_names`] returns.
     pub fn set_tools(&self, names: &[&str]) -> &Self {
         self.inner.lock().unwrap().tools = names.iter().map(|s| s.to_string()).collect();
+        self
+    }
+
+    /// What [`Transport::tools`] returns (and [`Transport::tool_names`] their
+    /// names): tool definitions with an `inputSchema`, e.g. a 0.51 host's
+    /// `pane_list` with `all_sessions`. Unset: `{name}` of each
+    /// [`MockTransport::set_tools`] name.
+    pub fn set_tool_defs(&self, defs: Vec<Value>) -> &Self {
+        let mut g = self.inner.lock().unwrap();
+        g.tools = defs
+            .iter()
+            .filter_map(|t| t.get("name").and_then(Value::as_str).map(str::to_owned))
+            .collect();
+        g.defs = Some(defs);
         self
     }
 
@@ -432,6 +464,14 @@ impl Transport for MockTransport {
     fn tool_names(&self) -> BoxFut<'_, Result<Vec<String>>> {
         let tools = self.inner.lock().unwrap().tools.clone();
         Box::pin(async move { Ok(tools) })
+    }
+
+    fn tools(&self) -> BoxFut<'_, Result<Vec<Value>>> {
+        let g = self.inner.lock().unwrap();
+        let defs = g.defs.clone().unwrap_or_else(|| {
+            g.tools.iter().map(|n| serde_json::json!({ "name": n })).collect()
+        });
+        Box::pin(async move { Ok(defs) })
     }
 
     fn ping(&self) -> BoxFut<'_, Result<()>> {

@@ -28,16 +28,19 @@ fn host_tools() -> Vec<(String, bool)> {
 fn project_tools_match_the_host_schemas() {
     let host = host_tools();
     let mut want: BTreeSet<String> = host.iter().filter(|(_, p)| *p).map(|(n, _)| n.clone()).collect();
-    // Tools newer than the 0.49 fixture, as the SDK's table lists them.
+    // Tools newer than the 0.49 fixture, and arguments added since (0.51's
+    // pane tools), as the SDK's table lists them; pane_list is left out on
+    // purpose (with `project` it lists only that project's session).
     for t in jg_bridge::api::TOOLS {
-        if !host.iter().any(|(n, _)| n == t.name) && t.args.contains(&"project") {
+        if t.args.contains(&"project") && t.name != "pane_list" {
             want.insert(t.name.to_owned());
         }
     }
     let have: BTreeSet<String> = PROJECT_TOOLS.iter().map(|s| s.to_string()).collect();
     assert_eq!(have, want);
     assert!(takes_project("agent_prompt"));
-    assert!(!takes_project("pane_send"));
+    assert!(takes_project("pane_send"));
+    assert!(!takes_project("pane_list"));
 }
 
 #[tokio::test]
@@ -53,7 +56,9 @@ async fn every_tool_whose_schema_has_project_gets_it() {
         let calls = mock.calls_of(name);
         assert_eq!(calls.len(), 1, "{name}");
         let got = calls[0].get("project").cloned();
-        if *has {
+        // 0.51 added `project` to the pane tools (not pane_list).
+        let has = *has || (name.starts_with("pane_") && name != "pane_list") || name == "split_resize";
+        if has {
             assert_eq!(got, Some(json!("jg-uji")), "{name} must carry the project");
         } else {
             assert_eq!(got, None, "{name} takes no project");
@@ -95,9 +100,11 @@ async fn typed_calls_carry_the_project() {
     let _ = r.git_log(None, None, None).await;
     let _ = r.git_commit("msg").await;
     let _ = r.files_list(None, None, None, None, false).await;
-    // Pane tools take no project: pane ids are global.
+    // 0.51: pane tools carry it too (a bare id is the project's session's pane);
+    // pane_list never does (it would list only that session).
     let _ = r.pane_send("w1:p1", "hi", true).await;
     let _ = r.pane_keys("w1:p1", &["enter"]).await;
+    let _ = r.pane_list(None).await;
     let calls = mock.calls();
     assert!(calls.len() >= 20);
     for (tool, args) in calls {

@@ -37,6 +37,12 @@ pub struct Features {
     pub interrupt: bool,
     /// `harness_status` (and `host_info.path` / `harnesses`).
     pub harness_status: bool,
+    /// 0.51: panes of every candi session in scope ([`Remote::pane_sessions`]):
+    /// `pane_list {all_sessions}`, `session` / `qualified_id` on panes,
+    /// pane tools taking `<session>/<pane>` or `project`. Not a tool name:
+    /// read from `pane_list`'s input schema.
+    #[serde(default)]
+    pub pane_sessions: bool,
 }
 
 impl Features {
@@ -49,6 +55,7 @@ impl Features {
             prompt_queue: has("agent_prompt_list"),
             interrupt: has("agent_interrupt"),
             harness_status: has("harness_status"),
+            pane_sessions: false,
         }
     }
 }
@@ -71,7 +78,9 @@ pub struct PromptOptions {
 impl Remote {
     /// Which 0.50 agent tools the host lists for this device.
     pub async fn features(&self) -> Result<Features> {
-        Ok(Features::from_tools(&self.tool_names().await?))
+        let mut f = Features::from_tools(&self.tool_names().await?);
+        f.pane_sessions = self.pane_sessions().await?;
+        Ok(f)
     }
 
     /// `agent_transcript` (0.50): one page of `agent`'s harness log, oldest
