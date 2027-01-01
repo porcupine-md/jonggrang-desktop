@@ -5,15 +5,20 @@
 import { cleanup, effect, signal, Text, untracked, View } from "nsh";
 import { Toast as BaseToast, ToastStack } from "nsh/base";
 import type { Store } from "../store";
-import type { ShellApi } from "../screens";
+import type { NavItem, ShellApi } from "../screens";
 import { inboxCounts, isNeedsYou, observeStatuses, paneOf } from "../screens/inbox/model";
 import { ActionButton, Banner, IconButton, Pill, TEXT_SIZE, TONE_BORDER, TONE_TEXT, V3_RADIUS, type BannerTone } from "../ui";
 import { errorText, isTeamNotRunning } from "../ui/errors";
 import { currentProjectName } from "./status";
 
-/** How long a toast stays (ms), and how many show at once (§4.8). */
+/** How long a toast stays (ms), and how many show at once (§4.8; two since v6-inbox-polish: a
+ * third covered the Board's banner row). */
 export const TOAST_MS = 6000;
-export const TOAST_MAX = 3;
+export const TOAST_MAX = 2;
+
+/** Desktop: the stack's top edge (pt), below the 48pt header and one banner row (the Board's
+ * "N agents wait for a trust prompt" ends near 100pt): a toast never covers a banner's button. */
+export const TOAST_TOP = 112;
 
 /** The stack lays toasts out a toast's height (at most) plus a gap apart, collapsed too: two
  * toasts never draw on top of each other (v5 real-host round, open item 4). A needs-you toast is
@@ -32,18 +37,46 @@ export interface AppToast {
   tone: BannerTone;
 }
 
+/**
+ * Whether the views on screen already show `agent`'s needs-you item, so its toast only covers
+ * them: the Inbox lists every needs-you item; the Board's trust banner names the agents on the
+ * trust dialog.
+ */
+export function shownOnScreen(agent: string, shown: readonly NavItem[], trustWaiting: readonly string[]): boolean {
+  return shown.some((i) => i.kind === "view" && (i.view === "inbox" || (i.view === "board" && trustWaiting.includes(agent))));
+}
+
+/** The toasts after `fresh` arrive: one per agent (the newest), needs-you toasts the screen already
+ * shows left out (`redundant`), at most TOAST_MAX, newest kept. */
+export function nextToasts(cur: readonly AppToast[], fresh: readonly AppToast[], redundant: (t: AppToast) => boolean = () => false): AppToast[] {
+  const keep = cur.filter((t) => !fresh.some((f) => f.agent === t.agent));
+  return [...keep, ...fresh].filter((t) => !(t.tone === "amber" && redundant(t))).slice(-TOAST_MAX);
+}
+
 /** Badge counts the shell shows: needs you and finished (unread). */
 export const toastCounts = (store: Store) => inboxCounts(store);
 
 let seq = 0;
 
 /** The toast stack over the whole shell; owns the status observer. */
-export function AppToasts(props: { store: Store; shell: ShellApi }) {
+export function AppToasts(props: { store: Store; shell: ShellApi; shown?: () => readonly NavItem[] }) {
   const store = props.store;
   const toasts = signal<AppToast[]>([]);
   const timers = new Set<ReturnType<typeof setTimeout>>();
   cleanup(() => timers.forEach(clearTimeout));
   const dismiss = (id: number) => toasts.set(toasts().filter((t) => t.id !== id));
+  /** A needs-you toast whose item the Inbox / Board on screen already shows. */
+  const redundant = (t: AppToast) =>
+    shownOnScreen(t.agent, props.shown?.() ?? [], (store.trustWaiting?.() ?? []).map((v) => v.name));
+
+  // The screen comes to show a toast's item (the Inbox opened, a trust banner appeared): it goes.
+  effect(() => {
+    const cur = toasts();
+    if (cur.length === 0) return;
+    if (!cur.some((t) => t.tone === "amber" && redundant(t))) return;
+    // Written outside the observing run so the graph does not re-run from inside it.
+    queueMicrotask(() => untracked(() => toasts.set(toasts().filter((t) => !(t.tone === "amber" && redundant(t))))));
+  });
 
   effect(() => {
     store.agents();
@@ -66,10 +99,7 @@ export function AppToasts(props: { store: Store; shell: ShellApi }) {
       }
       if (fresh.length === 0) return;
       // Written outside the observing run so the graph does not re-run from inside it.
-      queueMicrotask(() => {
-        const keep = toasts().filter((t) => !fresh.some((f) => f.agent === t.agent));
-        toasts.set([...keep, ...fresh].slice(-TOAST_MAX));
-      });
+      queueMicrotask(() => toasts.set(nextToasts(toasts(), fresh, redundant)));
       for (const t of fresh) {
         const h = setTimeout(() => {
           timers.delete(h);
@@ -102,7 +132,8 @@ export function AppToasts(props: { store: Store; shell: ShellApi }) {
         placement={mobile() ? "topCenter" : "topRight"}
         motion={stackMotion(TOAST_H)}
         onCancel={() => toasts.set(toasts().slice(0, -1))}
-        class={`absolute ${mobile() ? "top-14 left-3 right-3" : "top-12 right-3 w-80"}`}
+        style={mobile() ? undefined : { top: TOAST_TOP }}
+        class={`absolute ${mobile() ? "top-14 left-3 right-3" : "right-3 w-80"}`}
       >
         <Each of={toasts()}>
           {(t) => (

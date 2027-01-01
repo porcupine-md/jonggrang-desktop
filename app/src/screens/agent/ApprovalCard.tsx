@@ -30,15 +30,29 @@ const STYLE_BOX: Record<AnswerStyle, string> = {
 };
 const STYLE_TEXT: Record<AnswerStyle, string> = { deny: "text-tone-red", ghost: "text-strong", outline: "text-strong", primary: "text-on-tone" };
 
-function AnswerButtonView(props: { b: AnswerButton; onAnswer: (key: string) => void; prefix: string; size?: "sm" | "md" }) {
-  const st = () => answerStyle(props.b);
+/**
+ * One answer button. Deny and the amber Allow once never shrink; the choices between them (long
+ * "Yes, and don't ask again for …" labels) shrink to one truncated line with the full label as the
+ * tooltip, so the row never wraps (v6-inbox-polish: Allow once fell onto its own line at 1440).
+ * The Inbox card draws the same button (`testID` names its own test ids).
+ */
+export function AnswerButtonView(props: { b: AnswerButton; onAnswer: (key: string) => void; prefix?: string; testID?: string; size?: "sm" | "md"; style?: AnswerStyle }) {
+  const st = () => props.style ?? answerStyle(props.b);
+  const fixed = () => st() === "deny" || st() === "primary";
   return (
     <BaseButton
-      testID={`${props.prefix}-${props.b.role === "deny" ? "deny" : props.b.hint}`}
+      testID={props.testID ?? `${props.prefix}-${props.b.role === "deny" ? "deny" : props.b.hint}`}
       accessibilityLabel={`${props.b.label} (${props.b.hint})${props.b.allows ? `: ${props.b.allows.join(", ")}` : ""}`}
+      tooltip={
+        fixed() ? undefined : (
+          <View class="rounded-sm border border-border bg-popover px-2 py-1">
+            <Text class="text-[11px] leading-[14px] text-popover-foreground">{props.b.label}</Text>
+          </View>
+        )
+      }
       onPress={() => props.onAnswer(props.b.key)}
-      class={`shrink-0 flex-row items-center gap-1.5 rounded-md px-2.5 ${props.size === "sm" ? "h-6" : "h-7"} ${STYLE_BOX[st()]}`}>
-      <Text class={`line-clamp-1 text-[13px] leading-[16px] ${STYLE_TEXT[st()]}`}>{props.b.label}</Text>
+      class={`${fixed() ? "shrink-0" : "min-w-0 shrink"} flex-row items-center gap-1.5 rounded-md px-2.5 ${props.size === "sm" ? "h-6" : "h-7"} ${STYLE_BOX[st()]}`}>
+      <Text class={`${fixed() ? "" : "min-w-0 shrink"} line-clamp-1 text-[13px] leading-[16px] ${STYLE_TEXT[st()]}`}>{props.b.label}</Text>
       <KeyHint text={props.b.hint} tone={st() === "primary" ? "bg-on-tone/20 text-on-tone" : undefined} />
     </BaseButton>
   );
@@ -49,7 +63,7 @@ function AnswerButtons(props: { buttons: AnswerButton[]; onAnswer: (key: string)
   const deny = () => props.buttons.filter((b) => b.role === "deny");
   const rest = () => props.buttons.filter((b) => b.role !== "deny");
   return (
-    <View class={`flex-row items-center gap-2 ${props.spread ? "flex-1" : ""}`}>
+    <View class={`min-w-0 flex-row items-center gap-2 ${props.spread ? "flex-1" : ""}`}>
       <Each of={deny()}>{(b) => <AnswerButtonView b={b()} onAnswer={props.onAnswer} prefix={props.prefix} size={props.size} />}</Each>
       <If when={props.spread}>
         <View class="flex-1" />

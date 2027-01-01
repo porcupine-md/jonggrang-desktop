@@ -8,7 +8,7 @@ import { Input } from "nsh/base";
 import type { AttentionItem, GateLog, Store } from "../../store";
 import { isPlainQuestion } from "../../store/agentModel";
 import { ActionButton, Banner, HarnessIcon, Icon, KeyChip, Label, Pill, type IconName } from "../../ui";
-import { heldList, listHover, type Held } from "../../ui/holdOrder";
+import { heldList, type Held } from "../../ui/holdOrder";
 import type { ScreenProps, ShellApi } from "../types";
 import {
   SECTION_LABEL,
@@ -28,10 +28,11 @@ import {
   moveFocus,
   nextNeedsYou,
   promptButtons,
-  promptId,
   pruneDismissed,
   quickReplies,
+  rowKeyOf,
   segmentCount,
+  unanswered,
   visibleItems,
   type GateFailure,
   type InboxKeyAction,
@@ -39,6 +40,8 @@ import {
   type Segment,
 } from "./attention";
 import { commandLine, jonggrangAllowKey, isJonggrangToolPrompt, isReadingPrompt, promptDetail } from "../agent/model";
+import { AnswerButtonView, type AnswerStyle } from "../agent/ApprovalCard";
+import type { AnswerButton } from "../agent/model";
 import { autoAllowCount, autoAllowOn, setAutoAllow } from "./autoAllow";
 import { ageLabel, projectName } from "./model";
 import { shortcutLabel } from "../../shell/menu";
@@ -77,6 +80,8 @@ interface Ctx {
   fail: (e: unknown) => void;
   /** A short notice (an answer refused because its prompt is gone). */
   notice: (text: string) => void;
+  /** The card's prompt was answered from here: it leaves the list at once. */
+  answered: (it: AttentionItem) => void;
 }
 
 const run = (c: Ctx, p: Promise<unknown>) => void p.catch(c.fail);
@@ -93,6 +98,7 @@ function answerCard(c: Ctx, it: AttentionItem, send: (agent: string) => Promise<
     c.notice(refused);
     return;
   }
+  c.answered(it);
   run(c, send(target!.agent));
 }
 
@@ -167,6 +173,8 @@ function MonoBlock(props: { children: any; testID?: string }) {
 
 // ---------------------------------------------------------------- bodies per kind
 
+const STYLE_OF: Record<PromptButton["kind"], AnswerStyle> = { danger: "deny", ghost: "ghost", outline: "outline", attention: "primary" };
+
 function PermissionBody(props: { c: Ctx; it: AttentionItem }) {
   const n = () => props.it.needsInput!;
   const buttons = () => promptButtons(n());
@@ -176,16 +184,15 @@ function PermissionBody(props: { c: Ctx; it: AttentionItem }) {
     const a = buttons().find((b) => b.allows?.length)?.allows;
     return a && (a.length > 1 || !buttons().some((b) => b.label.includes(a[0]))) ? `Always allow adds: ${a.join(", ")}` : null;
   };
+  // The workspace card's button: Deny and Allow once keep their size, the choices between them
+  // truncate (full label as the tooltip), so the row never wraps.
   const key = (b: PromptButton) => (
-    <View class="shrink-0">
-      <KeyButton
-        testID={`${tid()}-key-${b.hint}`}
-        label={b.label}
-        hint={b.hint}
-        kind={b.kind}
-        onPress={() => answerCard(props.c, props.it, (a) => props.c.store.approve(a, b.key))}
-      />
-    </View>
+    <AnswerButtonView
+      testID={`${tid()}-key-${b.hint}`}
+      b={{ key: b.key, label: b.label, hint: b.hint, role: b.kind === "danger" ? "deny" : b.kind === "attention" ? "once" : "other", allows: b.allows } as AnswerButton}
+      style={STYLE_OF[b.kind]}
+      onAnswer={() => answerCard(props.c, props.it, (a) => props.c.store.approve(a, b.key))}
+    />
   );
   const allowTeam = () => {
     setAutoAllow(true, props.c.store);
@@ -203,17 +210,21 @@ function PermissionBody(props: { c: Ctx; it: AttentionItem }) {
           <Mono testID={`${tid()}-allow-note`} text={note()!} tone="faint" />
         </If>
       </MonoBlock>
-      <View class="flex-row items-center gap-2">
-        <OpenAgent testID={`${tid()}-open`} c={props.c} it={props.it} />
+      <View testID={`${tid()}-actions`} class="flex-row items-center gap-2">
+        <View class="shrink-0">
+          <OpenAgent testID={`${tid()}-open`} c={props.c} it={props.it} />
+        </View>
         <View class="flex-1" />
         <If when={props.c.store.canAct()}>
-          <Each of={buttons().filter((b) => b.kind === "danger")} key={(b) => b.key}>
-            {(b) => key(b())}
-          </Each>
-          <View class="w-3" />
-          <Each of={buttons().filter((b) => b.kind !== "danger")} key={(b) => b.key}>
-            {(b) => key(b())}
-          </Each>
+          <View class="min-w-0 shrink flex-row items-center gap-2">
+            <Each of={buttons().filter((b) => b.kind === "danger")} key={(b) => b.key}>
+              {(b) => key(b())}
+            </Each>
+            <View class="w-3 shrink-0" />
+            <Each of={buttons().filter((b) => b.kind !== "danger")} key={(b) => b.key}>
+              {(b) => key(b())}
+            </Each>
+          </View>
         </If>
       </View>
       <If when={props.c.store.canAct() && isJonggrangToolPrompt(n()) && !autoAllowOn(props.c.store)}>
@@ -526,6 +537,36 @@ const HINTS: [string, string][] = [
   ["1 2 3", "approve the focused prompt"],
 ];
 
+/** How long an answered card stays hidden while its prompt is still reported (the screen not read
+ * again yet): past it, a prompt the answer did not clear shows again. */
+export const ANSWERED_HIDE_MS = 5000;
+/** The list stops holding still this long after the pointer's last move over it, even when no
+ * pointer-leave comes (a window that lost the pointer, a card that took the press). */
+export const HOLD_IDLE_MS = 1500;
+
+/** The pointer is over the list and moved in the last HOLD_IDLE_MS: spread `hoverProps`. */
+function idleHover() {
+  const over = signal(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const moved = () => {
+    over.set(true);
+    clearTimeout(timer);
+    timer = setTimeout(() => over.set(false), HOLD_IDLE_MS);
+  };
+  cleanup(() => clearTimeout(timer));
+  return {
+    over,
+    hoverProps: {
+      onMouseEnter: moved,
+      onMouseMove: moved,
+      onMouseLeave: () => {
+        clearTimeout(timer);
+        over.set(false);
+      },
+    },
+  };
+}
+
 function HintBar() {
   return (
     <View testID="inbox-hints" class="hidden h-9 flex-row items-center gap-4 border-t border-hairline px-6 md:flex">
@@ -557,7 +598,30 @@ export function InboxScreen(props: ScreenProps) {
   const now = signal(Date.now());
   const timer = setInterval(() => now.set(Date.now()), 30000);
   cleanup(() => clearInterval(timer));
-  const c: Ctx = { store, shell: props.shell, fail: (e) => error.set(e instanceof Error ? e.message : String(e)), notice: showNotice };
+  // Row keys answered from here (optimistic) → when. A live card stays hidden ANSWERED_HIDE_MS (past
+  // it, a prompt the answer did not clear shows again); a faded held row of it never shows.
+  const answered = signal<Record<string, number>>({});
+  /** Bumped when an answered card's hide time runs out (the live filter looks again). */
+  const answerTick = signal(0);
+  const answerTimers = new Set<ReturnType<typeof setTimeout>>();
+  cleanup(() => answerTimers.forEach(clearTimeout));
+  const markAnswered = (it: AttentionItem) => {
+    if (!it.needsInput) return;
+    answered.set({ ...answered(), [rowKeyOf(it)]: Date.now() });
+    const h = setTimeout(() => {
+      answerTimers.delete(h);
+      answerTick.set(answerTick() + 1);
+    }, ANSWERED_HIDE_MS);
+    answerTimers.add(h);
+  };
+  /** The answered keys whose live card is still hidden. */
+  const hiddenNow = () => {
+    answerTick();
+    const now = Date.now();
+    const a = answered();
+    return Object.keys(a).filter((k) => now - a[k] < ANSWERED_HIDE_MS);
+  };
+  const c: Ctx = { store, shell: props.shell, fail: (e) => error.set(e instanceof Error ? e.message : String(e)), notice: showNotice, answered: markAnswered };
 
   // An item that left (its cause ended) is forgotten: if it comes back, it shows again.
   effect(() => {
@@ -567,7 +631,9 @@ export function InboxScreen(props: ScreenProps) {
     if (next.length !== d.length) dismissed.set(next);
   });
 
-  const all = () => visibleItems(store.attention(), dismissed());
+  // Header, segments and section counts all count these: the live items, less the dismissed and
+  // the answered ones (never the faded rows the held list keeps).
+  const all = () => unanswered(visibleItems(store.attention(), dismissed()), hiddenNow());
   const counts = () => countsOf(all());
   const shown = () => inSegment(all(), segment());
   const ids = () => shown().map((x) => x.id);
@@ -575,15 +641,35 @@ export function InboxScreen(props: ScreenProps) {
   const focusedItem = () => shown().find((x) => x.id === focused()) ?? null;
   // v6 F5: while the pointer is over the list, cards keep their places; one that left stays
   // faded where it was and new ones join at the end of their section. A prompt is its own row
-  // (its id and box), so a new prompt from the same agent never takes the place of the old one.
-  const hover = listHover();
-  const rowKey = (x: AttentionItem) => `${x.id}#${promptId(x.needsInput) ?? ""}`;
-  const held = heldList(shown, rowKey, hover.over);
+  // (rowKeyOf: agent, pane, what it asks), so a new prompt from the same agent never takes the
+  // place of the old one, and one prompt is one row whichever source reported it. An answered
+  // card never stays faded: it leaves at once.
+  const hover = idleHover();
+  const held = heldList(shown, rowKeyOf, hover.over);
+  // An answered prompt that left the store's items and the held rows is forgotten (the same
+  // command asked again shows).
+  effect(() => {
+    const live = new Set(store.attention().map(rowKeyOf));
+    for (const h of held()) live.add(h.key);
+    const a = untracked(answered);
+    const stale = Object.keys(a).filter((k) => !live.has(k));
+    if (stale.length === 0) return;
+    // Written outside the observing run so the graph does not re-run from inside it.
+    queueMicrotask(() => {
+      const next = { ...answered() };
+      for (const k of stale) delete next[k];
+      answered.set(next);
+    });
+  });
+  const rows = () => {
+    const a = answered();
+    return held().filter((h) => !(h.gone && h.key in a));
+  };
   // A held row whose item left: its own test ids (`…-gone`), never those of the live card.
   const shownItem = (h: Held<AttentionItem>): AttentionItem => (h.gone ? { ...h.item, id: `${h.item.id}:gone` } : h.item);
   const sections = () =>
     (["needs-you", "reviews", "failed", "done"] as const)
-      .map((s) => ({ section: s, items: held().filter((x) => x.item.section === s) }))
+      .map((s) => ({ section: s, items: rows().filter((x) => x.item.section === s) }))
       .filter((g) => g.items.length > 0);
 
   const dismiss = (it: AttentionItem) => {
@@ -693,7 +779,7 @@ export function InboxScreen(props: ScreenProps) {
                 <View testID={`inbox-section-${g().section}`} class="flex-col gap-2">
                   <View class="mt-2 h-5 flex-row items-center gap-2">
                     <Label size="xs" tone={g().section === "needs-you" ? "amber" : g().section === "failed" ? "red" : "muted"} medium>{SECTION_LABEL[g().section]}</Label>
-                    <Label testID={`inbox-section-${g().section}-count`} size="xs" tone="faint">{String(g().items.length)}</Label>
+                    <Label testID={`inbox-section-${g().section}-count`} size="xs" tone="faint">{String(g().items.filter((x) => !x.gone).length)}</Label>
                   </View>
                   <Each of={g().items} key={(x) => x.key}>
                     {(x) => (

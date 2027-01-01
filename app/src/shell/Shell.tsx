@@ -459,7 +459,8 @@ export function Shell(props: ShellProps) {
         <MobileShell store={store} shell={shell} nav={mobile} />
       </If>
 
-      <AppToasts store={store} shell={shell} />
+      {/* Desktop / tablet: the views of the active tab (a needs-you toast they already show goes). */}
+      <AppToasts store={store} shell={shell} shown={() => (layout() === "mobile" ? [] : (nav.activeTab()?.items ?? []))} />
       <ErrorToasts store={store} shell={shell} />
       <Overlays store={store} shell={shell} menu={() => buildMenu(cmds())} commands={paletteCommands} keymap={keymap} />
     </View>

@@ -152,6 +152,23 @@ export function promptId(n: NeedsInput | null | undefined): string | null {
   return [n.kind, n.title, n.question, n.command ?? "", n.prompt ?? "", ...n.options.map((o) => `${o.key}=${o.label}`)].join("\u241f");
 }
 
+/**
+ * The Inbox row of an item: one per prompt, the same from every source. A prompt is its agent, its
+ * pane and what it asks to run (or asks): the host's report and the screen's parse of one box
+ * differ in title, detail and option labels, and a box that gains its screen labels must stay the
+ * same row (v6 F4: a second, "different" card for one prompt). Not a prompt: the item's id.
+ */
+export function rowKeyOf(it: Pick<AttentionItem, "id" | "agent" | "pane" | "needsInput">): string {
+  const n = it.needsInput;
+  if (!n) return it.id;
+  const what = (n.command || n.question || n.title || "").replace(/\s+/g, " ").trim();
+  return `prompt:${it.agent ?? ""}@${it.pane ?? ""}#${what}`;
+}
+
+/** The items without those answered from the app (row keys): an answered card leaves at once. */
+export const unanswered = (items: AttentionItem[], answered: readonly string[]): AttentionItem[] =>
+  answered.length === 0 ? items : items.filter((x) => !answered.includes(rowKeyOf(x)));
+
 /** What an answer button carries: the agent it was drawn for and that agent's prompt then. */
 export interface AnswerTarget {
   agent: string;

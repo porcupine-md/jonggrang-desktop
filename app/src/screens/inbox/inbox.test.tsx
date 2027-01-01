@@ -19,7 +19,10 @@ import {
   pruneDismissed,
   answerRefusal,
   answerTarget,
+  rowKeyOf,
+  unanswered,
 } from "./attention";
+import { HOLD_IDLE_MS } from "./Inbox";
 import { holdOrder } from "../../ui/holdOrder";
 import type { NeedsInput, Store } from "../../store";
 import { answerButtons, isJonggrangToolPrompt, jonggrangAllowKey, optionTool } from "../agent/model";
@@ -422,4 +425,61 @@ test("keys: 1 answers the focused card after a click inside it", async () => {
   await app.keyboard.press("2");
   await new Promise((r) => setTimeout(r, 200));
   expect(calls(app).split("paneKeys").length).toBe(before);
+});
+
+// v6-inbox-polish: after stacked prompts, one row per prompt whatever reported it; an answered card
+// leaves at once; the header and the section count the same items; the hold ends on its own.
+test("rowKeyOf: the host's report and the screen's parse of one prompt are one row; another command is another", () => {
+  const base = { id: "permission:worker-1", section: "needs-you", kind: "permission", agent: "worker-1", pane: "w1:p2" };
+  const host = { ...base, needsInput: { kind: "permission", title: "Permission", question: "Claude needs your permission", command: 'perl -e "print 6*7"', options: [{ key: "1", label: "Yes" }, { key: "2", label: 'Always allow perl -e "print 6*7"' }], raw_box: "" } } as AttentionItem;
+  const screen = { ...base, needsInput: { kind: "permission", title: "Bash command", question: "Print 6*7 using perl", command: 'perl -e  "print 6*7"', options: [{ key: "1", label: "Yes" }, { key: "2", label: "Yes, and don't ask again for: perl *" }, { key: "3", label: "No" }], raw_box: "x" } } as AttentionItem;
+  const python = { ...base, needsInput: { ...screen.needsInput!, command: 'python3 -c "print(41+1)"' } } as AttentionItem;
+  expect(rowKeyOf(host)).toBe(rowKeyOf(screen));
+  expect(rowKeyOf(python)).not.toBe(rowKeyOf(screen));
+  // Another agent or pane with the same command: another row.
+  expect(rowKeyOf({ ...screen, agent: "worker-2" })).not.toBe(rowKeyOf(screen));
+  // Not a prompt: the item's id.
+  expect(rowKeyOf({ id: "review:api-auth", agent: "worker-3", pane: null, needsInput: null })).toBe("review:api-auth");
+  // Answered from the app: left out, the rest kept.
+  expect(unanswered([python, screen], [rowKeyOf(python)]).map(rowKeyOf)).toEqual([rowKeyOf(screen)]);
+  expect(countsOf(unanswered([python, screen], [rowKeyOf(python)])).needsYou).toBe(1);
+});
+
+test("answered card leaves at once; header and section count the same; no faded copy under the pointer", async () => {
+  const app = await ready();
+  const subtitle = () => app.texts("id:inbox-subtitle").join("");
+  const section = () => app.texts("id:inbox-section-needs-you-count").join("");
+  expect(subtitle()).toContain("3 need you");
+  expect(section()).toBe("3");
+  await app.hover(W2);
+  // The mock's screen still shows the box after the key: the card leaves anyway (optimistic).
+  await app.press(`${W1}-key-1`);
+  await app.waitUntil(() => calls(app).includes('paneKeys["w1:p2",["1"]]'));
+  await app.waitUntil(() => !app.shows(W1), { timeout: 1000 });
+  expect(app.shows("id:inbox-item-permission-worker-1-gone")).toBe(false);
+  expect(subtitle()).toContain("2 need you");
+  expect(section()).toBe("2");
+});
+
+test("held list: the hold ends HOLD_IDLE_MS after the last pointer move, without a pointer-leave", async () => {
+  const app = await ready();
+  await app.press("id:hook-answer-w1-later");
+  await app.hover(W2);
+  const gone = "id:inbox-item-permission-worker-1-gone";
+  await app.waitFor(gone, { timeout: 8000 });
+  expect(app.texts("id:inbox-section-needs-you-count").join("")).toBe("2");
+  // No pointer move, no leave: the faded card goes once the pointer sat still HOLD_IDLE_MS.
+  await app.waitUntil(() => !app.shows(gone), { timeout: HOLD_IDLE_MS + 2000 });
+});
+
+test("permission card: the answer buttons stay on one row at 1440 with long labels", async () => {
+  const app = await ready();
+  const row = app.layout(`${W1}-actions`)!;
+  const once = app.layout(`${W1}-key-1`)!;
+  const deny = app.layout(`${W1}-key-esc`)!;
+  expect(once).not.toBe(null);
+  // Allow once sits on the same line as Deny, inside the row.
+  expect(Math.abs(once.y - deny.y)).toBeLessThan(4);
+  expect(once.y + once.height).toBeLessThanOrEqual(row.y + row.height + 1);
+  expect(once.x + once.width).toBeLessThanOrEqual(row.x + row.width + 1);
 });
