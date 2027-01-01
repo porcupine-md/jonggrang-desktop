@@ -686,9 +686,25 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   // --- prompt queue ---
   const sending = new Set<string>();
 
+  /**
+   * The agent's pane shows a box that reads keys as answers (permission, choice, question, host
+   * confirm). Text typed there could pick an option ("1", "y" + Enter), so prompts wait.
+   */
+  function awaitingAnswer(agent: string): boolean {
+    const v = views().find((x) => x.name === agent || x.id === agent);
+    if (!v) return false;
+    if (v.needsInput || v.confirm) return true;
+    const ps = v.pane ? ((host.panes() as Pane[]).find((p) => p.id === v.pane)?.program_status ?? null) : null;
+    return ps?.state === "blocked" && (ps.kind === "permission" || ps.kind === "question");
+  }
+
   async function sendQueued(agent: string): Promise<void> {
     const q = queue()[agent];
     if (!q || sending.has(agent)) return;
+    if (awaitingAnswer(agent)) {
+      host.fail(new Error(`${agent} is waiting for an answer: answer its prompt first (the message stays queued)`));
+      return;
+    }
     sending.add(agent);
     try {
       await host.agentPrompt(agent, q.text);
@@ -799,15 +815,19 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       if (queue()[agent]) queuePrompt(agent, text);
     },
     removeQueued,
-    /** Sends the queued prompt now, whatever the agent is doing. */
+    /** Sends the queued prompt now, whatever the agent is doing, unless its pane shows a prompt box. */
     sendQueuedNow: sendQueued,
 
     // actions
-    /** Sends `text` to the agent: at once when it is not busy, else queued (one chip per agent). */
+    /**
+     * Sends `text` to the agent: at once when it is free, else queued (one chip per agent). It is
+     * queued while the agent works or while its pane shows a prompt box (never typed into the box);
+     * the chip auto-sends once the agent is idle again.
+     */
     async prompt(agent: string, text: string): Promise<"sent" | "queued"> {
       const v = views().find((x) => x.name === agent || x.id === agent);
       const name = v?.name ?? agent;
-      if (v && (v.state === "working" || queue()[name])) {
+      if (v && (v.state === "working" || queue()[name] || awaitingAnswer(name))) {
         queuePrompt(name, text);
         return "queued";
       }

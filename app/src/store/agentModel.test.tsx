@@ -218,9 +218,25 @@ test("prompt queue: a busy agent gets one chip, edits replace it, and it sends o
   store.queuePrompt("worker-5", "later");
   store.removeQueued("worker-5");
   expect(store.queue()["worker-5"]).toBe(undefined);
-  store.queuePrompt("worker-1", "now please");
+  store.queuePrompt("worker-6", "now please");
+  await store.sendQueuedNow("worker-6");
+  expect(mock.callsOf("agentPrompt").some((c) => c[0] === "worker-6" && c[1] === "now please")).toBe(true);
+  store.stop();
+});
+
+test("prompt queue: an agent showing a permission box gets the prompt queued, never typed into the box", async () => {
+  const { store, mock } = await v4();
+  await until(() => store.agentView("worker-1")?.needsInput?.kind === "permission");
+  const before = { prompt: mock.callsOf("agentPrompt").length, send: mock.callsOf("paneSend").length, keys: mock.callsOf("paneKeys").length };
+  expect(await store.prompt("worker-1", "1")).toBe("queued");
+  expect(store.queue()["worker-1"].text).toBe("1");
+  // Send now is held too while the box is up.
   await store.sendQueuedNow("worker-1");
-  expect(mock.callsOf("agentPrompt").some((c) => c[0] === "worker-1" && c[1] === "now please")).toBe(true);
+  await sleep(100);
+  expect(mock.callsOf("agentPrompt")).toHaveLength(before.prompt);
+  expect(mock.callsOf("paneSend")).toHaveLength(before.send);
+  expect(mock.callsOf("paneKeys")).toHaveLength(before.keys);
+  expect(store.queue()["worker-1"]?.text).toBe("1");
   store.stop();
 });
 
