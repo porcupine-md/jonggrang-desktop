@@ -300,6 +300,28 @@ impl Jg {
         .await
     }
 
+    /// Moves the live connection to an ssh/local machine into candi session
+    /// `session` for this app run only (`null` or blank: the host's
+    /// default): nothing is saved, and the next `connect` dials the saved
+    /// session again. The app follows the open project's session with this;
+    /// `setMachineSession` is for the user's own choice on the Machine page.
+    /// JSON machine entry as the connection now dials it.
+    pub async fn follow_machine_session(machine: String, session: Option<String>) -> Result<String, String> {
+        let b = bridge()?;
+        on_rt(async move {
+            let s = lock();
+            let live = match &s.link {
+                Some(Link::Conn { conn, .. }) => Some(conn),
+                _ => None,
+            };
+            to_json(
+                &b.follow_session(&machine, session.as_deref(), live)
+                    .map_err(stdio_err)?,
+            )
+        })
+        .await
+    }
+
     /// The SSH machines saved in jonggrang on this computer (`jonggrang
     /// machine list --json`), to suggest: JSON `[{id,label,target,session,enabled}]`,
     /// `[]` without a local jonggrang. Desktop only.

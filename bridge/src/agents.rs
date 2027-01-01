@@ -14,7 +14,7 @@ use jonggrang_sdk::api::{
     AgentPromptSendNowArgs, AgentTranscriptArgs, HarnessList, HarnessStatusArgs, PromptQueue,
     PromptResult, TranscriptPage,
 };
-use jonggrang_sdk::{Result, Value};
+use jonggrang_sdk::{Error, Result, Value};
 use serde::{Deserialize, Serialize};
 
 use crate::remote::Remote;
@@ -140,9 +140,23 @@ impl Remote {
         self.run(AgentInterruptArgs::new(agent)).await
     }
 
-    /// [`Remote::agent_interrupt`], or on a host without it (0.49) `pane_keys
-    /// [esc]` into `pane` when one is given.
+    /// Stop: esc in `agent`'s pane, in the candi session that runs the
+    /// scoped project.
+    ///
+    /// - 0.51 host ([`Remote::pane_sessions`]) with a project in scope: the
+    ///   agent's pane from the project's `team_status`, then `pane_keys [esc]`
+    ///   with that bare id plus `project` (the host resolves it in the
+    ///   project's session). `agent_interrupt` is not used there: the host
+    ///   presses esc in the operator's own session (API_GAPS 48), which fails
+    ///   with "candi is not running" or hits another team's pane.
+    /// - Else [`Remote::agent_interrupt`], or on a host without it (0.49)
+    ///   `pane_keys [esc]` into `pane` when one is given.
+    ///
+    /// Returns `{interrupted, agent, name, pane}` as `agent_interrupt` does.
     pub async fn interrupt_agent(&self, agent: &str, pane: Option<&str>) -> Result<Value> {
+        if self.project().is_some() && self.pane_sessions().await? {
+            return self.interrupt_in_project(agent).await;
+        }
         match self.agent_interrupt(agent).await {
             Err(e) if is_unsupported(&e) => match pane {
                 Some(p) => Ok(Value::String(self.pane_keys(p, &["esc"]).await?)),
@@ -150,6 +164,27 @@ impl Remote {
             },
             r => r,
         }
+    }
+
+    async fn interrupt_in_project(&self, agent: &str) -> Result<Value> {
+        let board = self.team_status().await?;
+        let a = board
+            .agents
+            .iter()
+            .find(|a| a.id == agent || a.name == agent)
+            .ok_or_else(|| Error::Tool {
+                tool: "agent_interrupt".into(),
+                message: format!("unknown agent {agent}"),
+                code: Some("not_found".into()),
+            })?;
+        let gone = a.status.as_deref() == Some("gone");
+        let pane = a.pane.clone().filter(|p| !p.is_empty() && !gone).ok_or_else(|| Error::Tool {
+            tool: "agent_interrupt".into(),
+            message: format!("agent {} has no pane (gone or not started)", a.name),
+            code: Some("failed".into()),
+        })?;
+        self.pane_keys(&pane, &["esc"]).await?;
+        Ok(serde_json::json!({"interrupted": true, "agent": a.id, "name": a.name, "pane": pane}))
     }
 
     /// `harness_status` (0.50): per harness installed, path, version and

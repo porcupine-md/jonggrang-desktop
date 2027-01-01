@@ -43,6 +43,10 @@ pub struct Bridge {
     client_name: String,
     jonggrang: Option<PathBuf>,
     ssh: Option<PathBuf>,
+    /// Sessions followed for this app run, by machine id
+    /// ([`Bridge::follow_session`]): never saved, cleared by an explicit
+    /// [`Bridge::set_machine_session`] and by a new [`Bridge::connection`].
+    follow: Arc<std::sync::Mutex<BTreeMap<String, Option<String>>>>,
 }
 
 /// The id of the built-in / saved "This computer" machine.
@@ -194,6 +198,7 @@ impl Bridge {
             client_name: client_name.to_owned(),
             jonggrang: None,
             ssh: None,
+            follow: Arc::default(),
         };
         b.migrate_fallbacks()?;
         Ok(b)
@@ -457,12 +462,55 @@ impl Bridge {
         };
         e.session = session;
         let e = self.stdio_put(e)?;
+        self.follows().remove(&e.machine.id);
         if let Some(c) = live {
             if c.machine() == Some(e.machine.id.as_str()) && c.state() != ConnState::Stopped {
                 c.reconnect();
             }
         }
         Ok(stdio_view(e, "app"))
+    }
+
+    /// Moves a live connection to an ssh/local machine into candi session
+    /// `session` (`None` or blank: the host's default) for this app run
+    /// only: the saved entry (`stdio-machines.json`) is left as it is. The
+    /// app follows the open project's session with this; only the user's
+    /// own choice ([`Bridge::set_machine_session`]) saves one. Reconnects
+    /// `live` when it is a connection to this machine and not stopped.
+    /// Returns the entry as the connection now dials it.
+    pub fn follow_session(
+        &self,
+        query: &str,
+        session: Option<&str>,
+        live: Option<&Connection>,
+    ) -> Result<MachineEntry> {
+        let session = check_session(session)?;
+        let Some(mut e) = self.stdio_entry(query)? else {
+            let m = self.machine(query)?;
+            return Err(Error::Invalid(format!(
+                "{} is reached over {}: a candi session applies to ssh and local machines only",
+                m.name,
+                kind_of(&m)
+            )));
+        };
+        self.follows().insert(e.machine.id.clone(), session.clone());
+        e.session = session;
+        if let Some(c) = live {
+            if c.machine() == Some(e.machine.id.as_str()) && c.state() != ConnState::Stopped {
+                c.reconnect();
+            }
+        }
+        Ok(stdio_view(e, "app"))
+    }
+
+    /// The session [`Bridge::follow_session`] set for machine `id`, if any
+    /// (`Some(None)`: the host's default).
+    pub fn followed_session(&self, id: &str) -> Option<Option<String>> {
+        self.follows().get(id).cloned()
+    }
+
+    fn follows(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Option<String>>> {
+        self.follow.lock().unwrap_or_else(|p| p.into_inner())
     }
 
     /// The SSH machines saved in jonggrang on this computer (`jonggrang
@@ -572,7 +620,12 @@ impl Bridge {
                 StdioCommand::local(&bin)
             }
         };
-        Ok(cmd.with_session(e.session.as_deref()))
+        let followed = self.followed_session(&m.id);
+        let session = match &followed {
+            Some(s) => s.as_deref(),
+            None => e.session.as_deref(),
+        };
+        Ok(cmd.with_session(session))
     }
 
     // --- pairing ---
@@ -751,6 +804,8 @@ impl Bridge {
     /// ([`Connection::machine`] is its id).
     pub fn connection(&self, query: &str, opts: ConnectOptions) -> Result<Connection> {
         let id = self.machine(query)?.id;
+        // A followed session lasts one connection.
+        self.follows().remove(&id);
         Ok(Connection::spawn(self.connector_for(query)?, opts).with_machine(id))
     }
 }

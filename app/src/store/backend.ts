@@ -81,6 +81,10 @@ export interface Backend {
   /** Sets the remote session of an ssh/local machine (null: the host's default); reconnects it
    * when connected. Refused for iroh/lite machines. */
   setMachineSession(machine: string, session: string | null): Promise<Machine>;
+  /** Moves the live connection to an ssh/local machine into `session` for this connection only
+   * (the app following the open project's session): nothing is saved, and the next connect dials
+   * the saved session again. Only the user's own choice (setMachineSession) is saved. */
+  followMachineSession(machine: string, session: string | null): Promise<Machine>;
 
   // connection
   connect(machine: string, project?: string | null): Promise<void>;
@@ -335,6 +339,7 @@ export function nativeBackend(): Backend {
     renameMachine: async (m, n) => parse<Machine>(await Jg.renameMachine(m, n)),
     canSetSession: () => true,
     setMachineSession: async (m, s) => parse<Machine>(await Jg.setMachineSession(m, s)),
+    followMachineSession: async (m, s) => parse<Machine>(await Jg.followMachineSession(m, s)),
 
     connect: (m, p) => Jg.connect(m, opt(p ?? undefined)),
     disconnect: () => Jg.disconnect(),

@@ -8,7 +8,7 @@ import type { Store } from "../store";
 import type { ShellApi } from "../screens";
 import { inboxCounts, isNeedsYou, observeStatuses, paneOf } from "../screens/inbox/model";
 import { ActionButton, Banner, IconButton, Pill, TEXT_SIZE, TONE_BORDER, TONE_TEXT, V3_RADIUS, type BannerTone } from "../ui";
-import { errorText } from "../ui/errors";
+import { errorText, isTeamNotRunning } from "../ui/errors";
 import { currentProjectName } from "./status";
 
 /** How long a toast stays (ms), and how many show at once (§4.8). */
@@ -155,6 +155,8 @@ export interface ErrorToast {
   id: number;
   /** errorText() of the error: what shows, and the dedupe key. */
   text: string;
+  /** Runs the failed action again (a team that wasn't running); null: no Retry button. */
+  retry: (() => Promise<unknown>) | null;
 }
 
 /**
@@ -194,7 +196,9 @@ export function ErrorToasts(props: { store: Store; shell: ShellApi }) {
       untracked(() => {
         const same = toasts().find((t) => t.text === text);
         if (same) return arm(same.id);
-        const t: ErrorToast = { id: ++seq, text };
+        // A team that isn't running may be up again soon: offer to run the action again.
+        const again = store.lastRetry();
+        const t: ErrorToast = { id: ++seq, text, retry: again && isTeamNotRunning(err) ? again : null };
         for (const old of toasts().slice(0, -(ERROR_TOAST_MAX - 1))) dismiss(old.id);
         toasts.set([...toasts(), t]);
         arm(t.id);
@@ -229,6 +233,19 @@ export function ErrorToasts(props: { store: Store; shell: ShellApi }) {
             >
               <Text class={`font-mono ${TEXT_SIZE.sm} ${TONE_TEXT.error}`}>✖</Text>
               <Text testID={`error-toast-${t().id}-text`} class={`flex-1 line-clamp-2 font-mono ${TEXT_SIZE.sm} text-popover-foreground`}>{clipToast(t().text)}</Text>
+              <If when={t().retry !== null}>
+                <ActionButton
+                  testID={`error-toast-${t().id}-retry`}
+                  label="Retry"
+                  kind="ghost"
+                  size="sm"
+                  onPress={() => {
+                    const again = t().retry;
+                    dismiss(t().id);
+                    void again?.().catch(() => undefined);
+                  }}
+                />
+              </If>
               <IconButton testID={`error-toast-${t().id}-close`} icon="✕" label="Dismiss error" size="sm" onPress={() => dismiss(t().id)} />
             </BaseToast>
           )}

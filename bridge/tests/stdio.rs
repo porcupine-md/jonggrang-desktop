@@ -454,6 +454,46 @@ async fn set_machine_session_reconnects_with_the_new_session() {
     wait_argv(&conn, &["mcp", "--operator"]).await;
 }
 
+/// The app following a project's session moves the live connection but
+/// never writes the saved machine (a test run once left "This computer"
+/// pointing at a stopped throwaway session).
+#[tokio::test]
+async fn follow_session_reconnects_without_saving() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = dir.path().join("app");
+    let b = Bridge::open(dir.path().join("jg"), &app, "stdio-test")
+        .unwrap()
+        .with_jonggrang_path(Some(fake()));
+    b.add_local_machine(None, Some("saved")).unwrap();
+    let before = std::fs::read(app.join("stdio-machines.json")).unwrap();
+    let conn = b.connection("This computer", quick()).unwrap();
+    wait_for(&conn, ConnState::is_online).await;
+    wait_argv(&conn, &["mcp", "--operator", "--session", "saved"]).await;
+
+    let e = b.follow_session("local", Some("proj"), Some(&conn)).unwrap();
+    assert_eq!(e.session.as_deref(), Some("proj"));
+    wait_argv(&conn, &["mcp", "--operator", "--session", "proj"]).await;
+    assert_eq!(std::fs::read(app.join("stdio-machines.json")).unwrap(), before);
+    let saved = b.machines().unwrap();
+    assert_eq!(saved.iter().find(|m| m.machine.id == "local").unwrap().session.as_deref(), Some("saved"));
+    assert_eq!(b.followed_session("local"), Some(Some("proj".into())));
+
+    // A new connection dials the saved session again.
+    let conn2 = b.connection("local", quick()).unwrap();
+    assert_eq!(b.followed_session("local"), None);
+    wait_for(&conn2, ConnState::is_online).await;
+    wait_argv(&conn2, &["mcp", "--operator", "--session", "saved"]).await;
+
+    // The user's own choice is saved and replaces a followed session.
+    b.follow_session("local", Some("other"), None).unwrap();
+    b.set_machine_session("local", Some("mine"), Some(&conn2)).unwrap();
+    assert_eq!(b.followed_session("local"), None);
+    wait_argv(&conn2, &["mcp", "--operator", "--session", "mine"]).await;
+    assert!(b.follow_session("nope", Some("x"), None).is_err());
+    conn.stop();
+    conn2.stop();
+}
+
 /// Against a real local `jonggrang mcp --operator`: `cargo test -- --ignored`.
 #[tokio::test]
 #[ignore]

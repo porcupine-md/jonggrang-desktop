@@ -79,6 +79,19 @@ export function parseError(e: unknown): ParsedError {
 
 const lower = (s: string) => s.toLowerCase();
 
+/** What the app says when a call reached a team that is not running (its candi session is
+ * stopped, or the agent has no pane), instead of the host's CLI text. */
+export const TEAM_NOT_RUNNING = "This agent's team isn't running";
+
+const TEAM_DOWN_RE =
+  /candi is not running|is not running in a candi session|has no pane \(gone or not started\)|no socket at sessions\//i;
+
+/** Whether `e` says the team (its candi session) is not running: the Stop on a stale session
+ * ("candi is not running"), a project whose session is gone, an agent without a pane. */
+export function isTeamNotRunning(e: unknown): boolean {
+  return TEAM_DOWN_RE.test(rawText(e));
+}
+
 /**
  * The text a user sees: `<label>: <host message>` for a known code (the
  * message's own copy of the label is not repeated), the bare message for
@@ -87,6 +100,7 @@ const lower = (s: string) => s.toLowerCase();
 export function errorText(e: unknown): string {
   const stdio = stdioError(e);
   if (stdio) return `${stdio.title}. ${stdio.hint}`;
+  if (isTeamNotRunning(e)) return `${TEAM_NOT_RUNNING}. Start it on the host, then retry.`;
   const { code, message } = parseError(e);
   if (!code) return message;
   if (code === "failed") return message || ERROR_LABEL.failed;

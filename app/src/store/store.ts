@@ -203,6 +203,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   const visiblePanes = signal<string[]>([]);
   const pending = signal<string[]>([]);
   const lastError = signal<string | null>(null);
+  /** Runs the action behind lastError again (set by act; null for other errors). */
+  const lastRetry = signal<(() => Promise<unknown>) | null>(null);
   /** The last failure of background work (polling, snapshots, reads the user did not ask for):
    * a quiet status the Machines page shows, never a toast. */
   const backgroundError = signal<BackgroundError | null>(null);
@@ -284,7 +286,10 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     // project_ambiguous is the host asking which project: the app scopes the next call, the user has
     // nothing to act on (first run, a repeated name). Never a toast.
     if (isProjectAmbiguous(e)) return background(e);
-    lastError.set(message(e));
+    batch(() => {
+      lastRetry.set(null);
+      lastError.set(message(e));
+    });
   }
 
   /** A failure of background work: the quiet status (Machines page), not a toast. `unsupported:`
@@ -342,6 +347,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       tried.clear();
       await Promise.allSettled([refreshWorkspaces(), refreshTabs(), refreshPanes()]);
     }
+    checkStaleSession();
     followProjectSession();
     // A name given before the list was known (relaunch, connect) now resolves to its root.
     const want = scopeOf(currentProject());
@@ -398,10 +404,17 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   // --- the open project's candi session ---
   // pane_list lists only the operator's session, and pane ids repeat across sessions: a project
   // whose team runs in another session has no panes here. An ssh/local connection follows it there
-  // (setMachineSession reconnects with --session S); iroh/lite cannot, and the UI says so.
+  // (followMachineSession reconnects with --session S for this connection only: the saved machine
+  // keeps its session; only the Machine page's explicit choice saves one); iroh/lite cannot, and
+  // the UI says so. A 0.51 host reaches every session and is not moved, unless the connection's
+  // own session is stopped (a stale saved one): then it follows the project's too.
 
   /** Sessions already tried for this connection (a host that stays put is not asked again). */
   const tried = new Set<string>();
+  /** The connection's own session when session_list says it is stopped (checked once per session
+   * per connection, on a 0.51 host whose open project runs elsewhere). */
+  const stoppedOwn = signal<string | null>(null);
+  const staleChecked = new Set<string>();
   let switchTimer: number | undefined;
 
   /** The open project, as the host's list has it. */
@@ -414,11 +427,33 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   /** The session the open project runs in when it is not the connection's and the connection
    * cannot reach its panes (a host before 0.51), else null. */
   const projectSession = computed(() => {
-    if (paneSessions()) return null;
     const want = openProject()?.session;
     const have = session();
-    return want && have && want !== have ? want : null;
+    if (!want || !have || want === have) return null;
+    // Until the host's features are read it may be a 0.51 one, which is never moved.
+    if (agentFeatures() === null && !paneSessions()) return null;
+    return !paneSessions() || stoppedOwn() === have ? want : null;
   });
+
+  /** 0.51: asks session_list once whether the connection's own session still runs when the open
+   * project runs in another one. A stopped own session (a stale saved one) is not served: the
+   * connection then follows the project's session like a 0.50 one. */
+  function checkStaleSession(): void {
+    const have = session();
+    const want = openProject()?.session;
+    if (!paneSessions() || !have || !want || want === have || staleChecked.has(have) || !online()) return;
+    staleChecked.add(have);
+    void backend
+      .sessions()
+      .then((list) => {
+        const own = list.sessions.find((x) => x.name === have);
+        if (own && !own.running && session() === have) {
+          stoppedOwn.set(have);
+          followProjectSession();
+        }
+      })
+      .catch(background);
+  }
   /** The connected machine's saved entry. */
   const connMachine = computed(() => machines().find((m) => m.name === conn().machine) ?? null);
   /** Whether this connection can move to another candi session (ssh/local, in a build that can). */
@@ -459,7 +494,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     switching.set(to);
     clearSessionSlices();
     try {
-      await backend.setMachineSession(machine, to);
+      // Transient: never written into the saved machine.
+      await backend.followMachineSession(machine, to);
     } catch (e) {
       switching.set(null);
       report(e);
@@ -478,6 +514,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   /** A new connection opening `project`: nothing loaded, no session tried yet. */
   function openFresh(project: string | null | undefined): void {
     tried.clear();
+    staleChecked.clear();
+    stoppedOwn.set(null);
     switching.set(null);
     pick(project ?? null);
     loadedStatus.set({});
@@ -659,6 +697,9 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       if (myGen !== gen) return;
       featuresGen = myGen;
       agentFeatures.set(f);
+      // Now known as 0.51 (or not): follow a 0.50 project's session, or check a stale own one.
+      checkStaleSession();
+      followProjectSession();
     }
     if (agentFeatures()?.harness_status) {
       await backend.harnessStatus().then((h) => harnesses.set(h.harnesses), quiet);
@@ -841,6 +882,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         if (Object.keys(ls).length) layouts.set(Object.fromEntries(Object.entries(ls).map(([k, l]) => [k, qualifyLayout(l)])));
       }
     });
+    checkStaleSession();
   }
 
   /** Every snapshot (on connect and on reset). A failing slice keeps its old value. */
@@ -1178,6 +1220,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       return await fn();
     } catch (e) {
       fail(e);
+      if (lastError() === message(e)) lastRetry.set(() => act(name, fn));
       throw e;
     } finally {
       pending.set(pending().filter((p) => p !== name));
@@ -1340,7 +1383,13 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     },
     /** The ring buffer of recent event batches, oldest first (a copy). */
     recentEvents: (): ReceivedBatch[] => [...recent],
-    clearError: () => lastError.set(null),
+    clearError: () =>
+      batch(() => {
+        lastError.set(null);
+        lastRetry.set(null);
+      }),
+    /** The action behind lastError, to run again (a toast's Retry), or null. */
+    lastRetry,
     clearBackgroundError: () => backgroundError.set(null),
 
     // machines and connection
@@ -1415,6 +1464,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       ledgerFor = null;
       recent = [];
       tried.clear();
+      staleChecked.clear();
+      stoppedOwn.set(null);
       batch(() => {
         switching.set(null);
         board.set(null);
@@ -1447,6 +1498,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       if (!online()) return;
       // A project in another candi session: the connection follows it (its panes live there), and
       // the reconnect loads everything once it is online.
+      checkStaleSession();
       followProjectSession();
       if (switching() === null) await refreshTeam().catch(fail);
     },

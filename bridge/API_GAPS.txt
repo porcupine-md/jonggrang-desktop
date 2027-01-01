@@ -255,3 +255,12 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     connection. Closing it: pre-allow operator writes to panes the operator
     opened itself (e.g. pane_open_shell, or tab_create/pane_split marking
     the pane as the device's), without a confirm.
+48. agent_interrupt resolves the agent's pane through the operator's own
+    candi session, not the project's (0.51, jg-mcp operator_agents.rs
+    interrupt(): pane_keys with the bare pane id and no project). OPEN. An
+    operator started with --session S (a saved machine session, often a
+    stopped throwaway) fails with "candi is not running", or presses esc in
+    another team's pane with the same id. The bridge works around it on
+    0.51 hosts (agents.rs interrupt_agent: team_status pane, then pane_keys
+    with project). Closing it: interrupt() passes the project (or the
+    session that runs it) to pane_action.

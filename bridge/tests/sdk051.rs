@@ -144,3 +144,55 @@ mod stdio {
         r.close().await;
     }
 }
+
+/// Stop on a 0.51 host: esc goes to the agent's pane in the project's own
+/// session (pane_keys with project), not through agent_interrupt, which
+/// presses esc in the operator's session (API_GAPS 48).
+#[tokio::test]
+async fn interrupt_goes_to_the_projects_session_on_a_051_host() {
+    let mock = MockTransport::new();
+    mock.set_tool_defs(vec![json!({"name": "agent_interrupt"}), pane_list_def(true)]);
+    mock.reply_json(
+        "team_status",
+        json!({"project": "/home/u/lapis", "tasks": [], "agents": [
+            {"id": "a1", "name": "lead", "pane": "w1:p1", "status": "working"},
+            {"id": "a2", "name": "worker-1", "status": "gone", "pane": "w1:p2"}
+        ]}),
+    );
+    mock.reply("pane_keys", "(ok)");
+    let r = Remote::new(Arc::new(mock.clone())).with_project("/home/u/lapis");
+
+    let v = r.interrupt_agent("lead", Some("ign/w1:p1")).await.unwrap();
+    assert_eq!(v["interrupted"], true);
+    assert_eq!(v["agent"], "a1");
+    assert!(mock.calls_of("agent_interrupt").is_empty());
+    assert_eq!(
+        mock.calls_of("pane_keys")[0],
+        json!({"pane": "w1:p1", "keys": ["esc"], "project": "/home/u/lapis"})
+    );
+    assert_eq!(mock.calls_of("team_status")[0]["project"], "/home/u/lapis");
+    // By id too; a gone agent or an unknown one is an error, not esc elsewhere.
+    r.interrupt_agent("a1", None).await.unwrap();
+    let e = r.interrupt_agent("worker-1", None).await.unwrap_err().to_string();
+    assert!(e.contains("has no pane"), "{e}");
+    assert!(r.interrupt_agent("nobody", None).await.is_err());
+    assert_eq!(mock.calls_of("pane_keys").len(), 2);
+
+    // Without a project (the host's only one) agent_interrupt still goes.
+    mock.reply_json("agent_interrupt", json!({"interrupted": true}));
+    r.unscoped().interrupt_agent("lead", None).await.unwrap();
+    assert_eq!(mock.calls_of("agent_interrupt").len(), 1);
+}
+
+/// A 0.50 host keeps agent_interrupt (its operator follows the project's
+/// session through the app).
+#[tokio::test]
+async fn interrupt_uses_agent_interrupt_on_a_050_host() {
+    let mock = MockTransport::new();
+    mock.set_tools(&["agent_interrupt", "pane_list"]);
+    mock.reply_json("agent_interrupt", json!({"interrupted": true}));
+    let r = Remote::new(Arc::new(mock.clone())).with_project("app");
+    r.interrupt_agent("lead", Some("w1:p1")).await.unwrap();
+    assert_eq!(mock.calls_of("agent_interrupt")[0], json!({"agent": "lead", "project": "app"}));
+    assert!(mock.calls_of("pane_keys").is_empty());
+}

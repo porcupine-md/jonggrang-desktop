@@ -582,15 +582,28 @@ export class MockBackend implements Backend {
       const m = this.findMachine(machine);
       if (!m) throw new Error(`no machine ${machine}`);
       m.session = session?.trim() || null;
-      if (this.state.machine === m.name) {
-        // The operator is now scoped to that session: the host reports it as the current one.
-        const scope = m.session ?? "main";
-        this.data.projects = { ...this.data.projects, session: scope };
-        if (this.grantValue) this.grantValue = { ...this.grantValue, session: scope };
-        this.reconnect();
-      }
+      this.moveSession(m, m.session);
       return m;
     });
+  }
+  /** As setMachineSession for this connection only: the saved machine keeps its session. */
+  followMachineSession(machine: string, session: string | null) {
+    return this.call("followMachineSession", [machine, session], () => {
+      if (!this.sessionSupport) throw new Error("unsupported: this build cannot set a machine's session");
+      const m = this.findMachine(machine);
+      if (!m) throw new Error(`no machine ${machine}`);
+      const s = session?.trim() || null;
+      this.moveSession(m, s);
+      return { ...m, session: s };
+    });
+  }
+  private moveSession(m: Machine, session: string | null): void {
+    if (this.state.machine !== m.name) return;
+    // The operator is now scoped to that session: the host reports it as the current one.
+    const scope = session ?? "main";
+    this.data.projects = { ...this.data.projects, session: scope };
+    if (this.grantValue) this.grantValue = { ...this.grantValue, session: scope };
+    this.reconnect();
   }
   inspectUri(uri: string) {
     if (!uri.startsWith("jonggrang://pair")) throw new Error("not a jonggrang://pair URI");
@@ -1338,7 +1351,7 @@ export class MockBackend implements Backend {
       return (this.data.confirms ?? []).filter((c) => c.secs == null || c.at_ms == null || c.at_ms + c.secs * 1000 > now);
     });
   }
-  private sessionList = [{ name: "main", running: true, default: true }];
+  sessionList = [{ name: "main", running: true, default: true }];
   sessionCreate(name: string) {
     return this.call("sessionCreate", [name], () => {
       this.needs("session_create");

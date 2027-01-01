@@ -8,6 +8,7 @@ import { diffText, nativePaneStream, nativePair, type PaneWatchApi, type PairApi
 import { applyDelta } from "./delta";
 import { TwoSessionHost } from "./realHost";
 import { shortReason } from "./store";
+import { errorText, isTeamNotRunning, TEAM_NOT_RUNNING } from "../ui/errors";
 import { createStore, EVENT_KINDS, findProject, isPairCancelled, isProjectAmbiguous, MockBackend, projectOfPane, projectWorkspace, realHostBackend, mockData, kindOf, type PendingConfirm, type AgentSummary, type AgentUsage, type Board, type JgEvent, type PaneStreamEvent } from "./index";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 20, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 20 };
@@ -726,7 +727,7 @@ test("session follow: opening a project of another session moves an ssh connecti
   expect(store.session()).toBe("main");
   expect(store.projectSession()).toBe(null);
   expect(store.canFollowSession()).toBe(true);
-  expect(mock.callsOf("setMachineSession")).toHaveLength(0);
+  expect(mock.callsOf("followMachineSession")).toHaveLength(0);
 
   // Watch every pane list the UI could draw while the project and session change.
   const seen: string[][] = [];
@@ -734,7 +735,7 @@ test("session follow: opening a project of another session moves an ssh connecti
   await store.setProject(LAPIS);
   expect(store.currentProject()).toBe("lapis");
   expect(store.projectRoot()).toBe(LAPIS);
-  expect(mock.callsOf("setMachineSession")).toEqual([["devbox", "ign"]]);
+  expect(mock.callsOf("followMachineSession")).toEqual([["devbox", "ign"]]);
   await until(() => store.session() === "ign" && store.switching() === null && store.panes().length === 1);
   clearInterval(spy);
   expect(paneProjects(store.panes())).toEqual([LAPIS]);
@@ -747,7 +748,7 @@ test("session follow: opening a project of another session moves an ssh connecti
 
   // And back: desktop runs in main.
   await store.setProject(DESKTOP);
-  expect(mock.callsOf("setMachineSession").at(-1)).toEqual(["devbox", "main"]);
+  expect(mock.callsOf("followMachineSession").at(-1)).toEqual(["devbox", "main"]);
   await until(() => store.session() === "main" && store.switching() === null && store.panes().length === 1);
   expect(paneProjects(store.panes())).toEqual([DESKTOP]);
   expect(store.lastError()).toBe(null);
@@ -757,7 +758,7 @@ test("session follow: opening a project of another session moves an ssh connecti
 test("session follow: a relaunch into a project of another session follows it once the list is known", async () => {
   const { mock, store } = await twoSessions("lapis");
   await until(() => store.session() === "ign" && store.switching() === null && store.panes().length === 1);
-  expect(mock.callsOf("setMachineSession")).toEqual([["devbox", "ign"]]);
+  expect(mock.callsOf("followMachineSession")).toEqual([["devbox", "ign"]]);
   expect(paneProjects(store.panes())).toEqual([LAPIS]);
   expect(store.projectRoot()).toBe(LAPIS);
   store.stop();
@@ -767,7 +768,7 @@ test("session follow: a project in the connection's session changes nothing", as
   const { mock, store } = await twoSessions(DESKTOP);
   await store.setProject("desktop");
   await new Promise((r) => setTimeout(r, 100));
-  expect(mock.callsOf("setMachineSession")).toHaveLength(0);
+  expect(mock.callsOf("followMachineSession")).toHaveLength(0);
   expect(store.switching()).toBe(null);
   expect(paneProjects(store.panes())).toEqual([DESKTOP]);
   store.stop();
@@ -780,7 +781,7 @@ test("session follow: an iroh connection cannot move; the store reports the proj
   await new Promise((r) => setTimeout(r, 100));
   expect(store.canFollowSession()).toBe(false);
   expect(store.projectSession()).toBe("ign");
-  expect(mock.callsOf("setMachineSession")).toHaveLength(0);
+  expect(mock.callsOf("followMachineSession")).toHaveLength(0);
   expect(store.session()).toBe("main");
   store.stop();
 });
@@ -788,7 +789,7 @@ test("session follow: an iroh connection cannot move; the store reports the proj
 test("session follow: a refused switch is reported, not retried on its own; followSession retries", async () => {
   const { mock, store } = await twoSessions(DESKTOP);
   await until(() => store.panes().length === 1);
-  mock.failures.setMachineSession = "ssh: connection refused";
+  mock.failures.followMachineSession = "ssh: connection refused";
   await store.setProject(LAPIS);
   // An automatic follow is background work: a quiet status (Machines page), never a toast.
   await until(() => store.backgroundError() !== null);
@@ -797,11 +798,88 @@ test("session follow: a refused switch is reported, not retried on its own; foll
   expect(store.switching()).toBe(null);
   expect(store.projectSession()).toBe("ign");
   await store.refreshAll();
-  expect(mock.callsOf("setMachineSession")).toHaveLength(1);
-  delete mock.failures.setMachineSession;
+  expect(mock.callsOf("followMachineSession")).toHaveLength(1);
+  delete mock.failures.followMachineSession;
   await store.followSession();
   await until(() => store.session() === "ign" && store.switching() === null && store.panes().length === 1);
   expect(paneProjects(store.panes())).toEqual([LAPIS]);
+  store.stop();
+});
+
+test("session follow never writes the saved machine; the Machine page's choice does", async () => {
+  const { mock, store } = await twoSessions(DESKTOP);
+  await until(() => store.panes().length === 1);
+  await store.setProject(LAPIS);
+  await until(() => store.session() === "ign" && store.switching() === null);
+  expect(mock.callsOf("setMachineSession")).toHaveLength(0);
+  expect(mock.data.machines[0].session).toBe(null);
+  expect(store.machines()[0].session).toBe(null);
+  // The banner's Switch is transient too.
+  await store.setProject(DESKTOP);
+  await until(() => store.session() === "main" && store.switching() === null);
+  expect(mock.data.machines[0].session).toBe(null);
+  // Only the explicit choice saves a session.
+  await store.setMachineSession("devbox", "ign");
+  expect(mock.data.machines[0].session).toBe("ign");
+  store.stop();
+});
+
+test("0.51 host: a stopped connection session (a stale saved one) is left for the project's session", async () => {
+  const mock = new TwoSessionHost(true);
+  mock.sessionList = [
+    { name: "main", running: false, default: true },
+    { name: "ign", running: true, default: false },
+  ];
+  const store = createStore(mock, { ...FAST, switchCheckMs: 50 });
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", LAPIS);
+  await until(() => store.session() === "ign" && store.switching() === null && store.online());
+  expect(mock.callsOf("followMachineSession")).toEqual([["devbox", "ign"]]);
+  expect(mock.callsOf("setMachineSession")).toHaveLength(0);
+  expect(mock.data.machines[0].session).toBe(null);
+  store.stop();
+});
+
+test("0.51 host: a running connection session is never switched", async () => {
+  const mock = new TwoSessionHost(true);
+  mock.sessionList = [
+    { name: "main", running: true, default: true },
+    { name: "ign", running: true, default: false },
+  ];
+  const store = createStore(mock, { ...FAST, switchCheckMs: 50 });
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", LAPIS);
+  await until(() => store.online() && store.panes().length === 2);
+  await until(() => mock.callsOf("sessions").length > 0);
+  await new Promise((r) => setTimeout(r, 100));
+  expect(mock.callsOf("followMachineSession")).toHaveLength(0);
+  expect(store.session()).toBe("main");
+  store.stop();
+});
+
+test("a team that isn't running: app wording, and the failed action can run again", async () => {
+  const mock = new MockBackend(mockData());
+  const store = createStore(mock, FAST);
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", "app");
+  await until(() => store.online());
+  mock.failures.paneKeys = "[failed] agent_interrupt: candi is not running (no socket at sessions/v5w5shots)";
+  await expect(store.paneKeys("w1:p1", ["esc"])).rejects.toThrow();
+  expect(errorText(store.lastError())).toBe(`${TEAM_NOT_RUNNING}. Start it on the host, then retry.`);
+  expect(isTeamNotRunning(store.lastError())).toBe(true);
+  expect(store.lastRetry()).not.toBe(null);
+  delete mock.failures.paneKeys;
+  const before = mock.callsOf("paneKeys").length;
+  await store.lastRetry()!();
+  expect(mock.callsOf("paneKeys").length).toBe(before + 1);
+  store.clearError();
+  expect(store.lastRetry()).toBe(null);
+  expect(isTeamNotRunning("project lapis is not running in a candi session")).toBe(true);
+  expect(isTeamNotRunning("agent worker-1 has no pane (gone or not started)")).toBe(true);
+  expect(isTeamNotRunning("[refused] read-only pane")).toBe(false);
   store.stop();
 });
 
@@ -842,6 +920,7 @@ test("0.51 host: one connection serves every session's project, panes keyed by q
   await until(() => store.agentView("lead")?.pane === "ign/w1:p1");
   expect(store.projectSession()).toBe(null);
   expect(mock.callsOf("setMachineSession")).toHaveLength(0);
+  expect(mock.callsOf("followMachineSession")).toHaveLength(0);
   expect(store.session()).toBe("main");
   // The own session's bare event ids are qualified.
   store.applyEvents([{ type: "pane_change", what: "title", pane: "w1:p1", raw: { title: "renamed" } }]);
