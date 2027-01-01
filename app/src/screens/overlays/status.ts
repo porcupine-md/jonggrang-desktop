@@ -1,7 +1,8 @@
 // Agent and pane lookups the overlays need. Status mapping is the shared
 // resolveAgentStatus(pane, team) from src/ui (screens may not import src/shell):
 // it reads the host's program_status and unseen flag off the pane.
-import type { Pane, Store } from "../../store";
+import type { Pane, Project, Store } from "../../store";
+import type { ShellApi } from "../types";
 import { resolveAgentStatus, type AgentStatus } from "../../ui";
 
 export const needsYou = (s: AgentStatus) => s === "blocked" || s === "needs-you" || s === "error";
@@ -64,4 +65,17 @@ export function projectName(store: Store): string | null {
   const path = store.board()?.project;
   if (!path) return null;
   return store.projects().find((p) => p.path === path || p.name === path)?.name ?? null;
+}
+
+/**
+ * Opens `p` fully, as the sidebar and the project switcher do: the store scopes to it by its root
+ * (names repeat across folders; the sidebar, lastOpened and the agents follow), then its Board.
+ * A project that is already open only gets its Board.
+ */
+export function switchToProject(store: Store, shell: ShellApi, p: Pick<Project, "name" | "path">): void {
+  const root = store.projectRoot();
+  const trim = (x: string) => x.replace(/\/+$/, "");
+  const open = p.path && root && root.startsWith("/") ? trim(p.path) === trim(root) : p.name === store.currentProject();
+  if (!open) void store.setProject(p.path || p.name).catch(() => {});
+  shell.open({ kind: "view", view: "board", project: p.name }, "pin");
 }

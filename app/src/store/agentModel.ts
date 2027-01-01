@@ -305,6 +305,48 @@ export interface AgentView {
   /** 0.50: context tokens used and the budget that counts as 100 %; null when unknown. */
   contextTokens?: number | null;
   contextBudget?: number | null;
+  /** Stop was pressed from the app and the interrupt has not shown yet: the Stop button reads
+   * "Stopping…". Once the pane or the transcript shows it, the agent reads idle (busy false) until
+   * the host reports its next state. */
+  stopping?: boolean;
+}
+
+// --------------------------------------------------------------- Stop
+
+/** Claude Code's interrupt marks: the transcript's `[Request interrupted by user]` and the screen's
+ * `⎿  Interrupted · What should Claude do instead?`. */
+export const INTERRUPT_RE = /\[Request interrupted by user|Interrupted\s*·\s*What should|^\s*⎿\s*Interrupted\b/im;
+/** A harness spinner on the screen: the agent is still in its turn. */
+export const SPINNER_RE = /esc to (interrupt|cancel)|ctrl\+c to (interrupt|stop)/i;
+/** "Stopping…" without the interrupt showing this long: the Stop button comes back (ms). */
+export const STOP_GIVE_UP_MS = 15_000;
+/** Harnesses whose spinner always shows while they work: two screens without one in a row after a
+ * Stop mean the pane is back at its input prompt. */
+const SPINNER_HARNESSES = new Set(["claude", "codex"]);
+
+/** What a screen read after a Stop shows: the interrupt mark, the spinner (still in its turn), or
+ * neither (back at the input prompt, for SPINNER_HARNESSES). */
+export function stopScreenOf(screen: string): "interrupted" | "spinner" | "quiet" {
+  if (SPINNER_RE.test(screen)) return "spinner";
+  return INTERRUPT_RE.test(screen) ? "interrupted" : "quiet";
+}
+
+/** The host state a Stop was pressed in: the optimistic idle holds while it is unchanged (0.50:
+ * team_status `state` and its `state_since`; older hosts: the agent's status and the pane's
+ * program_status). */
+export function stopKeyOf(a: Pick<AgentSummary, "state" | "state_since" | "status">, pane: Pane | null, hostStates: boolean): string {
+  if (hostStates && a.state) return `${a.state}|${a.state_since ?? ""}`;
+  return `${a.status ?? ""}|${pane?.program_status?.state ?? ""}`;
+}
+
+/** A transcript item from `from` on carries the interrupt mark. */
+export function interruptedIn(items: readonly TranscriptItem[] | null | undefined, from = 0): boolean {
+  if (!items) return false;
+  for (let i = Math.max(0, from); i < items.length; i++) {
+    const it = items[i];
+    if ((it.type === "user" || it.type === "activity" || it.type === "raw" || it.type === "assistant") && INTERRUPT_RE.test(it.text)) return true;
+  }
+  return false;
 }
 
 // --------------------------------------------------------------- attention
@@ -817,6 +859,8 @@ export interface AgentModelOptions {
   notify?: (n: AgentNotice) => void;
   /** Dock / taskbar badge hook (default: nsh Notifications.setBadge). */
   setBadge?: (count: number) => void;
+  /** "Stopping…" gives up after this long without seeing the interrupt (ms, default STOP_GIVE_UP_MS). */
+  stopGiveUpMs?: number;
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -969,6 +1013,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   const sbDeltaLines = options.scrollbackDeltaLines ?? 100;
   const notify = options.notify ?? defaultNotify;
   const setBadge = options.setBadge ?? defaultBadge;
+  const stopGiveUpMs = options.stopGiveUpMs ?? STOP_GIVE_UP_MS;
 
   // --- state ---
   /** Epoch ms of the last output of each of the open project's agent panes (pane.output events),
@@ -999,6 +1044,10 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   /** 0.50: the last tool line of agents whose transcript nobody watches, by agent id (read at most
    * every ACTIVITY_POLL_MS while they work; only the line and the cursor are kept). */
   const lastTool = signal<Record<string, string>>({});
+  /** Stops pressed from the app, by agent name: the host state they were pressed in (stopKeyOf),
+   * when, the transcript length then, and whether the interrupt has shown (the pane or the
+   * transcript). The agent reads idle once it has, until that host state changes. */
+  const stops = signal<Record<string, { key: string; at: number; txFrom: number; quiet: number; stopped: boolean }>>({});
   const features = () => host.features?.() ?? null;
   const hostQueueOn = () => !!features()?.prompt_queue && !!host.agentPromptList;
 
@@ -1029,6 +1078,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     const f = features();
     const done = answered();
     const tools = lastTool();
+    const stopMarks = stops();
     const built = (host.agents() as AgentSummary[]).map((a) => {
       const pane = paneOfAgent(a, panes, host.projectRoot?.(), host.paneSession?.());
       const task = taskOfAgent(a, tasks);
@@ -1042,7 +1092,12 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       // 0.52 stacked prompts: answering one leaves the state (and its since) as it was with one
       // fewer `pending`: the next prompt is a new one (promptKeyOf), not the answered one.
       const answeredHere = rawHostState === "needs_input" && a.name in done && done[a.name] === promptKeyOf(a);
-      const hostState = answeredHere ? "working" : rawHostState;
+      // Stop from the app: the interrupt shows in the pane / transcript seconds before the host
+      // leaves `working` (e2e: 20 s+). Idle from then until the host's next state change.
+      const stop = stopMarks[a.name];
+      const stopLive = !!stop && stop.key === stopKeyOf(a, pane, !!f?.agent_state);
+      const stopped = stopLive && (stop.stopped || interruptedIn(hostTx()[a.id]?.items, stop.txFrom));
+      const hostState = answeredHere ? "working" : stopped && rawHostState === "working" ? "idle" : rawHostState;
       let needs = parsed;
       if (parsed && parsed.kind === "question" && !parsed.prompt) {
         const structured = structuredPromptOf(parsed);
@@ -1075,7 +1130,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         now,
         workingWindowMs: windowMs,
         recentOutput: paneId !== null && recent.has(paneId),
-        hostState,
+        // Older hosts: "idle" makes program_status / output not count as working.
+        hostState: stopped && !hostState ? "idle" : hostState,
         answered: a.name in done,
       });
       const base = {
@@ -1087,7 +1143,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         task,
         state: states[0],
         states,
-        busy: agentBusy({ pane, agentStatus: a.status ?? null, hostState }),
+        busy: !stopped && agentBusy({ pane, agentStatus: a.status ?? null, hostState }),
+        stopping: stopLive && !stopped,
         needsInput: needs,
         confirm,
         unseen: !!pane?.unseen,
@@ -1195,6 +1252,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
           timer = setTimeout(() => reject(new Error("pane_read timed out")), readTimeoutMs);
         }),
       ]).finally(() => clearTimeout(timer));
+      noteStopScreen(pane, screen);
       let found: NeedsInput | null = null;
       try {
         found = parsers.detectNeedsInput(screen, harnessOfPane(pane));
@@ -1322,11 +1380,56 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     // A held question leaves the hold only when the clock moves past it.
     if (Object.values(out).some((t) => now - t < windowMs + tickMs) || now < holdUntil + tickMs) clock.set(now);
     pollActivity(now);
+    sweepStops(now);
     if (host.online() && now - lastRecheck >= recheckMs) {
       lastRecheck = now;
       for (const pane of sweepPanes(now)) void checkPane(pane);
     }
     evaluate(now);
+  }
+
+  /** Drops Stop marks whose host state changed (or that gave up), and reads the screens of agents
+   * still stopping (one read at a time per pane: at most once per tick). */
+  function sweepStops(now: number): void {
+    const marks = stops();
+    const names = Object.keys(marks);
+    if (names.length === 0) return;
+    const f = features();
+    const panes = host.panes();
+    let next: typeof marks | null = null;
+    for (const name of names) {
+      const m = marks[name];
+      const a = agentById(name);
+      const pane = a ? paneOfAgent(a, panes, host.projectRoot?.(), host.paneSession?.()) : null;
+      if (!a || m.key !== stopKeyOf(a, pane, !!f?.agent_state) || (!m.stopped && now - m.at > stopGiveUpMs)) {
+        next ??= { ...marks };
+        delete next[name];
+        continue;
+      }
+      if (!m.stopped && pane && host.online()) void checkPane(pane.id);
+    }
+    if (next) stops.set(next);
+  }
+
+  /** A screen read of a pane whose agent is stopping: the interrupt mark, or (Claude Code, codex)
+   * two reads in a row without the spinner, mark it stopped. */
+  function noteStopScreen(pane: string, screen: string): void {
+    const name = agentOfPane(pane);
+    const m = name ? stops()[name] : undefined;
+    if (!name || !m || m.stopped) return;
+    const seen = stopScreenOf(screen);
+    const quiet = seen === "spinner" ? 0 : m.quiet + 1;
+    const stopped = seen === "interrupted" || (quiet >= 2 && SPINNER_HARNESSES.has(harnessOfPane(pane)));
+    if (quiet === m.quiet && !stopped) return;
+    stops.set({ ...stops(), [name]: { ...m, quiet, stopped } });
+  }
+
+  /** The transcript of a stopping agent showed the interrupt. */
+  function markStopped(ref: string): void {
+    const a = agentById(ref);
+    const m = a ? stops()[a.name] : undefined;
+    if (!a || !m || m.stopped) return;
+    stops.set({ ...stops(), [a.name]: { ...m, stopped: true } });
   }
 
   /**
@@ -1720,14 +1823,18 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     actFetching.add(id);
     try {
       let line: string | null = null;
+      // Only pages after an earlier read are new: a first read may hold an old interrupt.
+      const resumed = !!actCursor.get(id);
       for (let page = 0; page < 50; page++) {
         const r = await host.agentTranscript(id, actCursor.get(id) ?? null);
         if (r.supported === false) {
           actCursor.set(id, "");
           break;
         }
-        const l = lastToolLine(transcriptItemsOf(r.events ?? []));
+        const items = transcriptItemsOf(r.events ?? []);
+        const l = lastToolLine(items);
         if (l) line = l;
+        if (resumed && interruptedIn(items)) markStopped(id);
         if (r.cursor) actCursor.set(id, r.cursor);
         if (!r.more) break;
       }
@@ -1788,6 +1895,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         "model.questionSeen": questionSeen.size,
         "model.quietTimers": quietTimers.size,
         "model.answeredBox": answeredBox.size,
+        "model.stops": n(stops()),
         "model.txWatchers": txWatchers.size,
         "model.sbWatchers": sbWatchers.size,
         "model.actCursor": actCursor.size,
@@ -1976,14 +2084,31 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     async typeToPane(agent: string, text: string, enter = true): Promise<void> {
       await host.paneSend(paneFor(agent), text, enter);
     },
-    /** Stop (esc): interrupts the agent's turn. */
+    /** Stop (esc): interrupts the agent's turn. The Stop button reads "Stopping…" until the pane or
+     * the transcript shows the interrupt; the agent then reads idle until the host's next state
+     * (the host keeps `working` for 20 s+ after an interrupt). */
     async stopAgent(agent: string): Promise<void> {
-      if (features()?.interrupt && host.agentInterrupt) {
-        const v = views().find((x) => x.name === agent || x.id === agent);
-        await host.agentInterrupt(v?.name ?? agent, v?.pane ?? undefined);
-        return;
+      const v = views().find((x) => x.name === agent || x.id === agent);
+      const a = agentById(agent);
+      if (a && v?.busy) {
+        const pane = paneOfAgent(a, host.panes(), host.projectRoot?.(), host.paneSession?.());
+        const mark = { key: stopKeyOf(a, pane, !!features()?.agent_state), at: Date.now(), txFrom: hostTx()[a.id]?.items.length ?? 0, quiet: 0, stopped: false };
+        stops.set({ ...stops(), [a.name]: mark });
       }
-      await host.paneKeys(paneFor(agent), ["Escape"]);
+      try {
+        if (features()?.interrupt && host.agentInterrupt) {
+          await host.agentInterrupt(v?.name ?? agent, v?.pane ?? undefined);
+          return;
+        }
+        await host.paneKeys(paneFor(agent), ["Escape"]);
+      } catch (e) {
+        if (a && a.name in stops()) {
+          const next = { ...stops() };
+          delete next[a.name];
+          stops.set(next);
+        }
+        throw e;
+      }
     },
     /** New task: a prompt to the lead (the lead plans; not task_add). */
     async newTask(text: string): Promise<void> {
@@ -2032,6 +2157,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         hostTx.set({});
         lastTool.set({});
         answered.set({});
+        stops.set({});
         // The host's queue is the host's: only app-held prompts survive a disconnect.
         queue.set(Object.fromEntries(Object.entries(queue()).filter(([, q]) => q.hostId == null)));
       });

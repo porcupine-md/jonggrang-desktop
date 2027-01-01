@@ -474,6 +474,80 @@ test("0.50: Stop is agent_interrupt; answers go through pane_keys / agent_prompt
   store.stop();
 });
 
+test("Stop: 'Stopping…' until the screen shows the interrupt, then idle although the host still says working; cleared by the next host state", async () => {
+  const { store, mock } = await v50();
+  expect(store.agentView("worker-3")?.busy).toBe(true);
+  mock.setPaneText("w1:p4", "⏺ Bash(ls)\n✻ Working… (12s · esc to interrupt)\n❯ ");
+  await store.stopAgent("worker-3");
+  expect(mock.callsOf("agentInterrupt").at(-1)).toEqual(["worker-3", "w1:p4"]);
+  // Optimistic at once, the spinner still up: Stopping…, still busy.
+  expect(store.agentView("worker-3")?.stopping).toBe(true);
+  await sleep(120);
+  expect(store.agentView("worker-3")?.stopping).toBe(true);
+  expect(store.agentView("worker-3")?.busy).toBe(true);
+  // The pane shows the interrupt; the host keeps `working`.
+  mock.setPaneText("w1:p4", "⏺ Bash(ls)\n  ⎿  Interrupted · What should Claude do instead?\n❯ ");
+  await until(() => store.agentView("worker-3")?.busy === false);
+  const v = store.agentView("worker-3")!;
+  expect([v.state, v.stopping, v.hostState]).toEqual(["idle", false, "idle"]);
+  expect((mock.data.board.agents.find((a) => a.name === "worker-3") as { state?: string } | undefined)?.state).toBe("working");
+  // The host's next state (a new turn) clears the override.
+  await sleep(1100);
+  mock.setAgentState("worker-3", "working");
+  await until(() => store.agentView("worker-3")?.busy === true);
+  expect(store.agentView("worker-3")?.state).toBe("working");
+  store.stop();
+});
+
+test("Stop: the transcript's interrupt mark, or Claude Code's prompt back without a spinner, also ends Stopping; no sign gives up", async () => {
+  const { store, mock } = await v50();
+  // The transcript (watched: the Conversation is open).
+  const unwatch = store.watchTranscript("worker-3");
+  await sleep(80);
+  mock.setPaneText("w1:p4", "✻ Working… (3s · esc to interrupt)");
+  await store.stopAgent("worker-3");
+  mock.appendTranscript("worker-3", { id: "int1", kind: "user", text: "[Request interrupted by user]" } as never);
+  await until(() => store.agentView("worker-3")?.busy === false);
+  unwatch();
+  store.stop();
+
+  // The input prompt without a spinner on two reads in a row.
+  const b = await v50();
+  b.mock.setPaneText("w1:p4", "✻ Working… (3s · esc to interrupt)");
+  await b.store.stopAgent("worker-3");
+  await sleep(80);
+  expect(b.store.agentView("worker-3")?.stopping).toBe(true);
+  b.mock.setPaneText("w1:p4", "╭──╮\n│ ❯ │\n╰──╯");
+  await until(() => b.store.agentView("worker-3")?.busy === false);
+  b.store.stop();
+
+  // Nothing shows: Stopping gives up, the Stop button comes back.
+  const mock2 = MockBackend.v50();
+  const store2 = createStore(mock2, { ...FAST, model: { quietMs: 30, tickMs: 20, recheckMs: 60, workingWindowMs: 300, stopGiveUpMs: 200, notify: () => undefined, setBadge: () => undefined } });
+  store2.start();
+  await until(() => store2.machines().length === 1);
+  await store2.connect("devbox", "app");
+  await until(() => store2.online() && store2.agentFeatures() !== null && !!store2.agentView("worker-3")?.busy);
+  mock2.setPaneText("w1:p4", "✻ Working… (3s · esc to interrupt)");
+  await store2.stopAgent("worker-3");
+  expect(store2.agentView("worker-3")?.stopping).toBe(true);
+  await until(() => store2.agentView("worker-3")?.stopping === false);
+  expect(store2.agentView("worker-3")?.busy).toBe(true);
+  store2.stop();
+});
+
+test("Stop: a refused interrupt drops Stopping; an idle agent gets no mark", async () => {
+  const { store, mock } = await v50();
+  expect(store.agentView("lead")?.busy).toBe(false);
+  await store.stopAgent("lead");
+  expect(store.agentView("lead")?.stopping).toBe(false);
+  mock.failures.agentInterrupt = "denied: read-only device";
+  await expect(store.stopAgent("worker-3")).rejects.toThrow("denied");
+  expect(store.agentView("worker-3")?.stopping).toBe(false);
+  expect(store.agentView("worker-3")?.busy).toBe(true);
+  store.stop();
+});
+
 test("0.49 host: no 0.50 calls; the app queue, pane parsing and Escape stay", async () => {
   const { store, mock } = await v4();
   await until(() => store.agentFeatures() !== null);

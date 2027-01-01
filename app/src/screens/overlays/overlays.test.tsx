@@ -1,7 +1,7 @@
 // Overlays over the v4 mock store: the ⌘K palette (§3.7), the ⌘/ shortcut sheet
 // (§4), the sessions switcher and context menus.
 import { expect, open, test } from "nsh/test";
-import { capRows, MAX_ROWS, MORE_ID, sameRows, visibleEntries, type PaletteEntry } from "./entries";
+import { capRows, matchScore, MAX_ROWS, MORE_ID, sameRows, visibleEntries, type PaletteEntry } from "./entries";
 
 const ENTRY = "./overlays.entry.tsx";
 const desktop = { width: 1200, height: 900, platform: "linux" as const };
@@ -147,13 +147,13 @@ test("palette: v6 F13 actions: Message <agent>, New task, Stop <agent>, Open she
   await app.waitFor("id:goto", { state: "gone" });
   expect(log(app)).toContain("open view:board:app pin");
 
-  // Stop is offered for a working agent and interrupts its turn (agent_interrupt).
+  // Stop is offered for a working agent and interrupts its turn: the Composer's Stop (the store's
+  // stopAgent: "Stopping…", then idle once the interrupt shows). A 0.49 host: esc into its pane.
   await palette(app, "id:btn-commands");
   await app.type("id:goto", "stop worker-3");
   await app.waitUntil(() => paletteText(app).includes("Stop worker-3"));
   await app.press("id:goto >> text:Stop worker-3");
-  await app.waitUntil(() => app.texts("id:calls").join("").includes("agentInterrupt"));
-  expect(app.texts("id:calls").join("")).toContain('"worker-3"');
+  await app.waitUntil(() => app.texts("id:calls").join("").includes('paneKeys(["w1:p4",["Escape"]])'));
 
   await palette(app, "id:btn-commands");
   await app.type("id:goto", "open shell");
@@ -222,6 +222,35 @@ test("shortcut sheet: three columns listing the §4 keymap; esc closes", async (
   for (const g of ["NAVIGATE", "BOARD", "AGENT", "SPLIT", "APPROVALS", "INBOX", "REVIEW"]) expect(t).toContain(g);
   await app.keyboard.press("escape");
   await app.waitFor("id:shortcuts-list", { state: "gone" });
+});
+
+test("palette: 'Switch to <project>' opens it fully (the store scopes to it by root, then its Board); the name outranks a path hint", async () => {
+  const app = await connected();
+  await app.press("id:btn-more-projects");
+  await palette(app, "id:btn-commands");
+  await app.type("id:goto", "koko");
+  await app.waitUntil(() => paletteText(app).includes("Switch to KOKO") && paletteText(app).includes("Switch to notes"));
+  // The first row (selected, Return runs it) is the project named KOKO, not notes under ~/KOKO.
+  expect(paletteText(app).indexOf("Switch to KOKO")).toBeLessThan(paletteText(app).indexOf("Switch to notes"));
+  await app.press("id:goto >> text:Switch to KOKO");
+  await app.waitFor("id:goto", { state: "gone" });
+  expect(log(app)).toContain("open view:board:KOKO pin");
+  await app.waitUntil(() => app.texts("id:current-project").join("") !== "app");
+  expect(app.texts("id:current-project").join("")).toMatch(/koko/i);
+});
+
+test("palette ranking: label words first, then label text, then hints and keywords (stable within a score)", () => {
+  const row = (id: string, label: string, hint?: string, keywords?: string[]): PaletteEntry => ({ id, label, hint, keywords, section: "Commands", run: () => {} });
+  const all = [
+    row("a", "Switch to notes", "~/KOKO/notes", ["/home/me/KOKO/notes"]),
+    row("b", "Switch to kokonut", "~/x"),
+    row("c", "Switch to KOKO", "~/work/koko"),
+    row("d", "Switch to other", "~/KOKO/other"),
+  ];
+  expect(visibleEntries(all, "koko", []).map((e) => e.id)).toEqual(["c", "b", "a", "d"]);
+  expect(matchScore(all[2], "koko")).toBeGreaterThan(matchScore(all[1], "koko"));
+  // No query: the given order.
+  expect(visibleEntries(all, ">", []).map((e) => e.id)).toEqual(["a", "b", "c", "d"]);
 });
 
 test("sessions switcher: projects by session, then machines", async () => {

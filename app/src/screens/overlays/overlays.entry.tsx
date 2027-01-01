@@ -16,7 +16,7 @@ const mock = new MockBackend(v4Data());
 const store = setStore(mock, FAST);
 void store.connect("devbox", "app").catch(() => {});
 const calls = signal("");
-const RECORDED = ["reviewApprove", "paneSplit", "tabCreate", "paneClose", "agentInterrupt"];
+const RECORDED = ["reviewApprove", "paneSplit", "tabCreate", "paneClose", "agentInterrupt", "paneKeys"];
 setInterval(() => calls.set(mock.calls.filter(([m]) => RECORDED.includes(m)).map(([m, a]) => `${m}(${JSON.stringify(a)})`).join("\n")), 20);
 
 const log = signal<string[]>([]);
@@ -77,6 +77,18 @@ mount(() => (
             }}
           />
           <Button
+            testID="btn-more-projects"
+            label="More projects"
+            onPress={() => {
+              // One named KOKO, one whose path is under ~/KOKO ("Switch to" ranks the name first).
+              mock.data.projects.projects.push(
+                { name: "notes", path: "/home/me/KOKO/notes", running: false, workspace: null, session: "main" } as never,
+                { name: "KOKO", path: "/home/me/work/koko", running: false, workspace: null, session: "main" } as never,
+              );
+              store.applyEvents([{ type: "workspace", action: "created", workspace: "w9" } as never]);
+            }}
+          />
+          <Button
             testID="btn-foreign-pane"
             label="Other project's panes"
             onPress={() => {
@@ -103,6 +115,7 @@ mount(() => (
         <Text testID="agents" class="text-foreground">{store.agents().map((a) => a.name).join(",")}</Text>
         <Text testID="log" class="text-foreground">{log().join("\n")}</Text>
         <Text testID="calls" class="text-foreground">{calls()}</Text>
+        <Text testID="current-project" class="text-foreground">{store.currentProject() ?? ""}</Text>
         <Overlays
           store={store}
           shell={shell}

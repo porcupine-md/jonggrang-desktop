@@ -12,7 +12,7 @@ import type { NavItem, OpenMode, ShellApi, ViewId } from "../types";
 import type { OverlayController, Prefix } from "./controller";
 import { formatShortcut, keyOf, menuCommands, type KeymapRow } from "./keymap";
 import { canNewShell, newShellLabel, openNewShell } from "./menus";
-import { projectName, shellName, shellPanes, shellSubtitle } from "./status";
+import { projectName, shellName, shellPanes, shellSubtitle, switchToProject } from "./status";
 import { requestComposerFocus } from "../../shell/menu";
 
 /** A command the shell adds to the palette (toggle sidebar, split…). */
@@ -296,7 +296,7 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       );
     }
     for (const a of agents.filter((x) => x.state === "working" || x.state === "needs-you"))
-      command(`stop:${a.name}`, `Stop ${a.name}`, () => void store.agentInterrupt(a.name, a.pane ?? undefined).catch(() => {}), {
+      command(`stop:${a.name}`, `Stop ${a.name}`, () => void store.stopAgent(a.name).catch(() => {}), {
         hint: [a.task?.id, a.activity].filter(Boolean).join(" · ") || "Interrupts its turn",
         disabled: !store.canAct(),
         keywords: ["interrupt", "esc", "cancel"],
@@ -306,7 +306,7 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       });
   }
   for (const p of store.projects())
-    command(`project:${p.name}`, `Switch to ${p.name}`, () => shell.open({ kind: "project", name: p.name, machine }, "pin"), {
+    command(`project:${p.name}`, `Switch to ${p.name}`, () => switchToProject(store, shell, p), {
       hint: p.path ? shortPath(p.path) : undefined,
       keywords: [p.path],
       icon: "folder",
@@ -414,6 +414,24 @@ export function matches(e: PaletteEntry, q: string): boolean {
   return q.split(/\s+/).every((w) => hay.includes(w));
 }
 
+/**
+ * How well `q` (lower case, it matches) names the entry: per word, 3 when the label (or the code)
+ * starts with it or has it as a whole word, 2 when the label contains it, 0 when only the hint or
+ * keywords do; plus 1 when the whole query is the label's last word ("Switch to koko").
+ */
+export function matchScore(e: PaletteEntry, q: string): number {
+  const label = `${e.code ?? ""} ${e.label}`.toLowerCase().trim();
+  const words = label.split(/[\s/·:_-]+/);
+  let score = 0;
+  for (const w of q.split(/\s+/)) {
+    if (!w) continue;
+    if (label.startsWith(w) || words.includes(w)) score += 3;
+    else if (label.includes(w)) score += 2;
+  }
+  if (words[words.length - 1] === q) score += 1;
+  return score;
+}
+
 /** Commands listed with no query and no prefix (the rest show as the user types). */
 export const IDLE_COMMANDS = 8;
 
@@ -430,7 +448,13 @@ export function visibleEntries(all: PaletteEntry[], query: string, recent: strin
   const q = (scopedTo ? query.slice(1) : query).trim().toLowerCase();
   const shown = all.filter((e) => (!scopedTo || SECTION_PREFIX[e.section ?? ""] === scopedTo) && (q ? matches(e, q) : !e.searchOnly));
   const ordered = SECTIONS.flatMap((s) => {
-    const rows = shown.filter((e) => e.section === s);
+    let rows = shown.filter((e) => e.section === s);
+    // Best matches first within a group (stable): a word in the label beats one only in a hint or
+    // a keyword ("koko" picks the project named KOKO, not one whose path is under ~/KOKO).
+    if (q) {
+      const score = new Map(rows.map((e) => [e, matchScore(e, q)]));
+      rows = rows.slice().sort((a, b) => score.get(b)! - score.get(a)!);
+    }
     return s === "Commands" && !scopedTo && !q ? rows.slice(0, IDLE_COMMANDS) : rows;
   });
   if (query !== "") return ordered;

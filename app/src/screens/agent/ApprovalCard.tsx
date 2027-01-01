@@ -58,17 +58,33 @@ export function AnswerButtonView(props: { b: AnswerButton; onAnswer: (key: strin
   );
 }
 
+/**
+ * A button row's identity: the answer it sends. The buttons are rebuilt whenever the prompt is
+ * re-derived (the host's keys first, "Reading prompt…", then the screen's labels, the transcript's
+ * command): kept by identity, each rebuild made new button nodes, and a click whose press landed
+ * on the old node and its release on the new one did nothing (e2e: "Allow once" needed a second
+ * click in 2 of ~5 runs). Kept by this key, the node stays and only its label changes.
+ */
+export const answerRowKey = (b: AnswerButton): string => `${b.role === "deny" ? "deny" : "answer"}:${b.key}`;
+
+/** The order the row draws the non-deny answers: the amber Allow once last, at the row's right
+ * edge, so the choices the screen adds later ("Always allow …") never move it under the pointer. */
+export function answerRowOrder(buttons: AnswerButton[]): AnswerButton[] {
+  const rest = buttons.filter((b) => b.role !== "deny");
+  return [...rest.filter((b) => b.role !== "once"), ...rest.filter((b) => b.role === "once")];
+}
+
 /** Deny on the left, a spacer, then the other answers (the amber one last). */
 function AnswerButtons(props: { buttons: AnswerButton[]; onAnswer: (key: string) => void; prefix: string; size?: "sm" | "md"; spread?: boolean }) {
   const deny = () => props.buttons.filter((b) => b.role === "deny");
-  const rest = () => props.buttons.filter((b) => b.role !== "deny");
+  const rest = () => answerRowOrder(props.buttons);
   return (
     <View class={`min-w-0 flex-row items-center gap-2 ${props.spread ? "flex-1" : ""}`}>
-      <Each of={deny()}>{(b) => <AnswerButtonView b={b()} onAnswer={props.onAnswer} prefix={props.prefix} size={props.size} />}</Each>
+      <Each of={deny()} key={answerRowKey}>{(b) => <AnswerButtonView b={b()} onAnswer={props.onAnswer} prefix={props.prefix} size={props.size} />}</Each>
       <If when={props.spread}>
         <View class="flex-1" />
       </If>
-      <Each of={rest()}>{(b) => <AnswerButtonView b={b()} onAnswer={props.onAnswer} prefix={props.prefix} size={props.size} />}</Each>
+      <Each of={rest()} key={answerRowKey}>{(b) => <AnswerButtonView b={b()} onAnswer={props.onAnswer} prefix={props.prefix} size={props.size} />}</Each>
     </View>
   );
 }

@@ -10,7 +10,7 @@ import { canManageSessions, createSessionSpec, killSessionSpec, renameSessionSpe
 import type { ShellApi } from "../types";
 import type { PaletteRow } from "./entries";
 import { V3Palette } from "./Palette";
-import { projectName } from "./status";
+import { projectName, switchToProject } from "./status";
 
 export interface SessionsSwitcherProps {
   store: Store;
@@ -48,10 +48,7 @@ export function switchEntries(store: Store, shell: ShellApi): SwitchEntry[] {
         mark: { kind: "avatar", name: p.name },
         hint: p.name === current ? "current" : p.running ? "running" : p.path,
         keywords: [p.path, s],
-        run: () => {
-          void store.setProject(p.name).catch(() => {});
-          shell.open({ kind: "view", view: "board", project: p.name }, "pin");
-        },
+        run: () => switchToProject(store, shell, p),
       });
     }
   }

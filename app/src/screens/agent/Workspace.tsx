@@ -224,6 +224,7 @@ export function AgentPanel(props: PanelProps) {
         agent={name()}
         harness={harness()}
         busy={busy() && !question()}
+        stopping={!!view()?.stopping}
         replyTo={question() ? name() : null}
         terminal={terminal}
         mini={props.split}

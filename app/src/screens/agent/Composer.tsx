@@ -266,6 +266,9 @@ export interface ComposerProps {
   harness: string;
   /** The view's agent is busy: Stop shows, Enter queues. */
   busy: boolean;
+  /** The view's agent was stopped and the interrupt has not shown yet: Stop reads "Stopping…".
+   * Without it, the store's view of the recipient says. */
+  stopping?: boolean;
   /** The view's agent asked a plain question: the placeholder reads "Reply to <agent>…" and Enter
    * sends at once (the store answers it, never queues it). */
   replyTo?: string | null;
@@ -373,6 +376,7 @@ export function Composer(props: ComposerProps) {
   const view = () => (self() || !props.store ? null : props.store.agentView(to()));
   const harness = () => target()?.harness ?? (self() ? props.harness : "claude");
   const busy = () => (self() ? props.busy : !!view()?.busy);
+  const stopping = () => (self() && props.stopping !== undefined ? props.stopping : !!props.store?.agentView(to())?.stopping);
 
   /** A draft edit: `@agent ` at the start switches the recipient and drops the token. */
   const edit = (value: string) => {
@@ -745,12 +749,13 @@ export function Composer(props: ComposerProps) {
           <If when={busy()}>
             <BaseButton
               testID="composer-stop"
-              accessibilityLabel={`Stop ${to()}`}
+              accessibilityLabel={stopping() ? `Stopping ${to()}` : `Stop ${to()}`}
+              disabled={stopping()}
               onPress={() => (self() || !props.store ? props.stop() : void props.store.stopAgent(to()).catch((e) => error.set(errorText(e))))}
-              class="h-[26px] flex-row items-center gap-1.5 rounded-md border border-border px-2 hover:bg-raised">
+              class={`h-[26px] flex-row items-center gap-1.5 rounded-md border border-border px-2 ${stopping() ? "opacity-60" : "hover:bg-raised"}`}>
               <Icon name="square" size={12} color="foreground" />
-              <Text class="text-[12.5px] leading-[16px] font-medium text-foreground">Stop</Text>
-              <If when={!props.mini}>
+              <Text testID="composer-stop-label" class="text-[12.5px] leading-[16px] font-medium text-foreground">{stopping() ? "Stopping…" : "Stop"}</Text>
+              <If when={!props.mini && !stopping()}>
                 <Text class="rounded-[4px] bg-raised px-1 font-mono text-[10.5px] leading-[14px] text-muted-foreground">esc</Text>
               </If>
             </BaseButton>

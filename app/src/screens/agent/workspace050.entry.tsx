@@ -39,6 +39,9 @@ const hooks: Record<string, () => void> = {
   "pick-worker-2": () => agent.set("worker-2"),
   "pick-worker-3": () => agent.set("worker-3"),
   "pick-lead": () => agent.set("lead"),
+  // worker-3's pane: still in its turn, then the interrupt shows (the host keeps `working`).
+  "w3-spinner": () => backend.setPaneText("w1:p4", "✻ Working… (3s · esc to interrupt)"),
+  "w3-interrupted": () => backend.setPaneText("w1:p4", "  ⎿  Interrupted · What should Claude do instead?\n❯ "),
 };
 
 mount(() => (

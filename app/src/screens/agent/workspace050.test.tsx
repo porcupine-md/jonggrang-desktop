@@ -3,6 +3,7 @@
 // context_tokens / context_budget, Stop through agent_interrupt. The 0.49 host
 // (../panes/workspace.entry.tsx, MockBackend.v4()) keeps the context_used meter.
 import { expect, open, test } from "nsh/test";
+import { answerRowKey, answerRowOrder, type AnswerButton } from "./ApprovalCard";
 
 const ENTRY = "./workspace050.entry.tsx";
 const OLD = "../panes/workspace.entry.tsx";
@@ -32,6 +33,32 @@ test("0.50 host: context meter from context_tokens / context_budget; Stop interr
   await app.press("id:composer-stop");
   await app.waitUntil(() => calls(app).includes('agentInterrupt["worker-3"'));
   expect(calls(app)).not.toContain('["Escape"]');
+});
+
+test("Stop: the button reads 'Stopping…' until the pane shows the interrupt, then goes (the host still says working)", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.press("id:pick-worker-3");
+  await app.press("id:w3-spinner");
+  await app.waitFor("id:composer-stop");
+  await app.press("id:composer-stop");
+  await app.waitUntil(() => calls(app).includes('agentInterrupt["worker-3"'));
+  await app.waitUntil(() => text(app, "id:composer-stop-label") === "Stopping…");
+  // Disabled while stopping (a press is refused): one interrupt only.
+  expect(calls(app).split("\n").filter((l) => l.startsWith("agentInterrupt")).length).toBe(1);
+  await app.press("id:w3-interrupted");
+  await app.waitUntil(() => !app.shows("id:composer-stop"));
+});
+
+test("approval card: one press answers once; the row keeps Allow once at its right edge", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:approval-1");
+  await app.press("id:approval-1");
+  await app.waitUntil(() => /paneKeys\["[^"]+",\["1"\]\]/.test(calls(app)));
+  await app.wait(150);
+  expect(calls(app).split("\n").filter((l) => l.startsWith("paneKeys")).length).toBe(1);
+  const b = (key: string, role: AnswerButton["role"]): AnswerButton => ({ key, label: key, hint: key, role });
+  expect(answerRowOrder([b("Escape", "deny"), b("1", "once"), b("2", "other")]).map((x) => x.key)).toEqual(["2", "1"]);
+  expect(answerRowKey(b("1", "once"))).toBe(answerRowKey({ ...b("1", "once"), label: "Allow once" }));
 });
 
 test("0.50 host: an agent without context tokens keeps the context_used meter", async () => {
