@@ -3,7 +3,9 @@
 
 use std::sync::{Arc, Mutex};
 
-use jonggrang_sdk::api::{AgentSummary, BoardStatus, EventsWaitArgs, LeaseInfo, TaskSummary};
+use jonggrang_sdk::api::{
+    AgentSummary, BoardStatus, EventsWaitArgs, LeaseInfo, NeedsInput as AgentNeedsInput, TaskSummary,
+};
 use jonggrang_sdk::{Error, Result, Value};
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
@@ -293,10 +295,118 @@ pub enum Event {
         project: Option<String>,
         raw: Value,
     },
+    /// `agent.state` (0.50): an agent's state changed (`working`,
+    /// `needs_input`, `idle`, `blocked`, `failed`). Patch the board with
+    /// [`apply_agent_state`]; no re-fetch needed.
+    AgentState {
+        agent: Option<String>,
+        project: Option<String>,
+        seq: Option<u64>,
+        state: Option<String>,
+        from: Option<String>,
+        /// Unix seconds the state began.
+        since: Option<i64>,
+        /// While `needs_input`: the question and its answer keys.
+        needs_input: Option<AgentNeedsInput>,
+        /// `data.delta`, as on other agent ledger events.
+        delta: Option<LedgerDelta>,
+        raw: Value,
+    },
+    /// `agent.prompt` (0.50): a queued prompt moved (`queued`, `delivered`,
+    /// `cancelled`, `dropped`). Re-read `agent_prompt_list` or patch by `id`.
+    AgentPrompt {
+        agent: Option<String>,
+        project: Option<String>,
+        id: Option<u64>,
+        status: Option<String>,
+        /// `queued` only: its place in the queue.
+        position: Option<u64>,
+        raw: Value,
+    },
+    /// `agent.transcript` (0.50): the agent's transcript grew (or was
+    /// rewritten: `reset`). Fetch from your last cursor with
+    /// `agent_transcript`; the event carries no text.
+    AgentTranscript {
+        agent: Option<String>,
+        project: Option<String>,
+        harness: Option<String>,
+        /// The new end cursor.
+        cursor: Option<String>,
+        /// The previous end cursor.
+        from: Option<String>,
+        reset: bool,
+    },
     /// A board event from a ledger.
     Ledger(LedgerEvent),
     /// A kind this bridge does not know yet (or an event without `kind`).
     Unknown { kind: String, raw: Value },
+}
+
+/// `agent.state`, `agent.prompt` and `agent.transcript` (0.50). They
+/// share the `agent.` prefix with the ledger's agent events but are not
+/// board changes to re-fetch.
+fn decode_agent_event(kind: &str, v: &Value) -> Option<Event> {
+    let data = v.get("data").cloned().unwrap_or(Value::Null);
+    let ds = |k: &str| data.get(k).and_then(Value::as_str).map(str::to_owned);
+    Some(match kind {
+        "agent.state" => {
+            let state = ds("state");
+            let needs_input = data
+                .get("detail")
+                .filter(|_| state.as_deref() == Some("needs_input"))
+                .and_then(|d| serde_json::from_value(d.clone()).ok());
+            Event::AgentState {
+                agent: s(v, "agent"),
+                project: s(v, "project"),
+                seq: v.get("seq").and_then(Value::as_u64),
+                from: ds("from"),
+                since: data.get("since").and_then(Value::as_i64),
+                needs_input,
+                state,
+                delta: data
+                    .get("delta")
+                    .filter(|d| d.is_object())
+                    .and_then(|d| serde_json::from_value(d.clone()).ok()),
+                raw: v.clone(),
+            }
+        }
+        "agent.prompt" => Event::AgentPrompt {
+            agent: s(v, "agent"),
+            project: s(v, "project"),
+            id: data.get("id").and_then(Value::as_u64),
+            status: ds("status"),
+            position: data.get("position").and_then(Value::as_u64),
+            raw: v.clone(),
+        },
+        "agent.transcript" => Event::AgentTranscript {
+            agent: s(v, "agent"),
+            project: s(v, "project"),
+            harness: ds("harness"),
+            cursor: ds("cursor"),
+            from: ds("from"),
+            reset: data.get("reset").and_then(Value::as_bool).unwrap_or(false),
+        },
+        _ => return None,
+    })
+}
+
+/// Patches `board` with an [`Event::AgentState`]: the agent's `state`,
+/// `state_since` and `needs_input` (cleared outside `needs_input`), plus
+/// its `data.delta`. False for any other event or an agent not on the board
+/// (re-fetch `team_status` then).
+pub fn apply_agent_state(board: &mut BoardStatus, ev: &Event) -> bool {
+    let Event::AgentState { agent: Some(id), state, since, needs_input, .. } = ev else {
+        return false;
+    };
+    let Some(a) = board.agents.iter_mut().find(|a| &a.id == id || &a.name == id) else {
+        return false;
+    };
+    a.state = state.clone();
+    if since.is_some() {
+        a.state_since = *since;
+    }
+    a.needs_input = needs_input.clone();
+    true
 }
 
 fn s(v: &Value, k: &str) -> Option<String> {
@@ -309,6 +419,9 @@ impl Event {
     pub fn decode(v: Value) -> Event {
         let kind = s(&v, "kind").unwrap_or_default();
         let (prefix, rest) = kind.split_once('.').unwrap_or((kind.as_str(), ""));
+        if let Some(e) = decode_agent_event(&kind, &v) {
+            return e;
+        }
         let family = match prefix {
             "task" => Some(LedgerFamily::Task),
             "review" => Some(LedgerFamily::Review),
@@ -407,6 +520,9 @@ impl Event {
             | Event::OutputMatched { project, .. }
             | Event::PaneChange { project, .. }
             | Event::Layout { project, .. } => project.as_deref(),
+            Event::AgentState { project, .. }
+            | Event::AgentPrompt { project, .. }
+            | Event::AgentTranscript { project, .. } => project.as_deref(),
             Event::Ledger(l) => l.project.as_deref(),
             Event::Host { raw, .. } | Event::Unknown { raw, .. } => {
                 raw.get("project").and_then(Value::as_str)
@@ -416,7 +532,7 @@ impl Event {
 
     /// True when a board view (tasks, agents, reviews, leases) is stale after it.
     pub fn touches_board(&self) -> bool {
-        matches!(self, Event::Ledger(_))
+        matches!(self, Event::Ledger(_) | Event::AgentState { .. })
     }
 
     /// True when the board must be re-fetched: a ledger event without a

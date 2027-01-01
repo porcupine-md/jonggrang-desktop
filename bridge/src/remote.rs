@@ -18,7 +18,8 @@ use crate::conn::is_connection_error;
 use crate::transport::{Transport, TransportKind};
 
 /// The operator tools whose input schema has a `project` argument (0.49
-/// `tools/list`, saved in `tests/fixtures/tools_list_049.json`). On a host
+/// `tools/list`, saved in `tests/fixtures/tools_list_049.json`, plus the
+/// 0.50 agent tools as the SDK's `api::TOOLS` lists them). On a host
 /// with several projects in scope, such a call without `project` is refused
 /// with `project_ambiguous`: [`Remote::call`] adds the scoped project to
 /// these, and only these (pane_*, tab_*, workspace_* take none). Typed calls
@@ -32,6 +33,9 @@ pub const PROJECT_TOOLS: &[&str] = &[
     "diff", "files_read", "files_list", "grep", "git_status", "git_log", "git_branches", "git_diff",
     "git_stage", "git_unstage", "git_commit", "git_branch_switch", "peer_list", "link_list",
     "link_send", "peer_status", "disk_status", "settings_get",
+    // 0.50
+    "agent_transcript", "agent_prompt_list", "agent_prompt_cancel", "agent_prompt_send_now",
+    "agent_interrupt",
 ];
 
 /// Whether `tool` takes a `project` argument ([`PROJECT_TOOLS`]).

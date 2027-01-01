@@ -26,7 +26,14 @@ fn host_tools() -> Vec<(String, bool)> {
 
 #[test]
 fn project_tools_match_the_host_schemas() {
-    let want: BTreeSet<String> = host_tools().into_iter().filter(|(_, p)| *p).map(|(n, _)| n).collect();
+    let host = host_tools();
+    let mut want: BTreeSet<String> = host.iter().filter(|(_, p)| *p).map(|(n, _)| n.clone()).collect();
+    // Tools newer than the 0.49 fixture, as the SDK's table lists them.
+    for t in jg_bridge::api::TOOLS {
+        if !host.iter().any(|(n, _)| n == t.name) && t.args.contains(&"project") {
+            want.insert(t.name.to_owned());
+        }
+    }
     let have: BTreeSet<String> = PROJECT_TOOLS.iter().map(|s| s.to_string()).collect();
     assert_eq!(have, want);
     assert!(takes_project("agent_prompt"));

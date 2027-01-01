@@ -1,8 +1,8 @@
 jg-bridge: gaps in jonggrang-sdk / the operator API for a fully native UI
 ==========================================================================
 
-Status against jonggrang-sdk 0.49.0 (git rev e9ebc36b; items 1-30 were
-checked against 0.48.0). Each entry: the
+Status against jonggrang-sdk 0.50.0 (git rev 8b04669b, the v0.50.0 tag;
+items 1-30 were checked against 0.48.0, 31-38 against 0.49.0 and 0.50.0). Each entry: the
 gap, then CLOSED (by which 0.48 API, and the bridge call) or OPEN (what the
 bridge does meanwhile, what would close it). Hosts still on 0.47 get the
 old behaviour: the bridge degrades per feature (`is_unsupported`, the
@@ -138,34 +138,36 @@ STDIO (ssh / local, `jonggrang mcp --operator`)
     checks the binary over an ssh target.
 
 V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
-31. No agent_transcript: structured turns from the harness session log
-    (Claude Code JSONL, pi/Codex sessions). OPEN. Bridge:
-    parse_transcript(scrollback, harness) turns pane_read text into items
-    (user, assistant, tool with ⎿ result lines and +/- / exit counts,
-    activity summaries, status), Item::Raw where a block does not parse.
-    pi draws user prompts only with a background colour, so in plain text
-    they read as assistant text. Closing it: `agent_transcript {agent,
-    since?}` returning the harness's turns as JSON.
-32. No needs-input state (agent waits for the user, with the prompt and
-    options). OPEN. Bridge: detect_needs_input(screen, harness) reads
-    pane_read {screen: true} for the Claude Code permission box, numbered
-    choices, (y/n) and a trailing question when idle; the app calls it
-    after pane.output goes quiet. Host confirms still come from
-    pending_confirms / host.confirm_*. Closing it: an agent field
-    (`needs_input: {kind, text, options}`) in team_status / pane_list and
-    an event when it changes.
-33. No prompt queue (hold a prompt until the agent is idle; list, edit,
-    cancel). OPEN. The app keeps the queue in memory per agent and sends
-    it with agent_prompt when the agent goes idle (lost when the app
-    quits). Closing it: prompt_queue_{add,list,cancel} on the host.
-34. No harness sign-in status (agent logins): no host API reports
-    whether claude / codex / pi etc. are installed or signed in on the
-    host, and the operator API cannot run `<harness> --version` (or
-    `<harness> auth status`) there. OPEN. App: the first-run checklist
-    (app/src/screens/firstrun/model.ts) lists the team's harnesses as
-    "sign-in unknown", counts that as ok, and shows the login command as a
-    hint. Closing it: a host_info field (or a `harness_status` call) giving
-    per-harness {installed, version, logged_in}.
+31. No agent_transcript. CLOSED in 0.50: agent_transcript {agent, after,
+    limit} (Remote::agent_transcript -> TranscriptPage: user, assistant,
+    tool_use, tool_result, permission_request, system, with a cursor) and
+    the agent.transcript event (Event::AgentTranscript, cursor only).
+    OPEN detail: only Claude Code and Codex logs are read; pi and opencode
+    answer supported: false, and 0.49 hosts have no tool (Remote::features
+    .transcript false). For both the bridge keeps parse_transcript(scrollback,
+    harness) over pane_read text.
+32. No needs-input state. CLOSED in 0.50: team_status agents carry state
+    (working, needs_input, idle, blocked, failed), state_since and
+    needs_input {text, answer_keys}; each change is an agent.state event
+    (Event::AgentState, apply_agent_state patches the board). OPEN detail:
+    Claude's answer keys are always 1/2/3 and Codex has no approval hook
+    (host CHANGELOG, Known limits). 0.49 hosts: detect_needs_input(screen,
+    harness) over pane_read {screen: true} stays the fallback. Host confirms
+    still come from pending_confirms / host.confirm_*.
+33. No prompt queue. CLOSED in 0.50: agent_prompt {queue, answer} ->
+    {queued, queued_id, position}; agent_prompt_list, agent_prompt_cancel
+    {id}, agent_prompt_send_now {id, interrupt}; agent.prompt events
+    (Remote::agent_prompt_with / agent_prompt_list / agent_prompt_cancel /
+    agent_prompt_send_now, Event::AgentPrompt). The host queue survives
+    board restarts. 0.49 hosts: the app keeps its in-memory queue.
+    Also new: agent_interrupt {agent} (Remote::interrupt_agent falls back
+    to pane_keys [esc] on 0.49).
+34. No harness sign-in status. CLOSED in 0.50: harness_status
+    (Remote::harness_status -> HarnessList: per harness installed, path,
+    version, logged_in true|false|"unknown", transcript) and
+    host_info.harnesses. OPEN detail: logged_in is decided from the
+    presence of a credential file only; pi and opencode without one report
+    "unknown".
 35. No lease-request calls: the operator API cannot list open lease
     requests or release / keep a lease (agents have lease_request /
     lease_release, the operator has nothing). OPEN. The app shows the
@@ -182,10 +184,7 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
 37. Host confirms can only be answered on the host (candi), by design.
     The app shows pending_confirms / host.confirm_* as waiting, with no
     buttons. OPEN (by design; listed so the UI does not look for a call).
-38. host_info has no path of the jonggrang binary. OPEN (requested
-    upstream: `path: current_exe()` on host_info). App: the first-run
-    check "jonggrang found" shows the path only for "This computer"
-    (native local_jonggrang_path, the PATH / ~/.local/bin lookup the
-    bridge already does) and for hosts whose host_info carries `path`
-    (firstrun/model.ts hostPath); other remote machines show the version
-    alone. Closing it: `path` on host_info.
+38. host_info has no path of the jonggrang binary. CLOSED in 0.50:
+    host_info.path (HostInfo::path). 0.49 hosts: the app shows the path
+    only for "This computer" (native local_jonggrang_path) and the version
+    alone for other machines.

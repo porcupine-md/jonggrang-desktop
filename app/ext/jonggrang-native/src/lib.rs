@@ -603,9 +603,74 @@ impl Jg {
         json_call(move |r| async move { r.agent_restart(&agent).await }).await
     }
 
-    /// `agent_prompt`; `wait` seconds for the reply.
-    pub async fn agent_prompt(agent: String, text: String, wait: Option<u64>) -> Result<String, String> {
-        json_call(move |r| async move { r.agent_prompt(&agent, &text, wait).await }).await
+    /// `agent_prompt`; `wait` seconds for the reply. 0.50 hosts
+    /// (`agentFeatures().prompt_queue`): `queue` holds it in the host's queue
+    /// (default there: while the agent is working or needs input), `answer`
+    /// marks it as the answer to the agent's question. JSON `{delivered, via,
+    /// queued, queued_id, position, ...}`. Leave both null for a 0.49 host.
+    pub async fn agent_prompt(
+        agent: String,
+        text: String,
+        wait: Option<u64>,
+        queue: Option<bool>,
+        answer: Option<bool>,
+    ) -> Result<String, String> {
+        let how = jg_bridge::PromptOptions { queue, answer, wait };
+        json_call(move |r| async move { r.agent_prompt_with(&agent, &text, &how).await }).await
+    }
+
+    // --- 0.50: agent transcript, prompt queue, interrupt, harnesses ---
+
+    /// What the host offers of the 0.50 agent API (from tools/list): JSON
+    /// `{transcript, agent_state, prompt_queue, interrupt, harness_status}`,
+    /// all false on a 0.49 host (use parseTranscript / detectNeedsInput, the
+    /// app's own queue and paneKeys esc then).
+    pub async fn agent_features() -> Result<String, String> {
+        json_call(move |r| async move { r.features().await }).await
+    }
+
+    /// `agent_transcript` (0.50): JSON `{agent, name, harness, supported,
+    /// events:[{id, ts, kind: user|assistant|tool_use|tool_result|
+    /// permission_request|system, text, truncated, name, input_summary, ok,
+    /// summary}], cursor, last_id, more, reset}`. Pass `cursor` back as
+    /// `after`; an `agent_transcript` event says when there is more.
+    /// `supported: false`: no log for this harness (parse the pane).
+    pub async fn agent_transcript(
+        agent: String,
+        after: Option<String>,
+        limit: Option<u64>,
+    ) -> Result<String, String> {
+        tool_call(move |r| async move { r.agent_transcript(&agent, after.as_deref(), limit).await })
+            .await
+    }
+
+    /// `agent_prompt_list` (0.50): JSON `{project, prompts:[{id, agent, name,
+    /// sender, body, answer, now, interrupt, status, position}]}`.
+    pub async fn agent_prompt_list(agent: Option<String>) -> Result<String, String> {
+        tool_call(move |r| async move { r.agent_prompt_list(agent.as_deref()).await }).await
+    }
+
+    /// `agent_prompt_cancel` (0.50, control).
+    pub async fn agent_prompt_cancel(id: u64) -> Result<String, String> {
+        tool_call(move |r| async move { r.agent_prompt_cancel(id).await }).await
+    }
+
+    /// `agent_prompt_send_now` (0.50, control); `interrupt` presses esc first.
+    pub async fn agent_prompt_send_now(id: u64, interrupt: Option<bool>) -> Result<String, String> {
+        tool_call(move |r| async move { r.agent_prompt_send_now(id, interrupt.unwrap_or(false)).await })
+            .await
+    }
+
+    /// `agent_interrupt` (0.50, control): esc in the agent's pane. On a 0.49
+    /// host, `pane_keys [esc]` into `pane` when given.
+    pub async fn agent_interrupt(agent: String, pane: Option<String>) -> Result<String, String> {
+        tool_call(move |r| async move { r.interrupt_agent(&agent, pane.as_deref()).await }).await
+    }
+
+    /// `harness_status` (0.50): JSON `{harnesses:[{harness, installed, path,
+    /// version, logged_in: true|false|"unknown", how, transcript}]}`.
+    pub async fn harness_status() -> Result<String, String> {
+        tool_call(move |r| async move { r.harness_status().await }).await
     }
 
     /// `review_approve`.
@@ -872,7 +937,8 @@ impl Jg {
         tool_call(move |r| async move { r.review_list().await }).await
     }
 
-    /// `host_info`: JSON `{host, version, os, arch, uptime_secs, mode, device, paired_devices}`.
+    /// `host_info`: JSON `{host, version, path, os, arch, uptime_secs, mode, device,
+    /// paired_devices, harnesses}` (`path`, `harnesses`: 0.50 hosts, else null).
     pub async fn host_info() -> Result<String, String> {
         tool_call(move |r| async move { r.host_info().await }).await
     }
@@ -1344,13 +1410,38 @@ mod tests {
         // A message to an agent names the open project (else project_ambiguous on a host with
         // several), and follows a project switch.
         mock.reply_json("agent_prompt", json!({"agent": "lead", "delivered": true}));
-        block(Jg::agent_prompt("lead".into(), "hi".into(), None)).unwrap();
+        block(Jg::agent_prompt("lead".into(), "hi".into(), None, None, None)).unwrap();
         Jg::set_project(Some("jg-uji".into()));
-        block(Jg::agent_prompt("lead".into(), "again".into(), None)).unwrap();
+        block(Jg::agent_prompt("lead".into(), "again".into(), None, Some(true), None)).unwrap();
         let sent = mock.calls_of("agent_prompt");
         assert_eq!((sent[0]["project"].as_str(), sent[0]["text"].as_str()), (Some("app"), Some("hi")));
         assert_eq!(sent[1]["project"], "jg-uji");
+        assert!(sent[0].get("queue").is_none());
+        assert_eq!(sent[1]["queue"], true);
         Jg::set_project(Some("app".into()));
+
+        // 0.50 agent tools.
+        mock.set_tools(&["agent_transcript", "agent_prompt_list", "agent_interrupt", "harness_status"]);
+        let f: Value = serde_json::from_str(&block(Jg::agent_features()).unwrap()).unwrap();
+        assert_eq!(f["transcript"], true);
+        assert_eq!(f["interrupt"], true);
+        mock.reply_json(
+            "agent_transcript",
+            json!({"agent": "a1", "supported": true, "cursor": "9.0",
+                   "events": [{"id": "9.0", "kind": "assistant", "text": "ok"}]}),
+        );
+        let page: Value =
+            serde_json::from_str(&block(Jg::agent_transcript("lead".into(), Some("8.0".into()), None)).unwrap())
+                .unwrap();
+        assert_eq!(page["events"][0]["kind"], "assistant");
+        assert_eq!(mock.calls_of("agent_transcript")[0]["after"], "8.0");
+        assert_eq!(mock.calls_of("agent_transcript")[0]["project"], "app");
+        mock.reply_json("agent_interrupt", json!({"agent": "a1"}));
+        block(Jg::agent_interrupt("lead".into(), None)).unwrap();
+        mock.reply_json("harness_status", json!({"harnesses": [{"harness": "pi", "logged_in": "unknown"}]}));
+        let hs: Value = serde_json::from_str(&block(Jg::harness_status()).unwrap()).unwrap();
+        assert_eq!(hs["harnesses"][0]["logged_in"], "unknown");
+        assert!(mock.calls_of("harness_status")[0].get("project").is_none());
 
         assert_eq!(block(Jg::pane_read("w1:p1".into(), Some(50), None)).unwrap(), "hello");
 

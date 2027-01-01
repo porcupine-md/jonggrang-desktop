@@ -100,6 +100,9 @@ pub struct HostInfo {
     pub host: String,
     #[serde(default)]
     pub version: String,
+    /// The jonggrang binary's canonical path (0.50; `None` before).
+    #[serde(default)]
+    pub path: Option<String>,
     #[serde(default)]
     pub os: String,
     #[serde(default)]
@@ -115,6 +118,9 @@ pub struct HostInfo {
     /// The other paired devices (control and full mode).
     #[serde(default)]
     pub paired_devices: Vec<String>,
+    /// `harness_status` summarised (0.50): as the host sends it.
+    #[serde(default)]
+    pub harnesses: Option<Value>,
 }
 
 /// `gate_log`: the end of a task's newest gate log (0.49). A task whose

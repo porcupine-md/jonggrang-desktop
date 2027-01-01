@@ -2032,8 +2032,8 @@ dependencies = [
 
 [[package]]
 name = "jonggrang-sdk"
-version = "0.49.0"
-source = "git+https://github.com/porcupine-md/jonggrang?rev=e9ebc36be7431e2ff7448c16bbaf8022d20ff2f1#e9ebc36be7431e2ff7448c16bbaf8022d20ff2f1"
+version = "0.50.0"
+source = "git+https://github.com/porcupine-md/jonggrang?rev=8b04669b01e9ada71b864c26831d30d59696260c#8b04669b01e9ada71b864c26831d30d59696260c"
 dependencies = [
  "aes 0.8.4",
  "aes-gcm 0.10.3",
@@ -2055,8 +2055,8 @@ dependencies = [
 
 [[package]]
 name = "jonggrang-sdk-core"
-version = "0.49.0"
-source = "git+https://github.com/porcupine-md/jonggrang?rev=e9ebc36be7431e2ff7448c16bbaf8022d20ff2f1#e9ebc36be7431e2ff7448c16bbaf8022d20ff2f1"
+version = "0.50.0"
+source = "git+https://github.com/porcupine-md/jonggrang?rev=8b04669b01e9ada71b864c26831d30d59696260c#8b04669b01e9ada71b864c26831d30d59696260c"
 dependencies = [
  "chacha20poly1305",
  "curve25519-dalek",

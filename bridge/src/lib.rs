@@ -18,9 +18,14 @@
 //! - 0.48 tools ([`Remote::pane_stream`], [`Remote::layout_get`],
 //!   files/git, [`Remote::host_info`] …): hosts before 0.48 refuse them
 //!   ([`is_unsupported`]); hide the feature then.
+//! - 0.50 agent tools ([`Remote::agent_transcript`], the prompt queue
+//!   [`Remote::agent_prompt_with`] / [`Remote::agent_prompt_list`],
+//!   [`Remote::agent_interrupt`], [`Remote::harness_status`]) and the
+//!   `agent.state` / `agent.prompt` / `agent.transcript` events: check
+//!   [`Remote::features`]; a 0.49 host has none of them.
 //! - [`detect_needs_input`] / [`parse_transcript`]: pure parsers over a
-//!   pane's text for the needs-input state and the Conversation view, until
-//!   the operator API has them.
+//!   pane's text for the needs-input state and the Conversation view: the
+//!   fallback for 0.49 hosts and harnesses without a transcript log.
 //! - [`Remote::pending_confirms`]: host confirms already waiting when the
 //!   client connects (from `events_history`), to seed the live
 //!   `host.confirm_*` events.
@@ -48,6 +53,7 @@
 //! # Ok(()) }
 //! ```
 
+mod agents;
 mod bridge;
 mod confirms;
 mod conn;
@@ -58,13 +64,14 @@ mod stdio;
 mod tools;
 mod transport;
 
+pub use agents::{Features, PromptOptions};
 pub use bridge::{Bridge, MachineEntry, PairOffer, PairStep, LOCAL_MACHINE_ID, LOCAL_MACHINE_NAME};
 pub use conn::{
     effective_mode, is_connection_error, Backoff, ConnState, ConnectOptions, Connected,
     Connection, Connector, Effect, Fsm, Input, SdkConnector,
 };
 pub use events::{
-    apply_delta, CandiAction, DeltaAgent, DeltaLease, DeltaTask, Event, EventBatch, EventFilter,
+    apply_agent_state, apply_delta, CandiAction, DeltaAgent, DeltaLease, DeltaTask, Event, EventBatch, EventFilter,
     LedgerDelta, LedgerEvent, LedgerFamily, Subscription,
 };
 pub use tools::{

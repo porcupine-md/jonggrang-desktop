@@ -80,9 +80,11 @@ Candi session, like `jonggrang attach --remote <target> -s S`:
 `jonggrang-sdk` comes from git, pinned to a public rev:
 
 ```toml
-jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "e9ebc36be7431e2ff7448c16bbaf8022d20ff2f1" } # v0.49.0
+jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "8b04669b01e9ada71b864c26831d30d59696260c" } # v0.50.0 tag
 ```
 
+The v0.50.0 tag is `8b04669b`: the release commit `834137f6` plus one CI
+test fix outside the SDK, so the SDK sources are the same.
 `spikes/mobile-sdk/Cargo.toml` should use the same rev (it still names the
 0.48 rev `4a5dd289` until a task that leases it bumps it). To bump it,
 change `rev` in both, then refresh the lockfiles:
@@ -117,11 +119,38 @@ The v4 desktop (design/v4-SPEC.md §5) uses: `agent_prompt`, `pane_send`,
 `review_approve` / `review_reject {reason}`, `task_retry`, `task_cancel`,
 `task_get` (deps, accept; gate output via `gate_log`), `diff` /
 `git_diff` (paged), `git_status`, `memory_search`, `pending_confirms`,
-`mark_seen`. What the API lacks is API_GAPS.txt items 31-37.
+`mark_seen`, and the 0.50 agent API below. What the API lacks is the OPEN
+items of API_GAPS.txt.
+
+## Agent API (0.50, `agents.rs`)
+
+0.50 adds, with no protocol version change (so detect it from `tools/list`):
+
+| host | bridge | native (`Jg.`) |
+|---|---|---|
+| `agent_transcript {agent, after, limit}` | `Remote::agent_transcript` -> SDK `TranscriptPage` | `agentTranscript(agent, after?, limit?)` |
+| `agent_prompt {queue, answer}` -> `{queued, queued_id, position}` | `Remote::agent_prompt_with(agent, text, &PromptOptions)` | `agentPrompt(agent, text, wait?, queue?, answer?)` |
+| `agent_prompt_list` / `_cancel {id}` / `_send_now {id, interrupt}` | `Remote::agent_prompt_list` / `agent_prompt_cancel` / `agent_prompt_send_now` | `agentPromptList(agent?)`, `agentPromptCancel(id)`, `agentPromptSendNow(id, interrupt?)` |
+| `agent_interrupt {agent}` | `Remote::agent_interrupt`; `Remote::interrupt_agent(agent, pane)` falls back to `pane_keys [esc]` | `agentInterrupt(agent, pane?)` |
+| `harness_status` | `Remote::harness_status` -> SDK `HarnessList` | `harnessStatus()` |
+| `host_info.path`, `.harnesses` | `HostInfo::path`, `HostInfo::harnesses` | `hostInfo()` |
+| `team_status` agents `state`, `state_since`, `needs_input {text, answer_keys}`, `context_tokens`, `context_budget` | SDK `AgentSummary` fields | `teamStatus()` |
+| events `agent.state`, `agent.prompt`, `agent.transcript` | `Event::AgentState` (+ `apply_agent_state`), `Event::AgentPrompt`, `Event::AgentTranscript` | `nextEvents` `type: agent_state / agent_prompt / agent_transcript` |
+
+`Remote::features()` (native `agentFeatures()`) reads `tools/list` once:
+`{transcript, agent_state, prompt_queue, interrupt, harness_status}`, all
+false on a 0.49 host. `agent_state` has no tool of its own; it shipped with
+`agent_transcript`, which is the marker. On a 0.49 host keep the fallbacks:
+the pane parsers below, the app's own prompt queue (send `agentPrompt`
+without `queue`/`answer`: the bridge only puts them on the wire when set)
+and `pane_keys [esc]`. The three agent events used to decode as ledger
+`agent.*` events; `agent.transcript` has no ledger delta and would have
+re-fetched the board on every transcript write.
 
 ## Terminal parsers (`screen.rs`)
 
-Until the host has `agent_transcript` and a needs-input state, two pure
+For 0.49 hosts and harnesses whose log the host cannot read
+(`agent_transcript` answers `supported: false`: pi, opencode), two pure
 functions read a pane's plain text (exported by the native module as
 `detectNeedsInput` / `parseTranscript`, JSON out):
 
