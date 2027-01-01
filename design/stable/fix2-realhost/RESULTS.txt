@@ -1,0 +1,58 @@
+stable-fix-2 on the real host: flows 5, 8, 11 (2027-01-01)
+============================================================
+
+What was run
+------------
+scripts/e2e-real/run.sh --only 5,8,11, 7 times, 22:42 to 23:12. Runs 2 and 3 failed in flow 1
+(First run's "Open app" click did not take) while worker-1's --robust soak overlapped them, so
+the other flows were skipped. Runs 1, 4, 5, 6 and 7 completed: 5 of 5 passed every flow.
+
+- Host: jonggrang 0.52.0 (b312b4f, candi 0.9.5), team of claude:haiku lead + worker-1 (--ask).
+- App: app/ at 45abfb0, which contains aa473e9 (this task's fix). Nothing under app/ was
+  uncommitted and no other task leased app/ paths. A side watcher checked
+  `git status -- app` every ~10 s and saw no change in any run. The 59 GB build cache (target/)
+  made a frozen copy of app/ impractical. The script was frozen (git archive HEAD) because
+  stable-soak-harness was editing scripts/e2e-real at the time.
+- Besides the script's own checks, a side watcher on the Xvfb display took a full screenshot
+  every 0.5 s and a composer-strip capture (280..980 x 740..780) about every 0.1 s, kept only
+  when it changed. It also logged jonggrang.lastOpened from the app's storage as it changed.
+- ~/.config/jonggrang-desktop: every run restored and sha256-verified it. It matched its pre-run
+  sha256 after runs 5 to 7 (runs were announced with "e2e start/end" per the lead's one-run rule).
+
+Flow 5: Allow once answers on the first click
+---------------------------------------------
+  run 1  click 1      run 4  click 1      run 5  click 1      run 6  click 1      run 7  click 1
+5 of 5 runs answered on click 1. Before the fix it was 2 of ~5 runs needing a second click.
+
+Flow 8: Stop turns into "Stopping…" and then goes away while the host still says working
+------------------------------------------------------------------------------------------
+See f8-stop-composer.png: runs 4, 5, 6, 7 left to right, the right end of the composer with a
+timestamp on each change. In every run the Stop button (dimmed, palette open) turns into
+"Stopping…" right after Return, and the Stop button is replaced by the Send arrow
+0.6 to 1.1 s later:
+  run 4  Stopping… 22:47:03.71, gone 22:47:04.84; host still `working` 24 s later
+  run 5  Stopping… 23:09:11.36, gone 23:09:11.99; host still `working` 23 s later
+  run 6  Stopping… 23:10:37.63, gone 23:10:38.29; host still `working` 24 s later
+  run 7  Stopping… 23:12:01.98, gone 23:12:02.64; host still `working` 23 s later
+  run 1  (0.5 s sampling only) Idle, no Stop, within 0.5 s; host still `working` 23 s later
+The header badge reads Idle at the same time. The script's own check (interrupt in the transcript
+3.1 to 3.9 s after Return) comes later than the app, because it polls the transcript.
+
+Flow 11: "Switch to" alone scopes the app
+-----------------------------------------
+lastOpened changed 3.0 to 3.9 s after flow 11 started. The script presses Return at about
+start + 2.6 s (Escape 0.5, Ctrl+K 0.8, type + 1.2) and does its extra Board click 2.0 s after
+Return. So lastOpened changed before that click in every run:
+  run 1  start 22:43:35 -> jonggrang2 22:43:38.55     back -> 22:43:47.64
+  run 4  start 22:47:24 -> KOKO       22:47:28.39     back -> 22:47:37.64
+  run 5  start 23:09:32 -> KOKO       23:09:35.97     back -> 23:09:44.98
+  run 6  start 23:10:58 -> KOKO       23:11:02.13     back -> 23:11:11.52
+  run 7  start 23:12:23 -> KOKO       23:12:26.54     back -> 23:12:36.04
+f11-switch-frames.jpg (run 1, 0.5 s apart): the palette with "Switch to jonggrang2", then
+about 0.1 s after Return the other project's Board with its own sidebar and project chip, before
+the click. "KOKO" picked the KOKO project (name ranked above path hints) in runs 4 to 7.
+
+The extra Board click is not a no-op. "Switch to" now lands on the Board, and (1118, 24) is the
+Board toolbar's "Mine" filter, so the click turns Mine on in the other project ("No matching
+tasks", see f11-extra-click-mine-filter.png). The flow still passes because it only checks
+lastOpened. I proposed to the lead that the click be dropped (scripts/ is not leased to this task).
