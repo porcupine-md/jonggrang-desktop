@@ -17,6 +17,7 @@ import {
   projectColor,
   v3Dimmed,
 } from "./tokens";
+import { Icon, type IconName } from "./Icons";
 
 // ---------------------------------------------------------------- Label
 
@@ -46,18 +47,22 @@ export function Label(props: LabelProps) {
 
 // ---------------------------------------------------------------- Pill
 
-export type PillTone = "amber" | "red" | "blue" | "neutral";
+export type PillTone = "amber" | "red" | "blue" | "violet" | "green" | "neutral";
 
 const PILL_BOX: Record<PillTone, string> = {
   amber: "bg-tone-amber-bg",
   red: "bg-tone-red-bg",
   blue: "bg-primary/20",
+  violet: "bg-tone-violet-bg",
+  green: "bg-tone-green/20",
   neutral: "bg-raised",
 };
 const PILL_TEXT: Record<PillTone, string> = {
   amber: "text-tone-amber",
   red: "text-tone-red",
   blue: "text-tone-blue",
+  violet: "text-tone-violet",
+  green: "text-tone-green",
   neutral: "text-muted-foreground",
 };
 
@@ -74,6 +79,73 @@ export function Pill(props: PillProps) {
     <View testID={props.testID} accessibilityLabel={props.label} class={`h-[18px] flex-row items-center px-1.5 ${V3_RADIUS.row} ${PILL_BOX[tone()]}`}>
       <Text class={`font-sans text-[11px] leading-[14px] font-medium ${PILL_TEXT[tone()]}`}>{props.label}</Text>
     </View>
+  );
+}
+
+// ---------------------------------------------------------------- StatePill
+
+/** The agent states a pill shows (the store's AgentState; ui/ imports no store types). */
+export type PillState = "needs-you" | "failed" | "blocked" | "working" | "idle" | "done";
+
+/** State → pill label and tone (v5 §1.1: text only, no glyph; idle is neutral). */
+export const STATE_PILL_STYLE: Record<PillState, { label: string; tone: PillTone }> = {
+  "needs-you": { label: "Needs you", tone: "amber" },
+  failed: { label: "Failed", tone: "red" },
+  blocked: { label: "Blocked", tone: "violet" },
+  working: { label: "Working", tone: "blue" },
+  idle: { label: "Idle", tone: "neutral" },
+  done: { label: "Done", tone: "green" },
+};
+
+export interface StatePillProps {
+  state: PillState;
+  /** Override the label (e.g. "Needs you · 2"); the tone still follows the state. */
+  label?: string;
+  testID?: string;
+}
+
+/** The one agent-state pill for the header, cards, palette and drawer: tinted text, no glyph. */
+export function StatePill(props: StatePillProps) {
+  const st = () => STATE_PILL_STYLE[props.state] ?? STATE_PILL_STYLE.idle;
+  const label = () => props.label ?? st().label;
+  return (
+    <View testID={props.testID} accessibilityLabel={label()} class={`h-[18px] shrink-0 flex-row items-center px-2 ${V3_RADIUS.sm} ${PILL_BOX[st().tone]}`}>
+      <Text class={`font-sans text-[12px] leading-[18px] font-medium ${PILL_TEXT[st().tone]}`}>{label()}</Text>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------- Spinner
+
+const SPINNER_BORDER: Partial<Record<V3Tone, string>> = {
+  blue: "border-tone-blue/25 border-t-tone-blue",
+  amber: "border-tone-amber/25 border-t-tone-amber",
+  red: "border-tone-red/25 border-t-tone-red",
+  green: "border-tone-green/25 border-t-tone-green",
+  muted: "border-muted-foreground/25 border-t-muted-foreground",
+  faint: "border-faint/25 border-t-faint",
+};
+
+export interface SpinnerProps {
+  /** Box size in points (default 10). */
+  size?: number;
+  /** blue (default), amber, red, green, muted or faint. */
+  tone?: V3Tone;
+  /** Accessible name (default "Working"); pass "" when a label sits beside it. */
+  label?: string;
+  testID?: string;
+}
+
+/** The working mark: an animated arc (a ring with one bright quarter), no glyph. */
+export function Spinner(props: SpinnerProps) {
+  const size = () => props.size ?? 10;
+  return (
+    <View
+      testID={props.testID}
+      accessibilityLabel={props.label ?? "Working"}
+      class={`rounded-full ${size() >= 14 ? "border-2" : "border-[1.5px]"} ${SPINNER_BORDER[props.tone ?? "blue"] ?? SPINNER_BORDER.blue}`}
+      style={{ width: size(), height: size(), animationName: "spin", animationDuration: 900, animationIterationCount: "infinite", animationTimingFunction: "linear", animationFrameRate: 30 }}
+    />
   );
 }
 
@@ -97,11 +169,7 @@ export function StatusIndicator(props: StatusIndicatorProps) {
   return (
     <View testID={props.testID} accessibilityLabel={label()} class="flex-row items-center justify-center">
       <If when={s() === "working"}>
-        <View
-          testID={props.testID ? `${props.testID}-spinner` : undefined}
-          class="h-[10px] w-[10px] rounded-full border-[1.5px] border-tone-blue/25 border-t-tone-blue"
-          style={{ animationName: "spin", animationDuration: 900, animationIterationCount: "infinite", animationTimingFunction: "linear", animationFrameRate: 30 }}
-        />
+        <Spinner testID={props.testID ? `${props.testID}-spinner` : undefined} label="" />
       </If>
       <If when={s() === "done"}>
         <View testID={props.testID ? `${props.testID}-dot` : undefined} class="h-[7px] w-[7px] rounded-full bg-tone-blue" />
@@ -578,6 +646,103 @@ export function KeyCap(props: KeyCapProps) {
     >
       <Text class={`font-mono text-[13px] leading-[18px] ${props.active ? "text-on-tone" : "text-foreground"}`}>{props.label}</Text>
     </BaseButton>
+  );
+}
+
+// ---------------------------------------------------------------- KeyChip
+
+export interface KeyChipProps {
+  /** The key as shown: "N", "⌘\\", "esc", "⌘⌥←→". Glyphs stay text here (v5 §13). */
+  keys: string;
+  /** Hint after the chip: "split", "to stop". */
+  label?: string;
+  testID?: string;
+}
+
+/** A keyboard shortcut chip (mono key in a hairline box), with an optional muted hint. */
+export function KeyChip(props: KeyChipProps) {
+  return (
+    <View testID={props.testID} accessibilityLabel={props.label ? `${props.keys} ${props.label}` : props.keys} class="shrink-0 flex-row items-center gap-1.5">
+      <View testID={props.testID ? `${props.testID}-key` : undefined} class={`h-[18px] min-w-[18px] flex-row items-center justify-center px-1 border border-hairline bg-raised ${V3_RADIUS.sm}`}>
+        <Text class="font-mono text-[11px] leading-[14px] text-muted-foreground">{props.keys}</Text>
+      </View>
+      <If when={props.label}>
+        <Text class="font-sans text-[12px] leading-[16px] text-muted-foreground">{props.label}</Text>
+      </If>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------- CheckStrip
+
+export type CheckState = "ok" | "failed" | "running" | "pending";
+
+export interface CheckStep {
+  id: string;
+  label: string;
+  state: CheckState;
+}
+
+/** The default order of a task's checks. */
+export const CHECK_STEPS = ["Leases", "Gate", "Review", "Commit"] as const;
+
+/** Build the four default steps from their states (missing ones are pending). */
+export function checkSteps(states: Partial<Record<"leases" | "gate" | "review" | "commit", CheckState>>): CheckStep[] {
+  return CHECK_STEPS.map((label) => {
+    const id = label.toLowerCase() as "leases" | "gate" | "review" | "commit";
+    return { id, label, state: states[id] ?? "pending" };
+  });
+}
+
+const CHECK_MARK: Record<Exclude<CheckState, "running">, { icon: IconName; tone: V3Tone }> = {
+  ok: { icon: "circle-check", tone: "green" },
+  failed: { icon: "circle-x", tone: "red" },
+  pending: { icon: "circle-dashed", tone: "faint" },
+};
+
+export interface CheckStripProps {
+  steps: CheckStep[];
+  /** Right-aligned "last run 10:58" slot (the gate event time); hidden when absent. */
+  lastRun?: string;
+  testID?: string;
+}
+
+/**
+ * Leases › Gate › Review › Commit: green circle-check, red circle-x, blue spinner (running),
+ * faint dashed circle (pending), chevron separators, and a "last run" slot on the right.
+ */
+export function CheckStrip(props: CheckStripProps) {
+  const id = () => props.testID ?? "checks";
+  return (
+    <View testID={props.testID} class="flex-row items-center gap-1.5">
+      <Each of={props.steps}>
+        {(st, i) => (
+          <View testID={`${id()}-${st().id}`} accessibilityLabel={`${st().label}: ${st().state}`} class="flex-row items-center gap-1.5">
+            <If when={i() > 0}>
+              <Icon name="chevron" size={12} tone="faint" />
+            </If>
+            <If when={st().state === "running"}>
+              <View class="h-[14px] w-[14px] items-center justify-center">
+                <Spinner testID={`${id()}-${st().id}-spinner`} size={11} label="" />
+              </View>
+            </If>
+            <If when={st().state !== "running"}>
+              <Icon
+                testID={`${id()}-${st().id}-icon`}
+                name={CHECK_MARK[st().state as Exclude<CheckState, "running">].icon}
+                tone={CHECK_MARK[st().state as Exclude<CheckState, "running">].tone}
+                size={14}
+              />
+            </If>
+            <Text class={`font-sans text-[12px] leading-[16px] ${st().state === "pending" ? "text-faint" : "text-foreground"}`}>{st().label}</Text>
+          </View>
+        )}
+      </Each>
+      <If when={props.lastRun}>
+        <View class="flex-1" />
+        <Text testID={`${id()}-last`} class="font-sans text-[11px] leading-[14px] text-faint">{`last run ${props.lastRun}`}</Text>
+      </If>
+    </View>
   );
 }
 

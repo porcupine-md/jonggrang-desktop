@@ -404,3 +404,60 @@ test("harness avatars: tinted squares, letters, no · fallback", async () => {
   await app.press("id:kit-scheme");
   expect(app.viewStyle("id:harness-claude")?.backgroundColor).toBe("#f3ded3ff");
 });
+
+test("v5 icons: every §13 name is drawn; retired glyphs map to icons", async () => {
+  const { ICON_NAMES, iconFor } = await import("./Icons");
+  const v5 = [
+    "square-check", "message-square", "square-terminal", "file-text", "file-pen", "file-plus", "wrench", "mail",
+    "shield-alert", "at-sign", "paperclip", "square", "arrow-up", "arrow-up-right", "external-link", "copy",
+    "circle-check", "circle-x", "circle-alert", "circle-dashed", "loader", "check-check", "refresh", "laptop",
+    "qr-code", "server", "chevrons-up-down", "scan", "flask", "eye", "info", "x",
+  ];
+  for (const n of v5) expect(ICON_NAMES).toContain(n);
+  expect(iconFor("✖")).toBe("circle-x");
+  expect(iconFor("◌")).toBe("circle-dashed");
+  expect(iconFor("⚠")).toBe("circle-alert");
+  expect(iconFor("▣")).toBe("square-terminal");
+  expect(iconFor("✉")).toBe("mail");
+  expect(iconFor("⌄")).toBe("chevron-down");
+  const app = await open("./kit.entry.tsx", desktop);
+  const tree = app.layoutTree();
+  for (const n of v5) expect(canvasOf(tree, `icon-${n}`)).toBe("canvas");
+});
+
+test("v5 kit: StatePill has no glyph; spinner, check strip and key chips", async () => {
+  const { checkSteps } = await import("./Kit");
+  expect(checkSteps({ gate: "failed" }).map((s) => `${s.label}:${s.state}`)).toEqual([
+    "Leases:pending", "Gate:failed", "Review:pending", "Commit:pending",
+  ]);
+  const app = await open("./kit.entry.tsx", { ...desktop, colorScheme: "dark" });
+  const pill = (s: string) => app.texts(`id:sp-${s}`).join("");
+  expect(pill("needs-you")).toBe("Needs you");
+  expect(pill("failed")).toBe("Failed");
+  expect(pill("blocked")).toBe("Blocked");
+  expect(pill("working")).toBe("Working");
+  expect(pill("idle")).toBe("Idle");
+  expect(pill("done")).toBe("Done");
+  expect(app.viewStyle("id:sp-needs-you")?.backgroundColor).toBe("#3b3124ff");
+  expect(app.viewStyle("id:sp-blocked")?.backgroundColor).toBe("#2c2740ff");
+  // Spinner: a drawn arc, no text.
+  expect(app.shows("id:spinner")).toBe(true);
+  expect(app.texts("id:spinner").join("")).toBe("");
+  expect(app.layout("id:spinner-14")?.width).toBe(14);
+  // Check strip: icons for done/failed/pending, the spinner for running, "last run" slot.
+  const tree = app.layoutTree();
+  expect(canvasOf(tree, "checks-leases-icon")).toBe("canvas");
+  expect(canvasOf(tree, "checks-gate-icon")).toBe("canvas");
+  expect(app.shows("id:checks-review-spinner")).toBe(true);
+  expect(app.shows("id:checks-review-icon")).toBe(false);
+  expect(canvasOf(tree, "checks-commit-icon")).toBe("canvas");
+  expect(app.texts("id:checks").join("")).toBe("LeasesGateReviewCommitlast run 10:58");
+  expect(app.texts("id:checks-last").join("")).toBe("last run 10:58");
+  expect(app.shows("id:checks-failed-last")).toBe(false);
+  expect(canvasOf(tree, "checks-failed-gate-icon")).toBe("canvas");
+  // Key chips: the key stays text (glyphs allowed in chips), hint after it.
+  expect(app.texts("id:kc-n").join("")).toBe("N");
+  expect(app.texts("id:kc-split-key").join("")).toBe("⌘\\");
+  expect(app.texts("id:kc-split").join("")).toBe("⌘\\split");
+  expect(app.texts("id:kc-esc").join("")).toBe("escto stop");
+});

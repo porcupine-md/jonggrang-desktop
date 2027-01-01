@@ -7,10 +7,13 @@ import {
   AgentRow,
   Banner,
   CardSheet,
+  CheckStrip,
+  checkSteps,
   GroupedList,
   GroupedRow,
   HarnessIcon,
   KeyCapsule,
+  KeyChip,
   Label,
   LetterAvatar,
   Pill,
@@ -18,6 +21,9 @@ import {
   RoundButton,
   SidebarGroup,
   SidebarRow,
+  Spinner,
+  StatePill,
+  type PillState,
   StatusIndicator,
   TabChip,
 } from "./Kit";
@@ -26,6 +32,7 @@ import { IconButton } from "./Controls";
 import { type V3Status, resolveAgentStatus, v3Status } from "./tokens";
 
 const STATES: V3Status[] = ["working", "done", "needs-you", "failed", "idle"];
+const PILL_STATES: PillState[] = ["needs-you", "failed", "blocked", "working", "idle", "done"];
 
 function Section(props: { title: string; children?: JSX.Element }) {
   return (
@@ -101,6 +108,29 @@ export function KitGallery() {
               <IconButton testID="ib-search" icon="search" label="Search" />
               <IconButton testID="ib-glyph" icon="⌕" label="Search glyph" />
               <IconButton testID="ib-text" icon="Aa" label="Text glyph" />
+            </View>
+          </Section>
+
+          <Section title="Pills, spinner, checks, keys">
+            <View testID="state-pills" class="flex-row items-center gap-2">
+              <Each of={PILL_STATES}>{(s) => <StatePill testID={`sp-${s()}`} state={s()} />}</Each>
+            </View>
+            <View class="flex-row items-center gap-3">
+              <Spinner testID="spinner" />
+              <Spinner testID="spinner-14" size={14} />
+              <Spinner size={16} tone="muted" />
+              <Label size="sm" tone="muted">Working · 63 s · 11.4k tokens</Label>
+              <KeyChip testID="kc-esc" keys="esc" label="to stop" />
+            </View>
+            <View class="w-[420px] flex-col gap-2">
+              <CheckStrip testID="checks" steps={checkSteps({ leases: "ok", gate: "ok", review: "running" })} lastRun="10:58" />
+              <CheckStrip testID="checks-failed" steps={checkSteps({ leases: "ok", gate: "failed" })} />
+            </View>
+            <View testID="key-chips" class="flex-row items-center gap-3">
+              <KeyChip testID="kc-n" keys="N" />
+              <KeyChip testID="kc-split" keys={"⌘\\"} label="split" />
+              <KeyChip keys="⌘⌥←→" label="move focus" />
+              <KeyChip keys="/" label="filter" />
             </View>
           </Section>
 
