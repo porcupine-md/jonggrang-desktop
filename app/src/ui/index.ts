@@ -3,6 +3,7 @@ import "./fonts";
 export * from "./tokens";
 export * from "./Mono";
 export * from "./Icons";
+export * from "./Logo";
 export * from "./Controls";
 export * from "./Chrome";
 export * from "./Desktop";

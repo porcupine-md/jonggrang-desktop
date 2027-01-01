@@ -7,7 +7,7 @@ import type { JSX } from "nsh";
 import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Tab as BaseTab, Tabs } from "nsh/base";
 import type { Store } from "../store";
 import { itemKey, itemLabel, VIEW_GLYPHS, type NavItem, type ShellApi } from "../screens";
-import { BOARD_STATUS, HarnessIcon, Icon, IconButton, iconFor, Label, Pill, StatusIndicator, TEXT_SIZE, TONE_TEXT, TONE_TOKEN, v3Status, V3_RADIUS, type Tone, type V3Status } from "../ui";
+import { BOARD_STATUS, HarnessIcon, Icon, IconButton, iconFor, Label, Logo, Pill, StatusIndicator, TEXT_SIZE, TONE_TEXT, TONE_TOKEN, v3Status, V3_RADIUS, type Tone, type V3Status } from "../ui";
 import type { Nav } from "./nav";
 import type { PaneHostApi } from "../screens/panes";
 import { SHORTCUTS, shortcutLabel } from "./menu";
@@ -62,9 +62,7 @@ export function ShellToolbar(props: ShellToolbarProps) {
         <IconButton testID="toolbar-menu" icon="menu" tone="muted" label="Menu" size="sm" onPress={props.onMenu} />
       </If>
       <View class="flex-row items-center gap-2 px-1">
-        <View class={`h-5 w-5 items-center justify-center bg-strong ${V3_RADIUS.sm}`}>
-          <Text class="font-sans text-[12px] leading-[14px] font-bold text-background">j</Text>
-        </View>
+        <Logo testID="toolbar-logo" size={18} />
         <Label tone="strong" medium>jonggrang</Label>
       </View>
       <IconButton testID="toolbar-palette" icon="search" tone="muted" label="Search" size="sm" onPress={props.shell.openPalette} />
