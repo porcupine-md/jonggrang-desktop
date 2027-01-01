@@ -849,3 +849,37 @@ test("0.51 host: one connection serves every session's project, panes keyed by q
   expect(store.panes().find((p) => p.id === "ign/w1:p1")!.title).not.toBe("renamed");
   store.stop();
 });
+
+test("0.51 host: layouts name panes by the store's qualified ids (tabs, splits, focus, zoom)", async () => {
+  const mock = new TwoSessionHost(true);
+  const main = mock.bySession.main.panes;
+  main.push({ ...main[0], id: "w1:p2", title: "shell", focused: false, kind: "shell", agent: null });
+  mock.data.tabs = [{ id: "w1:t1", workspace: "w1", label: "team", focused: true, panes: 2 }];
+  const store = createStore(mock, { ...FAST, switchCheckMs: 50 });
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", DESKTOP);
+  await until(() => store.online() && store.panes().length === 3);
+  const l = await store.loadLayout("w1:t1");
+  expect(l!.panes).toEqual(["main/w1:p1", "main/w1:p2"]);
+  expect(l!.focused_pane).toBe("main/w1:p1");
+  const leaves = (n: { pane?: string | null; children?: unknown[] }): string[] =>
+    n.pane ? [n.pane] : (n.children ?? []).flatMap((c) => leaves(c as never));
+  expect(leaves(l!.root)).toEqual(["main/w1:p1", "main/w1:p2"]);
+  // Every layout pane is one of the store's panes.
+  const ids = new Set(store.panes().map((p) => p.id));
+  expect(l!.panes.every((id) => ids.has(id))).toBe(true);
+  expect(store.layouts()["w1:t1"].panes).toEqual(["main/w1:p1", "main/w1:p2"]);
+  // Zoom survives qualifying, and a resize answer is qualified too.
+  mock.layouts["w1:t1"].zoomed = "w1:p2";
+  expect((await store.loadLayout("w1:t1"))!.zoomed).toBe("main/w1:p2");
+  const r = await store.splitResize("main/w1:p2", 0.3);
+  expect(r.panes).toEqual(["main/w1:p1", "main/w1:p2"]);
+  expect(store.layouts()["w1:t1"].zoomed).toBe("main/w1:p2");
+  // A layout stored before the host was known as 0.51 is re-qualified on the next pane list.
+  store.layouts.set({ "w1:t1": { ...mock.layouts["w1:t1"], panes: ["w1:p1", "w1:p2"], focused_pane: "w1:p2" } });
+  store.applyEvents([{ type: "pane", action: "created", pane: "w1:p2" } as never]);
+  await until(() => store.layouts()["w1:t1"].panes.every((id) => id.startsWith("main/")));
+  expect(store.layouts()["w1:t1"].focused_pane).toMatch(/^main\//);
+  store.stop();
+});

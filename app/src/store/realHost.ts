@@ -3,6 +3,7 @@
 // `project` as PATHS (a plain pane's is its cwd, here a parent dir that is a project too),
 // team_status refused without a project, and agents in one project only. For regression tests.
 import { MockBackend, mockData } from "./mock";
+import { layoutOf } from "./mock-data/v048";
 import type { Agent, Board, Pane, Project, Workspace } from "./types";
 
 const H = "/home/u";
@@ -178,6 +179,23 @@ export class TwoSessionHost extends MockBackend {
   }
   paneRead(pane: string, lines?: number, screen?: boolean) {
     return super.paneRead(this.crossSession ? this.qualify(pane) : pane, lines, screen);
+  }
+  /** The own session's bare id of a qualified one (the mock's layouts keep bare ids, as the host's do). */
+  private bare(id: string): string {
+    const own = `${this.own()}/`;
+    return this.crossSession && id.startsWith(own) ? id.slice(own.length) : id;
+  }
+  /** A host's layout covers the own session only, with bare ids. */
+  layoutGet(tab: string) {
+    const t = this.data.tabs.find((x) => x.id === tab || x.label === tab);
+    if (t && !this.layouts[t.id]) this.layouts[t.id] = layoutOf(t, this.slice().panes);
+    return super.layoutGet(tab);
+  }
+  splitResize(pane: string, ratio?: number, delta?: number) {
+    const b = this.bare(pane);
+    const t = this.slice().panes.find((p) => p.id === b)?.tab;
+    if (t) void this.layoutGet(t);
+    return super.splitResize(b, ratio, delta);
   }
   workspaces() {
     this.data.workspaces = this.slice().workspaces;

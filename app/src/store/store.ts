@@ -34,6 +34,7 @@ import type {
   HostConfirm,
   HostInfo,
   LayoutInfo,
+  LayoutNode,
   PairHandle,
   PairRequest,
   PairStep,
@@ -736,13 +737,31 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   async function loadLayout(tab: string): Promise<LayoutInfo | null> {
     if (!supports("layout_get")) return null;
     try {
-      const l = await backend.layoutGet(tab);
+      const l = qualifyLayout(await backend.layoutGet(tab));
       layouts.set({ ...layouts(), [l.tab]: l });
       return l;
     } catch (e) {
       quiet(e);
       return null;
     }
+  }
+
+  /** 0.51: a layout (own session only) names its panes by bare id; the store keys them qualified,
+   * so tabs, splits, focus and zoom match `panes()`. 0.50 hosts are left alone. */
+  function qualifyLayout(l: LayoutInfo): LayoutInfo {
+    if (!paneSessions()) return l;
+    const node = (n: LayoutNode): LayoutNode => ({
+      ...n,
+      ...(n.pane ? { pane: qid(n.pane) } : {}),
+      ...(n.children ? { children: n.children.map(node) } : {}),
+    });
+    return {
+      ...l,
+      panes: (l.panes ?? []).map(qid),
+      focused_pane: l.focused_pane ? qid(l.focused_pane) : l.focused_pane,
+      zoomed: l.zoomed ? qid(l.zoomed) : l.zoomed,
+      root: node(l.root),
+    };
   }
 
   function reloadLayouts(tab?: string | null): void {
@@ -816,6 +835,11 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     batch(() => {
       panes.set(list);
       unread.set(unread().filter((id) => ids.has(id)));
+      // A layout loaded before the host was known as 0.51 still has bare ids (qid is idempotent).
+      if (paneSessions()) {
+        const ls = layouts();
+        if (Object.keys(ls).length) layouts.set(Object.fromEntries(Object.entries(ls).map(([k, l]) => [k, qualifyLayout(l)])));
+      }
     });
   }
 
@@ -1562,7 +1586,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       };
     },
     async splitResize(pane: string, ratio?: number, delta?: number): Promise<LayoutInfo> {
-      const l = await act(`splitResize:${pane}`, () => backend.splitResize(pane, ratio, delta));
+      const l = qualifyLayout(await act(`splitResize:${pane}`, () => backend.splitResize(pane, ratio, delta)));
       layouts.set({ ...layouts(), [l.tab]: l });
       return l;
     },

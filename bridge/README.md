@@ -109,6 +109,15 @@ the scoped project, so a bare id means the project's session; a qualified
 watches another session's candi events. The store keys panes by
 `qualified_id`, qualifies team_status's bare agent `pane` with the project's
 session and the own session's event / confirm pane ids with the connection's.
+Layouts (`layout_get`, `split_resize`) cover the own session only and name
+panes by bare id: the store qualifies their `panes`, tree leaves,
+`focused_pane` and `zoomed` the same way, so host tabs and splits match
+`panes()`. Every pane tool, `split_resize` included, takes either form.
+`cargo run --example sessions_probe -- <root> <root>...` is the real-host
+check: one local operator connection, no session switch; for each project it
+finds the lead the store's way, reads its pane and `agent_transcript`
+(`PROBE_PROMPT=1` prompts each lead first, so each transcript has its own
+text), and fails when one shows another project's.
 
 ## Operator tools (0.49: 85)
 
