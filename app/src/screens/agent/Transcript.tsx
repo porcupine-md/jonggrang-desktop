@@ -78,6 +78,20 @@ export function TranscriptItemView(props: TranscriptItemProps) {
           </View>
         </View>
       );
+    case "command":
+      // A harness slash command as one compact system row: `/model opus → Set model to Opus 5.5 …`.
+      return (
+        <View testID="tx-command" accessibilityLabel={s.output ? `${s.command} → ${s.output}` : s.command} class="flex-row items-center gap-2 px-1 py-0.5">
+          <Icon name="square-terminal" size={13} tone={s.failed ? "red" : "faint"} />
+          <Text testID="tx-command-name" class="font-mono text-[12.5px] leading-[17px] text-muted-foreground">{s.command}</Text>
+          <If when={s.output}>
+            <Text class="text-[12px] leading-[16px] text-faint">→</Text>
+            <Text testID="tx-command-output" class={`flex-1 text-[12.5px] leading-[17px] line-clamp-1 ${s.failed ? "text-tone-red" : "text-faint"}`}>
+              {s.output}
+            </Text>
+          </If>
+        </View>
+      );
     case "assistant":
       return (
         <View testID="tx-assistant">

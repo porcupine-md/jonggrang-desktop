@@ -1009,6 +1009,19 @@ fn parse_claude(text: &str) -> Vec<Item> {
             if matches!(items.last(), Some(Item::Status { working: true, .. })) {
                 continue;
             }
+            // `❯ /model opus` then `⎿ Set model to Opus 5.5`: a slash command and its
+            // output, one tool item named `/model` (done: ok, never a pending call).
+            if open {
+                if let Some(Item::User { text }) = items.last() {
+                    if let Some((name, args)) = slash_command(text) {
+                        let mut tool = new_tool(&name, args);
+                        if let Item::Tool { ok, .. } = &mut tool {
+                            *ok = Some(true);
+                        }
+                        *items.last_mut().unwrap() = tool;
+                    }
+                }
+            }
             if open || matches!(items.last(), Some(Item::Activity { .. })) {
                 promote_to_tool(&mut items, rest);
                 open = open || matches!(items.last(), Some(Item::Tool { .. }));
@@ -1094,6 +1107,23 @@ fn parse_claude(text: &str) -> Vec<Item> {
         open = false;
     }
     items
+}
+
+/// A prompt that is one slash command (`/model opus`, `/clear`): its name and args.
+fn slash_command(text: &str) -> Option<(String, Option<String>)> {
+    let t = text.trim();
+    if t.contains('\n') {
+        return None;
+    }
+    let rest = t.strip_prefix('/')?;
+    let (name, args) = rest.split_once(' ').unwrap_or((rest, ""));
+    let ok = name.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == ':');
+    if !ok {
+        return None;
+    }
+    let args = args.trim();
+    Some((format!("/{name}"), (!args.is_empty()).then(|| args.to_string())))
 }
 
 /// A `⎿` result under a line that is not a tool head: Claude's collapsed

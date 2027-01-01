@@ -15,7 +15,7 @@ import { Button as BaseButton, Input } from "nsh/base";
 import type { QueuedPrompt, Store } from "../../store";
 import { ActionButton, errorText, Icon, IconButton, Label, Menu, type MenuEntry } from "../../ui";
 import { composerFocusRequest, shortcutLabel } from "../../shell/menu";
-import { insertMention, kTokens, mentionQuery, mentionsOf, SLASH_COMMANDS, slashQuery } from "./model";
+import { friendlyModel, insertMention, kTokens, mentionQuery, mentionsOf, modelBudget, modelMatches, modelSwitchOf, SLASH_COMMANDS, slashQuery } from "./model";
 import { leadingAgent, RecipientChip, RecipientMenu, recipientsOf, type RecipientOption } from "./Recipient";
 
 export interface QueuedChipProps {
@@ -99,6 +99,9 @@ export const HARNESS_MODELS: Record<string, string[]> = {
   claude: ["opus", "sonnet", "haiku"],
 };
 
+/** How long a picked model shows before the transcript must confirm it (then it reverts). */
+export const MODEL_CONFIRM_MS = 20000;
+
 /** After a send to another agent: the toast line. */
 export interface SentNote {
   agent: string;
@@ -147,6 +150,8 @@ export interface ComposerProps {
   onClose?: () => void;
   /** Focus the input when it mounts (the Board dock). */
   autoFocus?: boolean;
+  /** How long a picked model waits for the transcript to confirm it (default MODEL_CONFIRM_MS). */
+  modelConfirmMs?: number;
   testID?: string;
 }
 
@@ -288,13 +293,56 @@ export function Composer(props: ComposerProps) {
     input?.focus();
   };
 
-  // Model: the recipient's, else the harness's name ("claude").
-  const model = () => {
+  // Model, newest evidence first: a pick the transcript has not confirmed yet (MODEL_CONFIRM_MS),
+  // the transcript's last `/model` result ("Set model to Opus 5.5"), the launch model
+  // (AgentSummary.model, which never follows /model), else the harness's name ("claude").
+  const pendingModel = signal<{ agent: string; alias: string; count: number; stop: () => void; timer: ReturnType<typeof setTimeout> } | null>(null);
+  const clearPending = () => {
+    const p = untracked(pendingModel);
+    if (!p) return;
+    clearTimeout(p.timer);
+    p.stop();
+    pendingModel.set(null);
+  };
+  cleanup(clearPending);
+  const switched = (agent: string) => modelSwitchOf(props.store?.transcript(agent) ?? []);
+  const launchModel = () => {
     if (self() && props.model) return props.model;
     const a = props.store?.agents().find((x) => x.name === to());
-    return typeof a?.model === "string" && a.model ? a.model : harness();
+    return typeof a?.model === "string" && a.model ? a.model : null;
   };
+  /** The model known for the recipient (null: unknown, the chip names the harness). */
+  /** The pick still waiting: a newer `/model` result in the transcript confirms it (whatever it names wins). */
+  const waiting = (agent: string) => {
+    const p = pendingModel();
+    return p && p.agent === agent && switched(agent).count <= p.count ? p : null;
+  };
+  const knownModel = () => {
+    const p = waiting(to());
+    if (p) return friendlyModel(p.alias);
+    const l = switched(to()).model ?? launchModel();
+    return l ? friendlyModel(l) : null;
+  };
+  const model = () => knownModel() ?? harness();
   const models = () => HARNESS_MODELS[harness()] ?? [];
+  const pickModel = (alias: string) => {
+    const agent = to();
+    clearPending();
+    error.set(null);
+    const count = untracked(() => switched(agent).count);
+    const stop = props.store && !self() ? props.store.watchTranscript(agent) : () => undefined;
+    const timer = setTimeout(() => {
+      if (untracked(pendingModel)?.agent !== agent) return;
+      const unconfirmed = !!untracked(() => waiting(agent));
+      clearPending();
+      if (unconfirmed) error.set(`${agent} did not confirm the switch to ${alias}: showing ${untracked(model)}`);
+    }, props.modelConfirmMs ?? MODEL_CONFIRM_MS);
+    pendingModel.set({ agent, alias, count, stop, timer });
+    typeTo(`/model ${alias}`).catch((e) => {
+      clearPending();
+      error.set(errorText(e));
+    });
+  };
 
   // Autonomy: parsed from the recipient's pane footer (Claude Code only).
   const pane = () => props.store?.agentView(to())?.pane ?? null;
@@ -320,10 +368,11 @@ export function Composer(props: ComposerProps) {
     }
   };
 
+  // The budget: the host's, else the model's context window (it follows /model), else derived.
   const meter = () => {
-    if (self()) return composerMeter(props.contextUsed, props.tokens, props.budget ?? ownBudget());
+    if (self()) return composerMeter(props.contextUsed, props.tokens, props.budget ?? ownBudget() ?? modelBudget(knownModel()));
     const v = view();
-    return v ? composerMeter(null, v.contextTokens, v.contextBudget) : null;
+    return v ? composerMeter(null, v.contextTokens, v.contextBudget ?? modelBudget(knownModel())) : null;
   };
   const ownBudget = () => props.store?.agentView(props.agent)?.contextBudget ?? null;
 
@@ -419,11 +468,11 @@ export function Composer(props: ComposerProps) {
               <Menu
                 testID="composer-model-menu"
                 placement="top"
-                items={models().map((m): MenuEntry => ({ id: m, label: m, checked: model().toLowerCase().includes(m) }))}
-                onSelect={(m) => void run(() => typeTo(`/model ${m}`))}
+                items={models().map((m): MenuEntry => ({ id: m, label: m, checked: modelMatches(model(), m) }))}
+                onSelect={pickModel}
                 trigger={
                   <View testID="composer-model" accessibilityLabel={`Model: ${model()}`} class="h-6 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-raised">
-                    <Text class="text-[13px] leading-[16px] text-muted-foreground">{model()}</Text>
+                    <Text testID="composer-model-label" class="text-[13px] leading-[16px] text-muted-foreground">{model()}</Text>
                     <Icon name="chevron-down" size={12} color="muted-foreground" />
                   </View>
                 }

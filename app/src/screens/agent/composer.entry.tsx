@@ -34,9 +34,30 @@ setInterval(() => {
   const n = backend.callsOf("paneKeys").length;
   if (n !== keys) {
     keys = n;
-    backend.setPaneText("w1:p4", V4_SCREENS.working.replace(/ {2}⏵⏵ bypass permissions on \(shift\+tab to cycle\)/, "  ? for shortcuts"));
+    backend.setPaneText("w1:p4", screen(V4_SCREENS.working).replace(/ {2}⏵⏵ bypass permissions on \(shift\+tab to cycle\)/, "  ? for shortcuts"));
   }
 }, 30);
+
+// `/model X` typed into worker-3's pane: Claude Code answers under the prompt (the screen
+// parser's `❯ /model opus` + `⎿ Set model to …`), unless `no-confirm` turned that off.
+const FRIENDLY: Record<string, string> = { opus: "Opus 5.5", sonnet: "Sonnet 5.5", haiku: "Haiku 5.5" };
+let extra = "";
+let confirm = true;
+let answers = 0;
+// The footer changes with each answer (as the spinner's timer does on a real host), so the
+// transcript cache, which anchors on the screen's unchanged tail, sees the new lines.
+const screen = (base: string) => base.replace("· Reticulating", `${extra}· Reticulating`).trimEnd() + (answers ? ` · ${answers}` : "");
+const typeToTerminal = async (t: string) => {
+  typed.set([...typed(), t]);
+  const m = /^\/model (\w+)$/.exec(t);
+  if (m && confirm) {
+    answers++;
+    extra += `❯ /model ${m[1]}\n  ⎿  Set model to ${FRIENDLY[m[1]] ?? m[1]} and saved as your default for new sessions\n\n`;
+    backend.setPaneText("w1:p4", screen(V4_SCREENS.working));
+  }
+};
+// `footer-plan`: the agent reports plan mode by itself (no click in the app).
+const footerPlan = () => backend.setPaneText("w1:p4", screen(V4_SCREENS.working).replace(/⏵⏵ bypass permissions on/, "⏸ plan mode on"));
 
 const busy = () => !!store.agentView("worker-3")?.busy;
 
@@ -46,6 +67,12 @@ mount(() => (
       <View class="flex-1 flex-col gap-3 p-4">
         <View class="flex-row gap-2">
           <View testID="hook-focus" role="button" onPress={requestComposerFocus} class="h-4 w-4">
+            <Text class="text-foreground">·</Text>
+          </View>
+          <View testID="no-confirm" role="button" onPress={() => (confirm = false)} class="h-4 w-4">
+            <Text class="text-foreground">·</Text>
+          </View>
+          <View testID="footer-plan" role="button" onPress={footerPlan} class="h-4 w-4">
             <Text class="text-foreground">·</Text>
           </View>
           <Text testID="opened" class="text-foreground text-[8px]">{opened().join(" ")}</Text>
@@ -60,7 +87,8 @@ mount(() => (
           contextUsed={0.3}
           store={store}
           send={async (t) => (sentSelf.set([...sentSelf(), t]), "sent")}
-          typeToTerminal={async (t) => void typed.set([...typed(), t])}
+          typeToTerminal={typeToTerminal}
+          modelConfirmMs={400}
           stop={() => void store.stopAgent("worker-3")}
           files={async () => ["src/api/routes.ts", "src/api/client.ts", "README.md"]}
           onViewAgent={(a) => opened.set([...opened(), a])}

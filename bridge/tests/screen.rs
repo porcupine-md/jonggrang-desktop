@@ -268,6 +268,25 @@ fn claude_transcript_tools() {
         if name == "jonggrang - task_next (MCP)" && output.len() == 2)));
 }
 
+/// The jg-uji screenshot: `/model opus` typed from the composer's model menu.
+#[test]
+fn claude_slash_command_is_one_item() {
+    let screen = "❯ /model opus\n  ⎿  Set model to Opus 5.5 and saved as your default for new sessions\n\n❯ /clear\n\n● Done.\n";
+    let items = parse_transcript(screen, "claude");
+    assert!(matches!(&items[0], Item::Tool { name, target: Some(t), output, ok: Some(true), .. }
+        if name == "/model" && t == "opus" && output == &vec!["Set model to Opus 5.5 and saved as your default for new sessions".to_string()]),
+        "{items:#?}");
+    // A command with no output yet stays the user's prompt (the app draws it as a command row).
+    assert!(matches!(&items[1], Item::User { text } if text == "/clear"), "{items:#?}");
+    // Inside a working screen (after a tool's result, before the spinner).
+    let screen = "● Update(src/api/routes.ts)\n  ⎿  Updated src/api/routes.ts with 12 additions\n\n❯ /model opus\n  ⎿  Set model to Opus 5.5 and saved as your default for new sessions\n\n· Reticulating… (1m 43s · ↓ 8.0k tokens)\n";
+    let items = parse_transcript(screen, "claude");
+    assert!(matches!(&items[1], Item::Tool { name, .. } if name == "/model"), "{items:#?}");
+    // Not a command: a path or prose after `/`.
+    let items = parse_transcript("❯ /tmp/x is gone\n  ⎿  ok\n", "claude");
+    assert!(!matches!(&items[0], Item::Tool { .. }), "{items:#?}");
+}
+
 #[test]
 fn pi_transcript() {
     let items = parse_transcript(&fixture("pi-working.screen.txt"), "pi");

@@ -109,7 +109,7 @@ test("toolbar: model picker types /model, autonomy shift+tabs to the mode, Stop 
   const app = await open(ENTRY, DESK);
   await app.waitFor("id:composer >> id:composer-recipient");
   // The model: the agent's, with a menu of the harness's models.
-  expect(text(app, "id:composer >> id:composer-model")).toContain("sonnet");
+  expect(text(app, "id:composer >> id:composer-model")).toContain("Sonnet");
   await app.press("id:composer >> id:composer-model");
   await app.press("id:composer-model-menu-opus");
   await app.waitUntil(() => text(app, "id:typed") === "/model opus");
@@ -135,6 +135,40 @@ test("toolbar: model picker types /model, autonomy shift+tabs to the mode, Stop 
   expect(Math.round(send.height)).toBe(28);
   await app.press("id:composer >> id:composer-send");
   await app.waitUntil(() => text(app, "id:self") === "next");
+});
+
+test("model: the chip follows /model: the pick at once, then the transcript's answer; the menu ticks it", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:composer >> id:composer-model");
+  // The launch model (AgentSummary.model "sonnet"), by its name.
+  expect(text(app, "id:composer >> id:composer-model-label")).toBe("Sonnet");
+  await app.press("id:composer >> id:composer-model");
+  await app.press("id:composer-model-menu-opus");
+  await app.waitUntil(() => text(app, "id:typed") === "/model opus");
+  // Claude Code answered "Set model to Opus 5.5": the chip says so, and stays past the confirm window.
+  await app.waitUntil(() => text(app, "id:composer >> id:composer-model-label") === "Opus 5.5");
+  await new Promise((r) => setTimeout(r, 600));
+  expect(text(app, "id:composer >> id:composer-model-label")).toBe("Opus 5.5");
+  expect(app.shows("id:composer >> id:composer-error")).toBe(false);
+  await app.press("id:composer >> id:composer-model");
+  await app.waitFor("id:composer-model-menu-opus");
+  expect(text(app, "id:composer-model-menu-opus")).toBe("✓ opus");
+  expect(text(app, "id:composer-model-menu-haiku")).toBe("haiku");
+  await app.press("id:composer-model-menu-opus");
+
+  // No answer: the pick shows, then reverts with an error after the window.
+  await app.press("no-confirm");
+  await app.press("id:composer >> id:composer-model");
+  await app.press("id:composer-model-menu-haiku");
+  await app.waitUntil(() => text(app, "id:composer >> id:composer-model-label") === "Haiku");
+  await app.waitFor("id:composer >> id:composer-error");
+  expect(text(app, "id:composer >> id:composer-error")).toContain("did not confirm the switch to haiku");
+  expect(text(app, "id:composer >> id:composer-model-label")).toBe("Opus 5.5");
+
+  // Autonomy follows what the agent reports (its footer), with no click in the app.
+  await app.waitUntil(() => text(app, "id:composer >> id:composer-autonomy-label") === "Bypass permissions");
+  await app.press("footer-plan");
+  await app.waitUntil(() => text(app, "id:composer >> id:composer-autonomy-label") === "Plan mode");
 });
 
 test("meter and the bare composer: '124k / 200k', no store means a fixed chip", async () => {

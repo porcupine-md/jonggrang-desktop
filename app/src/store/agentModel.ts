@@ -506,10 +506,54 @@ export function pendingToolTarget(items: readonly TranscriptItem[] | null | unde
   return null;
 }
 
+/** A harness slash command as Claude Code stores it (`<command-name>/model</command-name>
+ * <command-args>opus</command-args>`, `<local-command-stdout>Set model to …</local-command-stdout>`):
+ * the command, its args and output; `caveat` for the `<local-command-caveat>` note (dropped). Null
+ * when the text is not one. */
+export interface LocalCommand {
+  name: string | null;
+  args: string | null;
+  output: string[];
+  failed: boolean;
+  caveat: boolean;
+}
+
+const ANSI = /\u001b\[[0-9;?]*[A-Za-z]/g;
+
+export function localCommandOf(text: string): LocalCommand | null {
+  const t = text.replace(ANSI, "").trim();
+  if (!/^<(command-name|command-message|command-args|local-command-[\w-]+)>/.test(t)) return null;
+  const inner = (tag: string) => new RegExp(`<${tag}>([\\s\\S]*?)(?:</${tag}>|$)`).exec(t)?.[1].trim() ?? null;
+  if (/^<local-command-caveat>/.test(t) && !/<command-name>|<local-command-std/.test(t)) return { name: null, args: null, output: [], failed: false, caveat: true };
+  const raw = inner("command-name") ?? (inner("command-message") ? `/${inner("command-message")}` : null);
+  const name = raw ? (raw.startsWith("/") ? raw : `/${raw}`) : null;
+  const stdout = inner("local-command-stdout");
+  const stderr = inner("local-command-stderr");
+  const output = [stdout, stderr].filter((x): x is string => !!x).join("\n").split("\n").map((l) => l.trimEnd()).filter((l) => l.trim());
+  return { name, args: inner("command-args") || null, output, failed: !!stderr && !stdout, caveat: false };
+}
+
 /** One page of host transcript events as transcript items: a tool_result fills the tool_use
- * before it; permission requests and system lines are activity. */
+ * before it; permission requests and system lines are activity. A slash command (Claude Code's
+ * `<command-name>` XML, a `system` event since 0.50) is a tool item named `/model` whose output is
+ * the `<local-command-stdout>` that follows it. */
 export function transcriptItemsOf(events: HostTranscriptEvent[], into: TranscriptItem[] = []): TranscriptItem[] {
   for (const e of events) {
+    const cmd = e.kind === "user" || e.kind === "system" ? localCommandOf(e.text || "") : null;
+    if (cmd) {
+      if (cmd.caveat) continue;
+      if (cmd.name) {
+        into.push({ type: "tool", name: cmd.name, target: cmd.args, output: cmd.output, ok: !cmd.failed });
+        continue;
+      }
+      // Output alone: it belongs to the command right before it (activity lines aside).
+      let at = into.length - 1;
+      while (at >= 0 && into[at].type === "activity") at--;
+      const last = at >= 0 ? into[at] : null;
+      if (last && last.type === "tool" && last.name.startsWith("/") && !last.output.length) into[at] = { ...last, output: cmd.output, ok: !cmd.failed };
+      else into.push({ type: "tool", name: "/command", target: null, output: cmd.output, ok: !cmd.failed });
+      continue;
+    }
     switch (e.kind) {
       case "user":
         into.push({ type: "user", text: e.text });

@@ -4,7 +4,8 @@
 import { expect, test } from "nsh/test";
 import type { NeedsInput } from "../../store";
 import { answerButtons, answerKeyFor, answerStyle, commandLine, isMcpCommand } from "./ApprovalCard";
-import { activityTool, harnessXml, hasMarkdown, markdownBlocks, mdSpans, systemPrompt, isDiffBlock, isExpanded, shownItems, toggleExpanded, toolIcon, toolMeta, toolMetaParts, toolVerb } from "./model";
+import { activityTool, friendlyModel, harnessXml, hasMarkdown, markdownBlocks, mdSpans, modelBudget, modelFromOutput, modelMatches, modelSwitchOf, systemPrompt, isDiffBlock, isExpanded, shownItems, toggleExpanded, toolIcon, toolMeta, toolMetaParts, toolVerb } from "./model";
+import { transcriptItemsOf } from "../../store";
 
 test("model v5: tool icons and verbs, coloured +/-, Called rows as cards, diff blocks, expansion", () => {
   const tool = (name: string) => ({ type: "tool" as const, name, output: [] });
@@ -140,4 +141,54 @@ test("transcript: harness XML is a system card; markdown blocks and spans", () =
   expect(hasMarkdown("Just a sentence. With 2 parts.")).toBe(false);
   // An unclosed fence runs to the end (a streaming reply).
   expect(markdownBlocks("```\nnpm test")).toEqual([{ type: "code", lang: null, text: "npm test" }]);
+});
+
+// The jg-uji screenshot: the composer's model menu typed `/model opus` into a Claude Code pane.
+const SHOT = [
+  { id: "1", kind: "system", text: "<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args>opus</command-args>" },
+  { id: "2", kind: "system", text: "<local-command-stdout>Set model to Opus 5.5 and saved as your default for new sessions</local-command-stdout>" },
+];
+
+test("transcript: a slash command is one compact row, never raw tags (host and screen paths)", () => {
+  const shown = shownItems(transcriptItemsOf(SHOT), "normal");
+  expect(shown.length).toBe(1);
+  expect(shown[0]).toMatchObject({ kind: "command", command: "/model opus", output: "Set model to Opus 5.5 and saved as your default for new sessions", failed: false });
+  // Summary density keeps it too.
+  expect(shownItems(transcriptItemsOf(SHOT), "summary")[0].kind).toBe("command");
+  // The screen parser's item (❯ /model opus + ⎿ …) and a bare `/clear` prompt.
+  const screen = shownItems(
+    [
+      { type: "tool", name: "/model", target: "opus", output: ["Set model to Opus 5.5"], ok: true },
+      { type: "user", text: "/clear" },
+      { type: "user", text: "/tmp/x is gone, fix it" },
+    ],
+    "normal",
+  );
+  expect(screen.map((s) => s.kind)).toEqual(["command", "command", "user"]);
+  // Unknown harness XML in a system event: a system card, tags stripped.
+  const other = shownItems([{ type: "activity", text: "<bash-notification><summary>Shell 2 exited</summary></bash-notification>" }], "normal")[0];
+  expect(other).toMatchObject({ kind: "system", title: "Bash notification", text: "Shell 2 exited" });
+  for (const s of [...shown, ...screen, other]) expect(JSON.stringify("text" in s ? s.text : "command" in s ? s.command + s.output : "")).not.toContain("<command");
+});
+
+test("model: the transcript's /model result, friendly names, the menu tick and the budget", () => {
+  expect(modelFromOutput("Set model to Opus 5.5 and saved as your default for new sessions")).toBe("Opus 5.5");
+  expect(modelFromOutput("Set model to sonnet (claude-sonnet-5-5)")).toBe("sonnet");
+  expect(modelFromOutput("Kept model as Haiku 5.5")).toBe("Haiku 5.5");
+  expect(modelFromOutput("Set model to **Opus 5.5**")).toBe("Opus 5.5");
+  expect(modelFromOutput("the tests passed")).toBe(null);
+  expect(modelSwitchOf(transcriptItemsOf(SHOT))).toEqual({ model: "Opus 5.5", count: 1 });
+  expect(modelSwitchOf([])).toEqual({ model: null, count: 0 });
+  expect(friendlyModel("haiku")).toBe("Haiku");
+  expect(friendlyModel("claude-opus-5-5")).toBe("Opus 5.5");
+  expect(friendlyModel("claude-sonnet-4-5-20250929")).toBe("Sonnet 4.5");
+  expect(friendlyModel("claude-opus-5-5[1m]")).toBe("Opus 5.5 (1M)");
+  expect(friendlyModel("Opus 5.5")).toBe("Opus 5.5");
+  expect(friendlyModel("gpt-5")).toBe("gpt-5");
+  expect(modelMatches("Opus 5.5", "opus")).toBe(true);
+  expect(modelMatches("Opus 5.5", "haiku")).toBe(false);
+  expect(modelBudget("Opus 5.5")).toBe(200000);
+  expect(modelBudget("Opus 5.5 (1M)")).toBe(1000000);
+  expect(modelBudget("gpt-5")).toBe(null);
+  expect(modelBudget(null)).toBe(null);
 });

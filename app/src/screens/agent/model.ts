@@ -100,7 +100,24 @@ export type Shown =
   | { kind: "user" | "assistant" | "divider" | "raw"; item: TranscriptItem; text: string }
   | { kind: "system"; item: TranscriptItem; title: string; text: string; from?: string }
   | { kind: "tool"; item: ToolItem; tool: ToolKind; expanded: boolean; failed: boolean }
+  | { kind: "command"; item: TranscriptItem; command: string; output: string; failed: boolean }
   | { kind: "status"; item: Extract<TranscriptItem, { type: "status" }> };
+
+/** A harness slash command's tool item (`/model`, from the host's `<command-name>` XML or the
+ * screen's `❯ /model opus` + `⎿ Set model to …`). */
+export const isCommandTool = (t: ToolItem): boolean => t.name.startsWith("/");
+
+/** A prompt that is one slash command (`/model opus`, `/clear`): the command line, else null. */
+export function slashCommandText(text: string): string | null {
+  const t = text.trim();
+  return /^\/[a-z][\w:-]*(?: [^\n]*)?$/i.test(t) ? t : null;
+}
+
+/** The compact row of a slash command: `/model opus` and its output on one line. */
+function commandShown(t: ToolItem): Shown {
+  const command = [t.name === "/command" ? "" : t.name, t.target ?? ""].filter(Boolean).join(" ") || "command";
+  return { kind: "command", item: t, command, output: t.output.join(" ").replace(/\s+/g, " ").trim(), failed: t.ok === false };
+}
 
 /**
  * What the Conversation shows: summary keeps prompts, replies, dividers,
@@ -112,8 +129,10 @@ export function shownItems(items: TranscriptItem[], d: Density): Shown[] {
   const out: Shown[] = [];
   const lastStatus = [...items].reverse().find((i) => i.type === "status");
   for (const it of items) {
-    const sys = it.type === "user" ? systemPrompt(it.text) : null;
-    if (sys) out.push({ kind: "system", item: it, ...sys });
+    const cmd = it.type === "user" ? slashCommandText(it.text) : null;
+    const sys = it.type === "user" || (it.type === "activity" && /^\s*</.test(it.text)) ? systemPrompt(it.text) : null;
+    if (cmd) out.push({ kind: "command", item: it, command: cmd, output: "", failed: false });
+    else if (sys) out.push({ kind: "system", item: it, ...sys });
     else if (it.type === "raw" && isDiffBlock(it.text)) {
       if (d !== "summary") out.push({ kind: "tool", item: derived(it, () => diffTool(it))!, tool: "edit", failed: false, expanded: d === "verbose" });
     } else if (it.type === "user" || it.type === "assistant" || it.type === "raw") out.push({ kind: it.type, item: it, text: it.text });
@@ -125,6 +144,10 @@ export function shownItems(items: TranscriptItem[], d: Density): Shown[] {
     } else if (it.type === "status") {
       if (it === lastStatus && it.working) out.push({ kind: "status", item: it });
     } else {
+      if (isCommandTool(it)) {
+        out.push(commandShown(it));
+        continue;
+      }
       const tool = toolKind(it);
       const failed = toolFailed(it);
       if (tool === "divider") {
@@ -378,6 +401,61 @@ export function slashQuery(draft: string): string | null {
   const m = /^\/([\w-]*)$/.exec(draft);
   return m ? m[1] : null;
 }
+
+// ------------------------------------------------------------------ model
+
+/** "Set model to Opus 5.5 and saved as your default…" / "Kept model as Sonnet (claude-…)": the model. */
+export function modelFromOutput(text: string): string | null {
+  const m = /\b(?:Set model to|Kept model as)\s+([^\n]+)/i.exec(text.replace(/\u001b\[[0-9;?]*[A-Za-z]/g, ""));
+  if (!m) return null;
+  const name = m[1]
+    .replace(/\s+and saved\b.*$/i, "")
+    .replace(/\s*\([^)]*\)?\s*$/, "")
+    .replace(/[.…\s]+$/, "")
+    .replace(/\*\*/g, "")
+    .trim();
+  return name || null;
+}
+
+/** The last `/model` switch the transcript shows (newest first), and how many it shows in all
+ * (a new one since a pick confirms it). */
+export function modelSwitchOf(items: readonly TranscriptItem[]): { model: string | null; count: number } {
+  let model: string | null = null;
+  let count = 0;
+  for (const it of items) {
+    const text = it.type === "tool" ? (isCommandTool(it) ? it.output.join("\n") : "") : it.type === "raw" || it.type === "activity" ? it.text : "";
+    const m = text ? modelFromOutput(text) : null;
+    if (m) {
+      model = m;
+      count++;
+    }
+  }
+  return { model, count };
+}
+
+/** A model as people name it: `claude-opus-5-5` → "Opus 5.5", `haiku` → "Haiku", "Opus 5.5" as is. */
+export function friendlyModel(model: string): string {
+  const s = model.trim();
+  const id = /^(?:claude-)?(opus|sonnet|haiku)(?:-(\d+)(?:-(\d{1,2}))?)?(?:-\d{8})?(\[1m\])?$/i.exec(s);
+  if (id) {
+    const fam = id[1][0].toUpperCase() + id[1].slice(1).toLowerCase();
+    const ver = id[2] ? ` ${id[2]}${id[3] ? `.${id[3]}` : ""}` : "";
+    return `${fam}${ver}${id[4] ? " (1M)" : ""}`;
+  }
+  return s;
+}
+
+/** The context window a model counts as 100 % when the host gives no budget: 1M for `[1m]`
+ * models, 200k for other Claude models; null when unknown. */
+export function modelBudget(model: string | null | undefined): number | null {
+  if (!model) return null;
+  if (/\[1m\]|\b1m\b|1m context/i.test(model)) return 1_000_000;
+  if (/opus|sonnet|haiku|claude/i.test(model)) return 200_000;
+  return null;
+}
+
+/** The model picker's item `alias` is the model shown (`opus` ticks "Opus 5.5"). */
+export const modelMatches = (shown: string, alias: string): boolean => shown.toLowerCase().includes(alias.toLowerCase());
 
 /** Slash commands the harness's own prompt takes (typed into the pane). */
 export const SLASH_COMMANDS: Record<string, string[]> = {
