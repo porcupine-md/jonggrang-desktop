@@ -23,9 +23,38 @@ export function agentRows(store: Store): AgentRow[] {
   });
 }
 
-/** Plain shell panes (no agent). */
+/** The open project's plain shell panes (no agent, no board), never another project's: a host
+ * serves several projects' sessions (checked on a real host: the palette listed another
+ * project's panes). A host with no project list: every shell pane. */
 export function shellPanes(store: Store): Pane[] {
-  return store.panes().filter((p) => !p.agent && p.kind !== "board");
+  const list = store.projects().length === 0 ? store.panes().filter((p) => p.kind !== "board") : store.projectPanes();
+  return list.filter((p) => !p.agent);
+}
+
+/** candi's pane number (`w1:p7` → 7): the order shells were opened in. */
+const paneNumber = (id: string): number => {
+  const m = /p(\d+)$/.exec(id);
+  return m ? Number(m[1]) : Number.MAX_SAFE_INTEGER;
+};
+
+/**
+ * What a shell is called: "shell 1", "shell 2" … in the order they were opened (candi's pane
+ * number). The terminal title (`user@host: ~/dir`) is the same for every shell in one folder, so
+ * it is only the subtitle (`shellSubtitle`).
+ */
+export function shellName(store: Store, pane: string): string {
+  const order = shellPanes(store)
+    .map((p) => p.id)
+    .sort((a, b) => paneNumber(a) - paneNumber(b) || a.localeCompare(b));
+  const i = order.indexOf(pane);
+  return i < 0 ? "shell" : `shell ${i + 1}`;
+}
+
+/** A shell row's second line: its terminal title, else its folder; null when it says nothing new. */
+export function shellSubtitle(p: Pane): string | null {
+  const t = (p.title ?? "").trim();
+  if (t && t !== "shell") return t;
+  return p.cwd ?? null;
 }
 
 /** The connected project's name: currentProject(), else the project whose path the board names. */

@@ -12,7 +12,7 @@ import type { NavItem, OpenMode, ShellApi, ViewId } from "../types";
 import type { OverlayController, Prefix } from "./controller";
 import { formatShortcut, keyOf, menuCommands, type KeymapRow } from "./keymap";
 import { canNewShell, newShellLabel, openNewShell } from "./menus";
-import { projectName, shellPanes } from "./status";
+import { projectName, shellName, shellPanes, shellSubtitle } from "./status";
 import { requestComposerFocus } from "../../shell/menu";
 
 /** A command the shell adds to the palette (toggle sidebar, split…). */
@@ -346,15 +346,16 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
     });
   });
   for (const p of shellPanes(store)) {
-    const name = p.title || p.id;
+    // "shell 1" as in the sidebar (same item key, so the same tab); the title is the hint.
+    const name = shellName(store, p.id);
     out.push({
       id: `pane:${p.id}`,
       label: name,
       section: "Agents",
       mark: { kind: "icon", icon: "square-terminal" },
-      hint: p.cwd ?? p.id,
-      keywords: [p.id, "shell"],
-      run: open({ kind: "agent", name, pane: p.id, project: p.project ?? null, machine }),
+      hint: shellSubtitle(p) ?? p.id,
+      keywords: [p.id, "shell", p.title ?? "", p.cwd ?? ""],
+      run: open({ kind: "agent", name, pane: p.id, project, machine }),
     });
   }
 

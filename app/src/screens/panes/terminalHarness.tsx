@@ -66,6 +66,7 @@ export function mountTerminal(opts: { poll?: boolean } = {}) {
             </View>
           </View>
           <Text testID="shell-log" class="text-xs text-foreground">{log().join("\n")}</Text>
+          <Text testID="last-error" class="text-xs text-foreground">{store.lastError() ?? "no error"}</Text>
           <AgentScreen store={store} shell={shell} item={item} />
         </View>
       )}

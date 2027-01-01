@@ -96,7 +96,8 @@ export {
   type ShortcutRow,
   type MenuCommand,
 } from "./keymap";
-export { menuEntries, runMenu, isShell, newShellLabel, canNewShell, openNewShell, closeShellSpec, type MenuContext } from "./menus";
+export { menuEntries, runMenu, isShell, newShellLabel, canNewShell, openNewShell, closeShellSpec, closeRefusal, type MenuContext } from "./menus";
+export { shellPanes, shellName, shellSubtitle } from "./status";
 export { GoToAnything, type GoToAnythingProps } from "./GoToAnything";
 export { SessionsSwitcher, switchEntries, type SessionsSwitcherProps } from "./SessionsSwitcher";
 export { ShortcutsSheet, type ShortcutsSheetProps } from "./ShortcutsSheet";

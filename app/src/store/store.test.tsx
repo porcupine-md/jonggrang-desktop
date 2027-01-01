@@ -1029,29 +1029,57 @@ test("0.51 host: layouts name panes by the store's qualified ids (tabs, splits, 
   store.stop();
 });
 
-test("New shell: pane_split from the open project's pane in its root; tab_create without pane_split; pane_close drops it", async () => {
+test("New shell: a whole tab (tab_create in the project's workspace) when the project is in the own session; pane_close drops it", async () => {
   const { mock, store } = await connected();
   const root = store.projects().find((p) => p.name === "app")!.path;
   const id = await store.newShell();
-  const [from, cwd] = mock.callsOf("paneSplit")[0] as [string, string];
-  expect(cwd).toBe(root);
-  expect(store.panes().find((p) => p.id === from)?.kind).not.toBe("board");
+  // Checked on a real host: splitting the focused pane again and again left a ~30-column shell.
+  expect(mock.callsOf("tabCreate")[0].slice(0, 3)).toEqual(["shell", root, "w1"]);
+  expect(mock.callsOf("paneSplit")).toHaveLength(0);
   expect(id).not.toBeNull();
   expect(store.panes().some((p) => p.id === id)).toBe(true);
-  expect(mock.callsOf("tabCreate")).toHaveLength(0);
+  expect(store.projectPanes().some((p) => p.id === id)).toBe(true);
 
   await store.paneClose(id!);
   expect(mock.callsOf("paneClose")[0]).toEqual([id]);
   expect(store.panes().some((p) => p.id === id)).toBe(false);
 
-  // A host without pane_split: a "shell" tab (tab_create takes no project) in the same root.
-  mock.tools = mock.tools.filter((t) => t !== "pane_split");
+  // A host without tab_create: pane_split, stacked under a pane of the project (keeps its width).
+  mock.tools = mock.tools.filter((t) => t !== "tab_create");
   await store.refreshHost();
-  await until(() => !store.supports("pane_split"));
+  await until(() => !store.supports("tab_create"));
   const id2 = await store.newShell();
-  expect(mock.callsOf("tabCreate")[0].slice(0, 2)).toEqual(["shell", root]);
-  expect(mock.callsOf("paneSplit")).toHaveLength(1);
+  const [from, cwd, dir] = mock.callsOf("paneSplit")[0] as [string, string, string];
+  expect(cwd).toBe(root);
+  expect(dir).toBe("down");
+  expect(store.panes().find((p) => p.id === from)?.kind).not.toBe("board");
   expect(store.panes().some((p) => p.id === id2)).toBe(true);
+  store.stop();
+});
+
+test("New shell for a project in another candi session: pane_split of its widest pane, down", async () => {
+  const { mock, store } = await connected();
+  const remote = (id: string, tab: string, name: string, focused: boolean) => ({
+    id: `remote/${id}`,
+    session: "remote",
+    qualified_id: `remote/${id}`,
+    workspace: "w1",
+    tab,
+    title: name,
+    focused,
+    kind: "agent",
+    project: "app",
+    agent: { name, role: "worker", status: "idle", project: "app" },
+  });
+  // Two panes side by side in t1 (the focused one among them), one alone in t2.
+  mock.data.panes = [remote("w1:p1", "w1:t1", "lead", true), remote("w1:p2", "w1:t1", "worker-1", false), remote("w1:p3", "w1:t2", "worker-2", false)];
+  store.applyEvents([{ type: "pane", action: "created", pane: "remote/w1:p3" } as never]);
+  await until(() => store.panes().every((p) => p.session === "remote"));
+  const id = await store.newShell();
+  expect(mock.callsOf("tabCreate")).toHaveLength(0);
+  expect(mock.callsOf("paneSplit")[0]).toEqual(["remote/w1:p3", store.projects()[0].path, "down"]);
+  expect(id).toMatch(/^remote\//);
+  store.stop();
 });
 
 test("New shell on a 0.51 host: candi's pane_info / tab_created replies give the qualified id, and the shell opens", async () => {
@@ -1081,20 +1109,72 @@ test("New shell on a 0.51 host: candi's pane_info / tab_created replies give the
   const opened: NavItem[] = [];
   const shell = { open: (item: NavItem) => opened.push(item) } as unknown as ShellApi;
 
-  await openNewShell({ store, shell });
-  expect(mock.callsOf("paneSplit")[0]).toEqual(["main/w1:p1", DESKTOP]);
-  expect(opened).toHaveLength(1);
-  expect(opened[0]).toMatchObject({ kind: "agent", pane: "main/w1:p2", name: "shell" });
-  expect(store.panes().some((p) => p.id === "main/w1:p2")).toBe(true);
-
-  // Without pane_split: tab_create, whose root_pane is the new shell (the operator's own session).
-  mock.tools = mock.tools.filter((t) => t !== "pane_split");
-  await store.refreshHost();
-  await until(() => !store.supports("pane_split"));
-  expect(await store.newShell()).toBe("main/w1:p3");
+  // The project runs in the own session: tab_create, whose root_pane is the new shell.
   await openNewShell({ store, shell });
   expect(mock.callsOf("tabCreate")[0]).toEqual(["shell", DESKTOP]);
-  expect(opened.at(-1)).toMatchObject({ kind: "agent", pane: "main/w1:p3" });
+  expect(opened).toHaveLength(1);
+  expect(opened[0]).toMatchObject({ kind: "agent", pane: "main/w1:p3", name: "shell 1" });
+  expect(store.panes().some((p) => p.id === "main/w1:p3")).toBe(true);
+
+  // Without tab_create: pane_split from the project's pane (a bare id in the reply, qualified here).
+  mock.tools = mock.tools.filter((t) => t !== "tab_create");
+  await store.refreshHost();
+  await until(() => !store.supports("tab_create"));
+  await openNewShell({ store, shell });
+  expect(mock.callsOf("paneSplit")[0]).toEqual(["main/w1:p1", DESKTOP]);
+  expect(opened.at(-1)).toMatchObject({ kind: "agent", pane: "main/w1:p2" });
+  expect(store.panes().some((p) => p.id === "main/w1:p2")).toBe(true);
+  store.stop();
+});
+
+test("A candi-confirm refusal the view explains raises no error toast; other errors still do", async () => {
+  const { mock, store } = await connected();
+  const pane = store.panes()[0].id;
+  mock.failures.paneSend = "[confirm_nobody] pane_send denied: nobody attached to confirm (no candi client is attached to the operator's session)";
+  await store.paneSend(pane, "l", false, { refusalShown: true }).catch(() => undefined);
+  expect(store.lastError()).toBeNull();
+  mock.failures.paneKeys = "[confirm_timeout] pane_keys denied: timed out after 120s waiting for the user's confirm in candi";
+  await store.paneKeys(pane, ["ctrl+c"], { refusalShown: true }).catch(() => undefined);
+  expect(store.lastError()).toBeNull();
+  // A caller that does not show it (the composer): the toast stays.
+  await store.paneSend(pane, "l", false).catch(() => undefined);
+  expect(store.lastError()).toContain("nobody attached");
+  store.clearError();
+  // Shown or not, another error is still a toast.
+  mock.failures.paneSend = "[failed] pane_send: the pane is gone";
+  await store.paneSend(pane, "l", false, { refusalShown: true }).catch(() => undefined);
+  expect(store.lastError()).toContain("the pane is gone");
+  store.clearError();
+  // Close shell: the dialog explains a refusal, so no toast either.
+  mock.failures.paneClose = "[confirm_nobody] pane_close denied: nobody attached to confirm";
+  await store.paneClose(pane).catch(() => undefined);
+  expect(store.lastError()).toBeNull();
+  store.stop();
+});
+
+test("events_history goes out with the project's root, never its name (connect by name)", async () => {
+  const mock = new MockBackend();
+  mock.data.taskLedger = [{ task: "login-form", claimed_at: 1, claimed_by: "a2", done_at: null, commit: null }];
+  const scopes: (string | null | undefined)[] = [];
+  const ledger = mock.taskLedger.bind(mock);
+  mock.taskLedger = () => {
+    scopes.push(mock.connState().project);
+    return ledger();
+  };
+  // As on the real host: the project list comes after the first team_status.
+  const list = mock.projects.bind(mock);
+  mock.projects = async () => {
+    await new Promise((r) => setTimeout(r, 150));
+    return list();
+  };
+  const store = createStore(mock, FAST);
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", "app");
+  await until(() => store.online() && store.board() !== null && scopes.length > 0);
+  await until(() => "login-form" in store.taskLedger());
+  expect(scopes.length).toBeGreaterThan(0);
+  expect(scopes.every((s) => s === "/home/me/code/app")).toBe(true);
   store.stop();
 });
 

@@ -9,7 +9,7 @@ import { MockBackend, setStore, v4Data } from "../../store";
 import { keymap } from "../../shell/menu";
 import { Button } from "../../ui";
 import { itemKey, type NavItem, type ShellApi } from "../types";
-import { createOverlayController, ItemContextMenu, Overlays } from "./index";
+import { createOverlayController, ItemContextMenu, Overlays, shellName } from "./index";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 50, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 50 };
 const mock = new MockBackend(v4Data());
@@ -55,7 +55,7 @@ const worker1: NavItem = { kind: "agent", name: "worker-1", pane: "w1:p2", proje
 /** The newest plain shell pane (New shell adds one): its row has the shell context menu. */
 const shellItem = (): (NavItem & { kind: "agent" }) | null => {
   const p = store.panes().filter((x) => x.kind === "shell").at(-1);
-  return p ? { kind: "agent", name: p.title ?? p.id, pane: p.id, project: "app", machine: "devbox" } : null;
+  return p ? { kind: "agent", name: shellName(store, p.id), pane: p.id, project: "app", machine: "devbox" } : null;
 };
 
 mount(() => (
@@ -74,6 +74,17 @@ mount(() => (
             onPress={() => {
               if (mock.failures.paneClose) delete mock.failures.paneClose;
               else mock.failures.paneClose = "[confirm_nobody] pane_close denied: nobody attached to confirm (no candi client is attached to the operator's session)";
+            }}
+          />
+          <Button
+            testID="btn-foreign-pane"
+            label="Other project's panes"
+            onPress={() => {
+              // Another project's viewer panes in another session (as tarsius new-test on a real host).
+              for (const [id, title] of [["other/w9:p1", "files"], ["other/w9:p2", "git"]]) {
+                mock.data.panes.push({ id, session: "other", qualified_id: id, workspace: "w9", tab: "w9:t1", title, cwd: "/home/me/other/new-test", focused: false, kind: "shell", project: "/home/me/other/new-test" });
+              }
+              store.applyEvents([{ type: "pane", action: "created", pane: "other/w9:p2" } as never]);
             }}
           />
         </View>

@@ -99,6 +99,9 @@ export function createPaneController(store: Store, item: () => NavItem) {
   });
 
   const ignore = () => {}; // errors reach store.lastError (shown as a shell error toast)
+  /** Typing goes through `serial`: a candi-confirm refusal shows in the frame's banner
+   * (`refused`), so the store raises no toast for it too (checked on a real host: both showed). */
+  const SHOWN = { refusalShown: true };
   let buffer = "";
   let timer: number | undefined;
   /** Calls go out one after another, so text and keys reach the pane in the order typed. */
@@ -139,8 +142,8 @@ export function createPaneController(store: Store, item: () => NavItem) {
     buffer = "";
     if (!p) return;
     const id = p.id;
-    if (t) serial(() => store.paneSend(id, t, enter));
-    else if (enter) serial(() => store.paneKeys(id, ["enter"]));
+    if (t) serial(() => store.paneSend(id, t, enter, SHOWN));
+    else if (enter) serial(() => store.paneKeys(id, ["enter"], SHOWN));
   }
 
   function setFocused(on: boolean): void {
@@ -178,7 +181,7 @@ export function createPaneController(store: Store, item: () => NavItem) {
           }
           lastEsc = now;
         }
-        serial(() => store.paneKeys(id, [s.key]));
+        serial(() => store.paneKeys(id, [s.key], SHOWN));
       }
     }
   }
@@ -218,7 +221,10 @@ export function createPaneController(store: Store, item: () => NavItem) {
     /** A paste: literal text, not followed by Enter; multi-line goes bracketed (`pasteText`). */
     typeText: (t: string) => {
       const p = pane();
-      if (p && t && store.canAct() && !refused()) store.paneSend(p.id, pasteText(t), false).catch(ignore);
+      if (p && t && store.canAct() && !refused()) {
+        const id = p.id;
+        serial(() => store.paneSend(id, pasteText(t), false, SHOWN));
+      }
     },
     esc: () => {
       const p = pane();

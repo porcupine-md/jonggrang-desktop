@@ -169,6 +169,16 @@ export function hostConfirmOf(raw: Partial<PendingConfirm> | Record<string, unkn
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /** Whether `ref` is a root path (not a project name). */
+/**
+ * Whether `e` is the host refusing an action for want of the user's candi confirm (control
+ * mode: `confirm_nobody` / `confirm_timeout` / `confirm_denied`), matched on the code or, when
+ * the code is lost, on the host's words.
+ */
+export function isConfirmRefusal(e: unknown): boolean {
+  const raw = e instanceof Error ? e.message : String(e ?? "");
+  return /^\[?confirm_(nobody|timeout|denied)\b/.test(raw.trim()) || /nobody attached to confirm|waiting for the user's confirm|denied by the user/i.test(raw);
+}
+
 const isPath = (ref: string) => ref.startsWith("/") || ref.startsWith("~") || /^[A-Za-z]:[\\/]/.test(ref);
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -358,6 +368,10 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     const want = scopeOf(currentProject());
     if (want !== sentScope) {
       scope(currentProject());
+      if (online() && ledgerScopeReady()) {
+        ledgerStale = false;
+        void refreshTaskLedger(projectKey(currentProject()));
+      }
       // Only a repeated name was refused (project_ambiguous): read that board again now.
       const repeated = projects().filter((x) => x.name === currentProject()).length > 1;
       if (repeated && online()) await refreshTeam().catch(background);
@@ -536,6 +550,9 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   }
 
   const projectKey = (p: string | null | undefined) => p ?? "";
+  /** Whether the scope the host holds can serve events_history: a root, no project, or a name the
+   * (loaded) project list does not know. */
+  const ledgerScopeReady = (): boolean => !sentScope || isPath(sentScope) || (projects().length > 0 && !projects().some((p) => p.name === sentScope));
 
   function markLoaded(project: string): void {
     if (!loadedStatus()[project]) loadedStatus.set({ ...loadedStatus(), [project]: true });
@@ -602,7 +619,9 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       learnFromBoard(project, b);
       teamRefreshed();
     });
-    if (ledgerFor !== project || ledgerStale) {
+    // events_history takes the project's root: a name still unresolved (connect before the
+    // project list) fails on a real host ("candi is not running"). refreshProjects reads it then.
+    if ((ledgerFor !== project || ledgerStale) && ledgerScopeReady()) {
       ledgerStale = false;
       void refreshTaskLedger(project);
     }
@@ -1240,8 +1259,9 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
 
   // --- actions ---
 
-  /** Runs an action, tracking it in `pending`; errors go to `lastError` and reject. */
-  async function act<T>(name: string, fn: () => Promise<T>): Promise<T> {
+  /** Runs an action, tracking it in `pending`; errors go to `lastError` (the error toast) and
+   * reject. `explained`: errors the calling view shows itself (in its own words) skip the toast. */
+  async function act<T>(name: string, fn: () => Promise<T>, explained?: (e: unknown) => boolean): Promise<T> {
     if (!canAct()) {
       const e = new Error(online() ? "read-only: actions are disabled" : "not connected");
       fail(e);
@@ -1251,8 +1271,9 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     try {
       return await fn();
     } catch (e) {
+      if (explained?.(e)) throw e;
       fail(e);
-      if (lastError() === message(e)) lastRetry.set(() => act(name, fn));
+      if (lastError() === message(e)) lastRetry.set(() => act(name, fn, explained));
       throw e;
     } finally {
       pending.set(pending().filter((p) => p !== name));
@@ -1261,14 +1282,21 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
 
   /** The open project's panes (board panes left out), focused first: where a new shell splits from. */
   function openProjectPanes(): Pane[] {
-    const open = openProject();
-    const name = currentProject();
+    const mine = projectPanes();
+    return [...mine.filter((p) => p.focused), ...mine.filter((p) => !p.focused)];
+  }
+  /** The open project's panes (board panes left out) in pane list order: by its root and candi
+   * session when the project list knows it, else by name. */
+  function projectPanes(): Pane[] {
+    // Connected with no project named: the project the board is for (as the sidebar shows it).
+    const open = openProject() ?? findProject(projects(), board()?.project);
+    const name = currentProject() ?? open?.name ?? null;
     const mine = panes().filter((p) => {
       if (p.kind === "board") return false;
       if (open) return projectOfPane(projects(), p, session())?.path === open.path;
       return !!name && (p.agent?.project === name || p.project === name);
     });
-    return [...mine.filter((p) => p.focused), ...mine.filter((p) => !p.focused)];
+    return mine;
   }
   /**
    * The pane id a pane_split / tab_create reply names, keyed as the store keys panes. The host
@@ -1291,18 +1319,58 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     const src = from?.includes("/") ? from.slice(0, from.indexOf("/")) : null;
     return src ? qualifyPane(raw, src) : qid(raw);
   }
+  /** How much of its tab's width `p` has (0..1): from the tab's layout when it is loaded, else
+   * an even share of the tab's panes (a guess: layouts of other sessions cannot be read). */
+  function widthShare(p: Pane): number {
+    const l = p.tab ? layouts()[p.tab] : undefined;
+    const walk = (n: LayoutNode, w: number): number | null => {
+      if (n.type === "pane") return n.pane === p.id ? w : null;
+      const kids = n.children ?? [];
+      const r = Math.min(0.9, Math.max(0.1, n.ratio ?? 0.5));
+      for (let i = 0; i < kids.length; i++) {
+        const share = n.direction === "right" ? (kids.length === 2 ? (i === 0 ? r : 1 - r) : 1 / kids.length) : 1;
+        const hit = walk(kids[i], w * share);
+        if (hit !== null) return hit;
+      }
+      return null;
+    };
+    const fromLayout = l ? walk(l.root, 1) : null;
+    if (fromLayout !== null) return fromLayout;
+    const inTab = p.tab ? panes().filter((x) => x.tab === p.tab && x.session === p.session).length : 1;
+    return 1 / Math.max(1, inTab);
+  }
   /**
-   * "New shell": a plain shell in the open project's candi space, cwd = the project root.
-   * pane_split from one of the project's panes (it names the project's session); tab_create
-   * (label "shell") only when the project has no pane here: it takes no project or session and
-   * lands in the operator's own session. Resolves with the new pane's id (null when the reply
-   * names none) after the pane list is re-read.
+   * "New shell": a plain shell in the open project's candi space, cwd = the project root, with a
+   * usable width (checked on a real host: splitting the focused pane again and again left a
+   * ~30-column shell).
+   * - The project's panes live in the operator's own session: tab_create (label "shell") in the
+   *   project's workspace, a whole tab wide.
+   * - Another session (tab_create cannot reach it): pane_split of the project's widest pane,
+   *   stacked below it ("down") so the shell keeps that width.
+   * - The project has no pane here: tab_create with no workspace (the operator's own session).
+   * Resolves with the new pane's id (null when the reply names none) after the pane list is re-read.
    */
   async function newShell(): Promise<string | null> {
-    const root = openProject()?.path ?? currentRoot() ?? scopeOf(currentProject());
+    const root = openProject()?.path ?? currentRoot() ?? scopeOf(currentProject()) ?? findProject(projects(), board()?.project)?.path;
     const cwd = root && isPath(root) ? root : undefined;
-    const from = supports("pane_split") ? (openProjectPanes()[0]?.id ?? null) : null;
-    const reply = await act("newShell", () => (from ? backend.paneSplit(from, cwd) : backend.tabCreate("shell", cwd)));
+    const mine = openProjectPanes();
+    const own = (p: Pane) => !p.session || !session() || p.session === session();
+    const canTab = supports("tab_create");
+    const canSplit = supports("pane_split");
+    let from: string | null = null;
+    let reply: unknown;
+    if (mine.length > 0 && canTab && (own(mine[0]) || !canSplit)) {
+      const ws = mine[0].workspace ?? undefined;
+      const bare = ws?.includes("/") ? ws.slice(ws.lastIndexOf("/") + 1) : ws;
+      reply = await act("newShell", () => backend.tabCreate("shell", cwd, own(mine[0]) ? bare : undefined));
+    } else if (mine.length > 0 && canSplit) {
+      // Widest first; the focused pane (first in `mine`) wins a tie.
+      const best = mine.reduce((a, b) => (widthShare(b) > widthShare(a) + 1e-6 ? b : a));
+      from = best.id;
+      reply = await act("newShell", () => backend.paneSplit(best.id, cwd, "down"));
+    } else {
+      reply = await act("newShell", () => backend.tabCreate("shell", cwd));
+    }
     const id = newPaneOf(reply, from);
     await refreshPanes().catch(background);
     return id;
@@ -1313,7 +1381,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
    * nobody attached) rejects and the pane stays.
    */
   async function paneClose(pane: string): Promise<void> {
-    await act(`paneClose:${pane}`, () => backend.paneClose(pane));
+    // The Close shell dialog explains a refusal (closeShellSpec): no toast on top of it.
+    await act(`paneClose:${pane}`, () => backend.paneClose(pane), isConfirmRefusal);
     batch(() => {
       panes.set(panes().filter((p) => p.id !== pane));
       unread.set(unread().filter((id) => id !== pane));
@@ -1675,10 +1744,16 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     },
     reviewApprove: (t: string, note?: string) => act(`reviewApprove:${t}`, () => backend.reviewApprove(t, note)),
     reviewReject: (t: string, reason: string) => act(`reviewReject:${t}`, () => backend.reviewReject(t, reason)),
-    paneSend: (p: string, text: string, enter?: boolean) => act(`paneSend:${p}`, () => backend.paneSend(p, text, enter)),
-    paneKeys: (p: string, keys: string[]) => act(`paneKeys:${p}`, () => backend.paneKeys(p, keys)),
+    /** `opts.refusalShown`: the caller shows a candi-confirm refusal itself (the terminal's
+     * banner), so it raises no error toast. */
+    paneSend: (p: string, text: string, enter?: boolean, opts?: { refusalShown?: boolean }) =>
+      act(`paneSend:${p}`, () => backend.paneSend(p, text, enter), opts?.refusalShown ? isConfirmRefusal : undefined),
+    paneKeys: (p: string, keys: string[], opts?: { refusalShown?: boolean }) =>
+      act(`paneKeys:${p}`, () => backend.paneKeys(p, keys), opts?.refusalShown ? isConfirmRefusal : undefined),
     paneZoom: (p: string, m?: ZoomMode) => act(`paneZoom:${p}`, () => backend.paneZoom(p, m)),
     paneFocus: (p: string) => act(`paneFocus:${p}`, () => backend.paneFocus(p)),
+    /** The open project's panes (no board), by its root and session: never another project's. */
+    projectPanes,
     /** A plain shell in the open project (pane_split, else tab_create "shell"); resolves with its pane id. */
     newShell,
     /** pane_close, then the pane leaves the list (confirm first: it ends the shell). */

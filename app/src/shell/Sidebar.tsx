@@ -15,7 +15,7 @@ import { effect, Scroll, signal, Storage, Text, untracked, View, type JSX } from
 import { Button as BaseButton } from "nsh/base";
 import { liveAgents, type AgentState, type AgentView, type Machine, type Store } from "../store";
 import { itemKey, type NavItem, type OpenMode, type ShellApi } from "../screens";
-import { agentOrder, canNewShell, ItemContextMenu, newShellLabel, openNewShell } from "../screens/overlays";
+import { agentOrder, canNewShell, ItemContextMenu, newShellLabel, openNewShell, shellName, shellPanes, shellSubtitle } from "../screens/overlays";
 import { ConfirmDialog, type ConfirmSpec, HarnessIcon, Icon, type IconName, IconButton, Label, LetterAvatar, Pill, ProjectRow, SidebarRow, V3_RADIUS, type V3Tone } from "../ui";
 import { CountBadge } from "./CountBadge";
 import { SHORTCUTS, shortcutLabel } from "./menu";
@@ -29,7 +29,6 @@ import {
   middleTruncate,
   projectAgents,
   roleTask,
-  shellPanes,
   transportDetail,
 } from "./status";
 
@@ -267,6 +266,26 @@ function NavRow(props: { testID: string; label: string; icon: IconName; selected
   );
 }
 
+/** A shell row: `$`, "shell 1", then its terminal title (faint, truncated) so two shells in one
+ * folder still tell apart by name. */
+function ShellRow(props: { testID: string; name: string; subtitle: string | null; selected: boolean; onPress: () => void }) {
+  return (
+    <BaseButton
+      testID={props.testID}
+      accessibilityLabel={props.subtitle ? `${props.name}, ${props.subtitle}` : props.name}
+      selected={props.selected}
+      onPress={props.onPress}
+      class={`h-7 flex-row items-center gap-2 px-2 ${V3_RADIUS.row} ${props.selected ? "bg-raised" : "hover:bg-surface"}`}
+    >
+      <NavGlyph glyph="$" />
+      <Label testID={`${props.testID}-name`} tone={props.selected ? "strong" : "text"}>{props.name}</Label>
+      <If when={props.subtitle}>
+        <Label testID={`${props.testID}-title`} class="flex-1" size="sm" tone="faint" truncate>{props.subtitle!}</Label>
+      </If>
+    </BaseButton>
+  );
+}
+
 export function Sidebar(props: SidebarProps) {
   const store = props.store;
   const shellsOpen = signal(false);
@@ -377,7 +396,10 @@ export function Sidebar(props: SidebarProps) {
   const inbox: NavItem = { kind: "view", view: "inbox" };
   const board: NavItem = { kind: "view", view: "board" };
   const machinesView: NavItem = { kind: "view", view: "machines" };
-  const agentSelected = () => (props.selected ?? "").startsWith("agent:");
+  const shellItem = (pane: string): NavItem => agentItem(shellName(store, pane), pane);
+  /** The open tab is one of the project's shells: its row is highlighted, not "Agents". */
+  const shellSelected = () => shellPanes(store).some((p) => sel(shellItem(p.id)));
+  const agentSelected = () => (props.selected ?? "").startsWith("agent:") && !shellSelected();
   const openAgents = () => {
     if (props.openAgents) return props.openAgents();
     const first = agents()[0];
@@ -606,17 +628,17 @@ export function Sidebar(props: SidebarProps) {
                   </If>
                 </View>
                 <If when={shellsOpen()}>
-                  <Each of={shellPanes(store)}>
+                  <Each of={shellPanes(store)} key={(p) => p.id}>
                     {(s) =>
                       ctx(
                         `shell-${slug(s().id)}`,
-                        agentItem(s().title ?? s().id, s().id),
-                        <SidebarRow
+                        shellItem(s().id),
+                        <ShellRow
                           testID={`side-shell-${slug(s().id)}`}
-                          label={s().title ?? s().id}
-                          leading={<NavGlyph glyph="$" />}
-                          selected={sel(agentItem(s().title ?? s().id, s().id))}
-                          onPress={() => props.open(agentItem(s().title ?? s().id, s().id))}
+                          name={shellName(store, s().id)}
+                          subtitle={shellSubtitle(s())}
+                          selected={sel(shellItem(s().id))}
+                          onPress={() => props.open(shellItem(s().id))}
                         />,
                       )
                     }

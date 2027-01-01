@@ -178,12 +178,15 @@ test("a host that wants a candi confirm for shell typing: focus mode stops once,
   // The keys queued behind the refused call are dropped: at most the first call went out.
   await app.wait(100);
   expect((await calls(app)).split("|").filter(Boolean).length).toBe(1);
+  // The banner alone says it: no error toast with the host's raw text on top (real-host check).
+  expect(app.texts("id:last-error").join("")).toBe("no error");
   // Entering focus mode again clears it; dismiss clears it too.
   await app.press("id:frame-type");
   await app.waitFor("id:frame-typing");
   expect(app.shows("id:frame-refused")).toBe(false);
   await app.keyboard.press("ctrl+c");
   await app.waitFor("id:frame-refused");
+  expect(app.texts("id:last-error").join("")).toBe("no error");
   await app.press("id:frame-refused-close");
   await app.waitUntil(() => !app.shows("id:frame-refused"));
 });

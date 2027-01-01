@@ -4,9 +4,9 @@
 import { Clipboard } from "nsh";
 import { AlertDialog } from "nsh/base";
 import type { Store } from "../../store";
-import type { ConfirmSpec, MenuEntry } from "../../ui";
+import { parseError, type ConfirmSpec, type MenuEntry } from "../../ui";
 import type { NavItem, ShellApi } from "../types";
-import { projectName } from "./status";
+import { projectName, shellName } from "./status";
 
 export interface MenuContext {
   store: Store;
@@ -31,18 +31,40 @@ export async function openNewShell(ctx: MenuContext): Promise<void> {
   const { store, shell } = ctx;
   const pane = await store.newShell().catch(() => null);
   if (!pane) return;
-  const name = store.panes().find((p) => p.id === pane)?.title || "shell";
+  const name = shellName(store, pane);
   shell.open({ kind: "agent", name, pane, project: projectName(store), machine: store.conn().machine }, "pin");
 }
 
-/** The Close shell confirm: pane_close; a refusal stays in the dialog. */
+/**
+ * What the Close shell dialog says when the host refused pane_close for want of a candi confirm,
+ * in the app's words (the terminal's banner says the same for typing), or null for any other
+ * error. The host's own text ("pane_close denied: nobody attached to confirm (no candi client …")
+ * never shows.
+ */
+export function closeRefusal(e: unknown, pane: string | null | undefined): string | null {
+  const { code, raw } = parseError(e);
+  if (code === "confirm_nobody" || /nobody attached to confirm/i.test(raw)) {
+    const i = pane ? pane.lastIndexOf("/") : -1;
+    const attach = pane && i > 0 ? `run \`jonggrang attach --session ${pane.slice(0, i)}\`` : "run `jonggrang attach` in the project's folder";
+    return `Closing a shell needs your OK in candi on the host, and no candi is attached there. On the host ${attach}, then press Close shell again and press a (allow this kind) when candi asks.`;
+  }
+  if (code === "confirm_timeout" || /waiting for the user's confirm/i.test(raw)) return "Closing a shell needs your OK in candi on the host: nobody answered it in time.";
+  if (code === "confirm_denied" || /denied by the user/i.test(raw)) return "Closing this shell was denied on the host (candi confirm).";
+  return null;
+}
+
+/** The Close shell confirm: pane_close; a refusal stays in the dialog, in app wording. */
 export function closeShellSpec(store: Store, item: NavItem & { kind: "agent" }): ConfirmSpec {
   return {
     title: `Close ${item.name}?`,
     message: "Closes the shell pane on the host and ends what runs in it.",
     confirmLabel: "Close shell",
     destructive: true,
-    run: () => store.paneClose(item.pane!),
+    run: () =>
+      store.paneClose(item.pane!).catch((e: unknown) => {
+        const why = closeRefusal(e, item.pane);
+        throw why ? new Error(why) : e;
+      }),
   };
 }
 

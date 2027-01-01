@@ -254,18 +254,20 @@ test("agent context menu: open, split, inspect, actions", async () => {
   expect(log(app)).toContain("open view:board:app pin");
 });
 
-test("New shell on <machine>: palette splits a project pane in its root and opens the shell; Close Shell confirms, then pane_close", async () => {
+test("New shell on <machine>: palette opens a whole tab in the project's root and workspace and opens \"shell 1\"; Close Shell confirms, then pane_close", async () => {
   const app = await connected();
   await palette(app);
   await app.type("id:goto", "new shell");
   await app.waitFor("id:goto >> text:New shell on devbox");
   await app.press("id:goto >> text:New shell on devbox");
   await app.waitFor("id:goto", { state: "gone" });
-  await app.waitUntil(() => app.texts("id:calls").join("").includes("paneSplit"));
-  const split = app.texts("id:calls").join("\n");
-  expect(split).toMatch(/paneSplit\(\["w1:p\d+","\/[^"]+"/);
-  expect(split).not.toContain("tabCreate");
-  await app.waitUntil(() => /open agent:devbox:app:shell pin/.test(log(app)));
+  // The project runs in the own session: a new tab (full width), not a split of a split.
+  await app.waitUntil(() => app.texts("id:calls").join("").includes("tabCreate"));
+  const created = app.texts("id:calls").join("\n");
+  expect(created).toMatch(/tabCreate\(\["shell","\/[^"]+","w1"/);
+  expect(created).not.toContain("paneSplit");
+  // Named "shell 1", not its terminal title.
+  await app.waitUntil(() => /open agent:devbox:app:shell 1 pin/.test(log(app)));
 
   // The new shell's row: Close Shell… asks first; Cancel closes nothing.
   await app.waitFor("id:row-shell");
@@ -273,7 +275,7 @@ test("New shell on <machine>: palette splits a project pane in its root and open
   await app.waitFor("text:Close Shell…");
   await app.press("text:Close Shell…");
   await app.waitFor("id:shell-menu-confirm");
-  expect(app.texts("id:shell-menu-confirm").join(" ")).toContain("Close shell?");
+  expect(app.texts("id:shell-menu-confirm").join(" ")).toContain("Close shell 1?");
   await app.press("id:shell-menu-confirm-cancel");
   await app.waitFor("id:shell-menu-confirm", { state: "gone" });
   expect(app.texts("id:calls").join("")).not.toContain("paneClose");
@@ -285,9 +287,13 @@ test("New shell on <machine>: palette splits a project pane in its root and open
   await app.waitFor("id:shell-menu-confirm");
   await app.press("id:shell-menu-confirm-confirm");
   await app.waitFor("id:shell-menu-confirm-error");
+  // In the app's words (as the terminal's banner): what to run on the host, never the host's text.
   const refusal = app.texts("id:shell-menu-confirm-error").join(" ");
-  expect(refusal).toContain("Nobody on the host to confirm");
-  expect(refusal).not.toContain("[confirm_nobody]");
+  expect(refusal).toContain("Closing a shell needs your OK in candi on the host");
+  expect(refusal).toContain("jonggrang attach");
+  expect(refusal).not.toContain("confirm_nobody");
+  expect(refusal).not.toContain("pane_close denied");
+  expect(refusal).not.toContain("no candi client");
   expect(app.shows("id:row-shell")).toBe(true);
   await app.press("id:shell-menu-confirm-cancel");
   await app.waitFor("id:shell-menu-confirm", { state: "gone" });
@@ -301,6 +307,24 @@ test("New shell on <machine>: palette splits a project pane in its root and open
   await app.press("id:shell-menu-confirm-confirm");
   await app.waitFor("id:row-shell", { state: "gone" });
   expect(app.texts("id:calls").join("").match(/paneClose/g)).toHaveLength(2);
+});
+
+test("palette: the Agents section lists the open project's shells as \"shell N\", never another project's panes", async () => {
+  const app = await connected();
+  await palette(app);
+  await app.type("id:goto", "new shell");
+  await app.waitFor("id:goto >> text:New shell on devbox");
+  await app.press("id:goto >> text:New shell on devbox");
+  await app.waitFor("id:goto", { state: "gone" });
+  await app.waitUntil(() => /open agent:devbox:app:shell 1 pin/.test(log(app)));
+  // Another project's panes (another session) come into the host's pane list.
+  await app.press("id:btn-foreign-pane");
+  await palette(app);
+  await app.type("id:goto", "shell");
+  await app.waitFor("id:goto >> text:shell 1");
+  const t = paletteText(app);
+  expect(t).not.toContain("new-test");
+  expect(t).not.toContain("shell 2");
 });
 
 test("phone: palette is full screen and lists the same groups as on desktop", async () => {
