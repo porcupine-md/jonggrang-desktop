@@ -302,3 +302,56 @@ misfire. See `v6-FRICTION.md` F5 for the fix.
 | Serial queueing in general (gap 28) | C3–C5 cut the queue a lot | concurrent requests make a click independent of polls |
 
 **Suggested order:** C1 (S, the worst user-visible freeze), C3 + C4 (the serial queue), C5, then C6/C7.
+
+## 4. Re-check on jonggrang 0.52.0 (t8, 2027-01-01)
+
+**Stack.** Host jonggrang 0.52.0 (b312b4f, candi 0.9.5) over local stdio, which pushes events
+(`pushes_events=true`). App at `5c5490e` (sdk-052, its app side t7, and stable-e2e), no uncommitted files under `app/`.
+
+### Core flows: 14/14 pass
+`scripts/e2e-real/run.sh` (E2E_OUT in the scratchpad, so the shots aren't committed). Connect + open 9.9 s, goal → lead
+6.7 s, task in Kanban/List 11.4 s, live Conversation 8.5 s, approval card Allow once 15.0 s, plain question delivered
+2.3 s after Return, queued message delivered, Stop, drawer diff, Approve → done on the host, switch project and back,
+Inbox = host prompts, palette opens in 284 ms and filters in 234 ms, quit + relaunch goes straight into the project. The
+config folder was restored and its sha256 verified. The only note is the one the run already reported: after Stop
+interrupted worker-1 (3.1 s), the **host** kept reporting it `working` for 23 s or more, so the app showed Working and a
+Stop button. That is host state, not the app.
+
+### Event → UI latency (C2 method, split into its two parts)
+**Host part, real host.** A probe outside the repo (`jg_bridge` built against the same SDK revision, its own app and key
+folders for the measured runs) ran on a throwaway project started with
+`jonggrang up -s <own session> --lead claude:haiku --no-kickoff`. It subscribes to `task` events, then sends
+`task_add` 40 times at 300–900 ms intervals. The time runs from sending the call to the event's arrival in the bridge
+(`Remote::subscribe`, the same feed the native `next_events` uses on a pushing host), so it includes the host's own
+`task_add` work. Afterwards the team was stopped and the project forgotten and deleted.
+
+| host event → bridge (ms), n | p50 | p90 | max | sorted |
+|---|---|---|---|---|
+| 0.51 `events_wait` (§1, for comparison) | ≈300 (0–600 by phase) | ≈575 | 681 | |
+| 0.52 push (`events/subscribe`), 40 | **23** | **139** | 551 | 20×4, 21–26×29, 32, 42, 130, 139, 230, 391, 551 |
+| 0.52 `events_wait` long-poll, 20 | 40 | 146 | 436 | 35–48×13, 138–146×5, 436 |
+
+The ≈575 ms cadence is gone. The two slowest push samples (391, 551) are the host taking 373/535 ms to answer
+`task_add` itself: the event followed the answer by 16–18 ms. On 0.52 even the long-poll answers as soon as the event
+comes.
+
+**App part, headless.** `store.perf.test.tsx` C2 on `5c5490e`: delivery → board move **p50 55 / p90 56 ms** (the 50 ms
+`teamDebounceMs` plus the 2 ms `team_status`), the same as perf-store. Its mock still serves `events_wait` on the 0.51
+575 ms grid, so its "total" (p50 408 / p90 547 this run) no longer describes a 0.52 host. Only the app part carries
+over.
+
+**Total on 0.52** (host part + app part):
+
+| event | p50 | p90 | target <150 ms |
+|---|---|---|---|
+| ledger event with `data.delta` (patched in place, app ≤1 ms) | ≈24 | ≈140 | ✅ |
+| delta-less event (`team_status` after the 50 ms debounce) | ≈78 | ≈195 | ✅ p50; p90 over by ≈45 ms, and 2 of 40 over 400 ms from the host's own slow answer |
+
+**What it doesn't prove:** the host part was measured without a busy team (one idle haiku lead), and the app part
+headless, not end to end in a window. Neither the app's pixels nor xdotool were in the timed path. On a busy host the
+slow `task_add` answers (2 of 40 here) will be more common.
+
+**Follow-ups (proposed to the lead, not done here):**
+- Give the C2 perf test's mock a 0.52 push profile (events delivered at once), so its total asserts <150 ms.
+- On a pushing host, delta-less `task.*` events are the only ones waiting for the debounce. Patching them from the event,
+  or a shorter debounce, would bring their p90 under 150 ms.
