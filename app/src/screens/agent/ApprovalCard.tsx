@@ -35,14 +35,17 @@ export function answerButtons(n: NeedsInput): AnswerButton[] {
   return [...deny, ...rest.reverse()];
 }
 
-function shortLabel(label: string, n: NeedsInput): string {
-  const l = label.replace(/\s*\(.*?\)\s*$/, "").trim();
+export function shortLabel(label: string, n: NeedsInput): string {
+  // Claude writes "don’t" with a curly apostrophe and adds " · auto mode handles …" explanations.
+  const l = label.replace(/\s*\(.*?\)\s*$/, "").replace(/’/g, "'").split(" · ")[0].trim();
   if (n.kind !== "permission") return l;
   if (/^yes$/i.test(l)) return "Allow once";
   if (/session/i.test(l)) return "Allow for session";
-  const again = /don't ask again for (\S+)/i.exec(l);
-  if (again) return `Always allow ${again[1]}`;
+  const again = /don't ask again for:?\s+(.+?)(?:\s+commands)?(?:\s+in\s.*)?$/i.exec(l);
+  if (again) return `Always allow ${again[1].length > 28 ? `${again[1].slice(0, 27)}…` : again[1]}`;
   if (/don't ask again|always/i.test(l)) return "Always allow";
+  const mode = /^yes, and (switch to .+ mode)$/i.exec(l);
+  if (mode) return mode[1][0].toUpperCase() + mode[1].slice(1);
   return l;
 }
 

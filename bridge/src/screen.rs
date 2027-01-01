@@ -309,6 +309,25 @@ fn parse_option(t: &str) -> Option<(String, String, bool)> {
     Some((digits, label.to_string(), selected))
 }
 
+/// How many lines (1 or 2) above and including `at` continue a wrapped option, when the line
+/// right above them is an option; None when `at` is blank, a question, a hint or not such a line.
+fn wrapped_option_above(lines: &[String], at: usize) -> Option<usize> {
+    let cont = |t: &str| {
+        let t = t.trim();
+        !t.is_empty() && !t.ends_with('?') && !is_hint(t) && !is_rule(t) && parse_option(t).is_none()
+    };
+    if !cont(&lines[at]) {
+        return None;
+    }
+    if at >= 1 && parse_option(&lines[at - 1]).is_some() {
+        return Some(1);
+    }
+    if at >= 2 && cont(&lines[at - 1]) && parse_option(&lines[at - 2]).is_some() {
+        return Some(2);
+    }
+    None
+}
+
 /// A hint line under an option list (`Esc to cancel · Tab to amend`).
 fn is_hint(t: &str) -> bool {
     let l = t.trim().to_ascii_lowercase();
@@ -335,14 +354,25 @@ fn option_box(raw: &[&str], lines: &[String], end: usize) -> Option<NeedsInput> 
         }
     }
     let last_opt = i;
-    let mut opts = Vec::new();
+    let mut opts: Vec<(String, String, bool)> = Vec::new();
     while i > 0 {
         match parse_option(&lines[i - 1]) {
             Some(o) => {
                 opts.push(o);
                 i -= 1;
             }
-            None => break,
+            None => {
+                // A long option wraps (`2. Yes, and don't ask again for … in` / `/tmp/…`): up to
+                // two non-option lines between options continue the option above them.
+                let Some(n) = wrapped_option_above(lines, i - 1) else { break };
+                if opts.is_empty() {
+                    break;
+                }
+                let cont: Vec<&str> = lines[i - n..i].iter().map(|l| l.trim()).collect();
+                let (k, l, sel) = parse_option(&lines[i - n - 1]).expect("checked");
+                opts.push((k, format!("{l} {}", cont.join(" ")), sel));
+                i -= n + 1;
+            }
         }
     }
     if opts.len() < 2 {

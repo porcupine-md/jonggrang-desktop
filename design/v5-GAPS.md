@@ -388,3 +388,63 @@ Order: **C1 first** (icons and shared pills; the others use them). C2–C6 can t
 - Note: C2/C3/C4 read these fields with a fallback (show nothing when absent), so they needn't wait for C6.
 
 After C2–C6: a real-host screenshot round (Xvfb, REPORT.md method) against 01–09 to close this list.
+
+---
+
+## v5 real-host round (v5-realhost-check, jonggrang 0.50.0)
+
+Method: Xvfb `:147` 1440×900, `nsh run --port 8947`, isolated `XDG_DATA_HOME`, a throwaway team
+(`jonggrang up --ask`, session `v5rh`, lead haiku + worker-1 claude) torn down afterwards
+(`down`, `projects forget`). Shots: `design/previews/v5/*.png` (numbers = the v4 mockup they answer;
+11-* = the recipient picker). No other project's pane was typed into.
+
+### Flow checked on the real host
+| Step | Result |
+|---|---|
+| First run: logins (`harness_status`), jonggrang path, project picker | ✓ 07-first-run ("claude signed in", "0.50.0 · ~/.local/bin/jonggrang") |
+| Empty board, Kanban and List | ✓ 08-empty-board, 08-empty-board-list |
+| Trust-folder prompt answered in the Terminal tab (keys reach the pane) | ✓ 02-agent-terminal-trust |
+| Send to the viewed agent; reply and tool cards in Conversation (`agent_transcript`) | ✓ 01-agent-workspace, 01-transcript-failed-tool (red failed card) |
+| Permission prompt → approval card → Allow once | ✓ after the fixes below (01-agent-workspace-approval) |
+| Queue a message while busy (host prompt queue), chip, delivered after | ✓ 01-agent-workspace-queued |
+| Recipient picker → lead, "Sent to lead · View" toast, reply in the lead's Conversation | ≈ keyboard only (see bugs); 11-* |
+| Stop button shows while the target works (`agent_interrupt`) | ✓ shown; not pressed (the run ended first) |
+| Board with tasks, Kanban and List; task drawer | ✓ 04-board-kanban, 04-board-list, 05-task-drawer |
+| Inbox with a live permission item | ✓ 06-inbox |
+| Palette, shortcuts, split | not re-shot this round (context ran out) |
+
+### Fixed in this task
+- **Approval card on a real 0.50 host** (`store/agentModel.ts needsInputOfHost`): the host sends
+  `answer_keys` `1 2 3` for Claude's 4-row prompt (no `4. No`), so the card had no Deny. When the
+  parsed screen offers every host key plus more, its keys win.
+- **Deny could approve**: without a parsed screen, key `3` was labelled "No", but in Claude's 4-row
+  prompt 3 is "Yes, and switch to auto mode". Unparsed digit prompts now get an Esc "No (esc)" and no
+  unlabeled buttons.
+- The card's command was the host's generic "Claude needs your permission": it now comes from the
+  transcript's pending tool call (`pendingToolTarget`) when the screen has none. The sidebar line follows.
+- After answering, the agent read **Idle** while the approved command ran (host still says
+  needs_input until the next hook): an answered prompt now counts as working.
+- Button labels (`ApprovalCard.tsx shortLabel`): curly `don’t`, " · auto mode handles…" tails,
+  "Switch to auto mode", "Always allow <cmd>" (they overflowed the card before).
+- Parallel tool calls (3 × task_add then 3 results) left "Result" cards: a result now fills the
+  earliest open call of the trailing run.
+- `bridge/src/screen.rs option_box`: an option wrapped onto the next line (long "don't ask again for …
+  in /path") broke parsing; up to two continuation lines are joined (test `permission_box_wrapped_option`).
+
+### Open (for the lead)
+1. **Recipient menu rows ignore mouse clicks** (no hover either) under Xvfb; filter + ⏎ works. Needs a
+   look in `Recipient.tsx` / Composer layout (hit-testing of the menu above the composer), and Esc in the
+   composer doesn't close the menu. The toast's "View" did not navigate either.
+2. Trust-folder (`needs-trust`) shows "Needs you" but no card in Conversation, and Inbox / "Needs you · N"
+   don't count it.
+3. Transcript renders markdown raw (``` fences, `code` backticks) and `<task-notification>` as a "You" bubble.
+4. Error toasts for other projects: "candi is not running … sessions/send-e2e" (a stale session) and
+   "Project is ambiguous" at first run; two needs-you toasts stack on top of each other.
+5. Board "Needs you · 0" while the Inbox has 1 (it counts tasks only). Kanban card foot "1 file" clips
+   at the card edge. Drawer says "worker-1 wrote it" for a task the lead added.
+6. New Claude Bash prompt layout (dotted rules around the command): the parser's title is "This
+   command requires approval" and command is empty; the app falls back to the transcript. MCP prompts
+   show `$ jonggrang — Task Done Tool: (MCP)` with a `$`.
+7. Worker idle line says "Waiting for a task" (§8 wanted "Idle · no task"); key hint "⌘⏎" on Linux.
+8. Host gap: `needs_input.text` is a generic "Claude needs your permission" and `answer_keys` omits the
+   last row; the host could send the command and all keys (bridge/API_GAPS.txt).

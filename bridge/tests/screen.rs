@@ -320,3 +320,29 @@ fn key_aliases() {
         assert!(!is_valid_key(k), "{k}");
     }
 }
+
+/// Claude Code 2.x wraps a long option onto the next line (real host, v5-realhost-check): the
+/// options are still read, the wrapped tail joined to its option.
+#[test]
+fn permission_box_wrapped_option() {
+    let screen = [
+        "────────────────────────────────────────────────────────────",
+        " Tool use",
+        " jonggrang — Task Done Tool: (MCP)",
+        "",
+        " Do you want to proceed?",
+        " ❯ 1. Yes",
+        "   2. Yes, and don't ask again for jonggrang — Task Done commands in",
+        "   /tmp/scratch/rhproj",
+        "   3. No",
+        "",
+        " Esc to cancel · Tab to amend · ctrl+x r to report unwanted prompt",
+    ]
+    .join("\n");
+    let n = detect_needs_input(&screen, "claude").expect("wrapped option box");
+    assert_eq!(n.kind, NeedsInputKind::Permission);
+    let keys: Vec<&str> = n.options.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys, ["1", "2", "3"]);
+    assert_eq!(n.options[1].label, "Yes, and don't ask again for jonggrang — Task Done commands in /tmp/scratch/rhproj");
+    assert_eq!(n.options[2].label, "No");
+}

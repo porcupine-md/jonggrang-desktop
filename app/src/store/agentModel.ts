@@ -446,30 +446,55 @@ export interface ModelHost {
 }
 
 /** Default labels of answer keys when the screen does not name them. */
-const KEY_LABELS: Record<string, string> = { "1": "Yes", "2": "Yes, and don't ask again", "3": "No", y: "Yes", n: "No", Escape: "Cancel" };
+// No "3": No here. Claude Code's prompt has 3 or 4 rows and the host sends `1 2 3` for both, so a
+// 3 may be "Yes, and switch to auto mode". Unparsed digit prompts get an Escape "No" instead.
+const KEY_LABELS: Record<string, string> = { "1": "Yes", "2": "Yes, and don't ask again", y: "Yes", n: "No", Escape: "No (esc)" };
 
 /**
  * A 0.50 host's `needs_input` as the approval card's NeedsInput. Answer keys become the options
  * (labels from `parsed`, the prompt read off the screen, when it offers the same keys); no keys is
  * a free-form question.
  */
-export function needsInputOfHost(h: HostNeedsInput, parsed: NeedsInput | null = null): NeedsInput {
-  const keys = h.answer_keys ?? [];
+export function needsInputOfHost(h: HostNeedsInput, parsed: NeedsInput | null = null, pendingCommand: string | null = null): NeedsInput {
+  let keys = h.answer_keys ?? [];
+  // A real 0.50 host sends Claude's `1 2 3` without the `4. No` the screen shows: when the
+  // parsed prompt offers every host key, its keys win (so the card keeps its Deny).
+  const pk = parsed?.options.map((o) => o.key) ?? [];
+  if (keys.length && pk.length > keys.length && keys.every((k) => pk.includes(k))) keys = pk;
   const text = h.text ?? parsed?.question ?? "";
   if (keys.length === 0) {
     return { kind: "question", title: parsed?.title || "Question", question: text, options: [], raw_box: parsed?.raw_box ?? text };
   }
   const yesNo = keys.every((k) => k === "y" || k === "n");
-  const label = (k: string) => parsed?.options.find((o) => o.key === k)?.label ?? KEY_LABELS[k] ?? k;
+  const label = (k: string) => parsed?.options.find((o) => o.key === k)?.label ?? KEY_LABELS[k] ?? `Option ${k}`;
   return {
     kind: yesNo ? "yes_no" : "permission",
     title: parsed?.title || (yesNo ? "Confirm" : "Permission"),
     question: parsed?.question || text,
-    command: parsed?.command ?? (yesNo ? null : text),
+    // The host's text is a generic "Claude needs your permission": the command comes from the
+    // screen, else the transcript's pending tool call.
+    command: parsed?.command ?? pendingCommand ?? (yesNo ? null : text),
     reason: parsed?.reason ?? null,
-    options: keys.map((k) => ({ key: k, label: label(k) })),
+    options: [
+      // Keys with no label from the screen or KEY_LABELS are left out (no blind "Option 3"
+      // button); the Terminal tab still shows the whole prompt.
+      ...keys.filter((k) => parsed?.options.some((o) => o.key === k) || k in KEY_LABELS).map((k) => ({ key: k, label: label(k) })),
+      // Without the screen's labels the digits can't be trusted to hold a "No": Esc denies.
+      ...(!yesNo && !parsed?.options.length && !keys.includes("Escape") ? [{ key: "Escape", label: KEY_LABELS.Escape }] : []),
+    ],
     raw_box: parsed?.raw_box ?? text,
   };
+}
+
+/** The target of the transcript's last tool call still waiting for its result (the command a
+ * permission prompt asks about), else null. */
+export function pendingToolTarget(items: readonly TranscriptItem[] | null | undefined): string | null {
+  for (let i = (items?.length ?? 0) - 1; i >= 0; i--) {
+    const it = items![i];
+    if (it.type === "activity" || it.type === "status") continue; // the permission_request line comes after the call
+    return it.type === "tool" && it.ok == null && it.target ? it.target : null;
+  }
+  return null;
 }
 
 /** One page of host transcript events as transcript items: a tool_result fills the tool_use
@@ -487,10 +512,19 @@ export function transcriptItemsOf(events: HostTranscriptEvent[], into: Transcrip
         into.push({ type: "tool", name: e.name || "Tool", target: e.input_summary ?? null, output: [], ok: null });
         break;
       case "tool_result": {
-        const last = into[into.length - 1];
         const output = (e.text || e.summary || "").split("\n").filter((l) => l !== "");
-        if (last && last.type === "tool" && last.ok == null) {
-          into[into.length - 1] = { ...last, output, ok: e.ok ?? null };
+        // Parallel calls (3 × task_add, then 3 results): a result fills the earliest call still
+        // open in the trailing run of tool cards, in call order (events carry no tool_use id).
+        let at = -1;
+        for (let i = into.length - 1; i >= 0; i--) {
+          const it = into[i];
+          if (it.type === "activity") continue;
+          if (it.type !== "tool") break;
+          if (it.ok == null && !it.output.length) at = i;
+        }
+        const last = at >= 0 ? into[at] : null;
+        if (last && last.type === "tool") {
+          into[at] = { ...last, output, ok: e.ok ?? null };
         } else {
           into.push({ type: "tool", name: e.name || "Result", target: null, output, ok: e.ok ?? null });
         }
@@ -692,11 +726,15 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       const parsed = paneId ? (ni[paneId] ?? null) : null;
       // 0.50: the host's state decides (the parsed screen only lends its labels); before the
       // first report (state null) and on older hosts, the parsed screen.
-      const hostState = f?.agent_state ? (a.state ?? null) : null;
+      const rawHostState = f?.agent_state ? (a.state ?? null) : null;
+      // The user answered the prompt: the host still says needs_input until the next hook, but
+      // the agent is running again (else it reads Idle while the approved command runs).
+      const answeredHere = rawHostState === "needs_input" && a.name in done && done[a.name] === (a.state_since ?? null);
+      const hostState = answeredHere ? "working" : rawHostState;
       let needs = parsed;
       if (hostState) {
-        const open = hostState === "needs_input" && !!a.needs_input && !(a.name in done && done[a.name] === (a.state_since ?? null));
-        needs = open ? needsInputOfHost(a.needs_input as HostNeedsInput, parsed) : null;
+        const open = hostState === "needs_input" && !!a.needs_input;
+        needs = open ? needsInputOfHost(a.needs_input as HostNeedsInput, parsed, pendingToolTarget(hostTx()[a.id]?.items)) : null;
       }
       const confirm = paneId ? (confirms.find((c) => c.pane === paneId) ?? null) : null;
       const appr = task ? q?.approvals.find((x) => x.task === task.id) : undefined;
