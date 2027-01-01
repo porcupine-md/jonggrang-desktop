@@ -108,6 +108,7 @@ test("desktop first run: this computer by default, no jonggrang → install fix;
   expect(app.shows("id:firstrun-recent-devbox")).toBe(true);
   expect(joined(app, "id:firstrun-recent-devbox-state")).toBe("offline");
   // Open app waits for the checks.
+  expect(app.enabled("id:firstrun-open")).toBe(false);
 
   // jonggrang appears; Re-check connects and every step goes green.
   await app.press("id:harness-local");

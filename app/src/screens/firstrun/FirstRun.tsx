@@ -210,7 +210,8 @@ export function FirstRun(props: FirstRunProps) {
       testID="screen-firstrun"
       class="flex-1 bg-background"
       onKeyDown={(e) => {
-        if (e.key === "Enter" && !e.modifiers.shift) open();
+        // The SSH and pairing forms take Enter themselves (connect / pair): never open the old host from there.
+        if (e.key === "Enter" && !e.modifiers.shift && !showSshForm() && !showPairing()) open();
       }}
     >
       <Scroll class="flex-1">
