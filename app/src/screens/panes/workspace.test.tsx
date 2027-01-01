@@ -1,0 +1,205 @@
+// v4 agent workspace (design/v4-SPEC.md §3.1-3.2) over MockBackend.v4():
+// header, conversation from the transcript, approval card keys, queued chip,
+// composer, right rail, Terminal tab with the prompt bar, split.
+import { expect, open, test } from "nsh/test";
+import { answerButtons, changedFiles, checksOf, mentionQuery, mentionsOf, shownItems, toolMeta } from "../agent";
+import type { NeedsInput, TranscriptItem } from "../../store";
+
+const ENTRY = "./workspace.entry.tsx";
+const DESK = { width: 1440, height: 900, platform: "linux" as const };
+type App = Awaited<ReturnType<typeof open>>;
+const calls = (app: App) => app.texts("id:calls").join("\n");
+const opened = (app: App) => app.texts("id:opened").join(" ");
+
+test("model: density, tool meta, mentions, diff stat, checks", () => {
+  const items: TranscriptItem[] = [
+    { type: "user", text: "go" },
+    { type: "tool", name: "jonggrang - task_next (MCP)", output: ["Claimed task login-form."] },
+    { type: "tool", name: "Read", target: "src/a.ts", output: [], lines: 212 },
+    { type: "tool", name: "Bash", target: "npm test", output: ["FAIL x", "Tests 6 failed | 18 passed"], exit_code: 1, elapsed: "4.1s" },
+    { type: "assistant", text: "done" },
+    { type: "status", text: "", working: true, elapsed: "63s" },
+  ];
+  const normal = shownItems(items, "normal");
+  expect(normal.map((s) => s.kind)).toEqual(["user", "divider", "tool", "tool", "assistant", "status"]);
+  const bash = normal[3];
+  expect(bash.kind === "tool" && bash.expanded && bash.failed).toBe(true);
+  // Summary drops the successful Read but keeps the failed Bash.
+  expect(shownItems(items, "summary").filter((s) => s.kind === "tool").length).toBe(1);
+  expect(toolMeta(items[3] as never)).toBe("exit 1 · 6 failed · 4.1s");
+  expect(toolMeta(items[2] as never)).toBe("212 lines");
+  expect(toolMeta({ type: "tool", name: "Edit", output: [], added: 24, removed: 6 })).toBe("+24 −6");
+  expect(mentionsOf("check @src/a.ts and @b.ts @src/a.ts")).toEqual(["src/a.ts", "b.ts"]);
+  expect(mentionQuery("look at @src/lo")).toBe("src/lo");
+  expect(mentionQuery("mail me@x")).toBe(null);
+  expect(changedFiles("diff --git a/x.ts b/x.ts\n--- a/x.ts\n+++ b/x.ts\n+a\n+b\n-c\ndiff --git a/y.ts b/y.ts\nnew file mode 100644\n+z\n")).toEqual([
+    { path: "x.ts", status: "M", added: 2, removed: 1 },
+    { path: "y.ts", status: "A", added: 1, removed: 0 },
+  ]);
+  expect(checksOf("review", true)).toEqual({ Leases: "ok", Gate: "failed", Review: "none", Commit: "none" });
+  expect(checksOf("approval", true).Review).toBe("pending");
+});
+
+test("approval buttons: Deny (esc) first, the first yes amber, exact keys", () => {
+  const n: NeedsInput = {
+    kind: "permission",
+    title: "Bash command",
+    question: "Do you want to proceed?",
+    command: "rm -rf target/",
+    options: [
+      { key: "1", label: "Yes" },
+      { key: "2", label: "Yes, and don't ask again for rm commands in /x" },
+      { key: "3", label: "No, and tell Claude what to do differently (esc)" },
+    ],
+    raw_box: "",
+  };
+  expect(answerButtons(n)).toEqual([
+    { key: "Escape", label: "Deny", hint: "esc", role: "deny" },
+    { key: "2", label: "Always allow rm", hint: "2", role: "other" },
+    { key: "1", label: "Allow once", hint: "1", role: "once" },
+  ]);
+});
+
+test("desktop: header, conversation from the transcript, approval card sends the exact key", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:agent-workspace");
+  expect(app.texts("id:workspace-name")).toContain("worker-1");
+  expect(app.texts("id:workspace-task").join(" ")).toContain("login-form");
+  await app.waitUntil(() => app.texts("id:workspace-status").join("").includes("Needs you"));
+  // The transcript: the user prompt, the claim divider, assistant text, the Bash card.
+  await app.waitFor("id:tx-user");
+  expect(app.shows("id:tx-divider")).toBe(true);
+  expect(app.shows("id:tx-assistant")).toBe(true);
+  // The permission box as the approval card.
+  await app.waitFor("id:approval-card");
+  expect(app.texts("id:approval-title").join("")).toBe("worker-1 wants to run a command");
+  expect(app.texts("id:approval-command").join("")).toContain("rm -rf target/ node_modules/.cache");
+  expect(app.shows("id:approval-raw")).toBe(false);
+  await app.press("id:approval-raw-toggle");
+  expect(app.shows("id:approval-raw")).toBe(true);
+  await app.press("id:approval-1");
+  await app.waitUntil(() => calls(app).includes('paneKeys["w1:p2",["1"]]'));
+  // The task chip opens the drawer.
+  await app.press("id:workspace-task");
+  expect(opened(app)).toContain("task:login-form::");
+});
+
+test("desktop: right rail with the task, checks, changed files, leases and lease requests", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:agent-rail");
+  expect(app.texts("id:rail-task-title").join("")).toBe("Login form");
+  await app.waitFor("id:rail-gate");
+  expect(app.texts("id:rail-gate").join(" ")).toContain("cd app && npm test");
+  expect(app.texts("id:rail-leases").join(" ")).toContain("src/login/**");
+  await app.press("id:hook-lease-request");
+  await app.waitFor("id:lease-request");
+  expect(app.texts("id:lease-request").join(" ")).toContain("worker-3");
+  await app.press("id:lease-release");
+  // worker-1 waits on a prompt box, so the ask is queued (sent once it is free).
+  await app.waitUntil(() => app.texts("id:queued-text").join("").includes("Release it with lease_release"));
+  await app.waitUntil(() => !app.shows("id:lease-request"));
+  // The rail toggles.
+  await app.press("id:workspace-rail");
+  expect(app.shows("id:agent-rail")).toBe(false);
+  await app.press("id:workspace-rail");
+  expect(app.shows("id:agent-rail")).toBe(true);
+});
+
+test("desktop: a failed gate offers Send failure to agent and Log", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.press("id:pick-worker-4");
+  await app.waitFor("id:rail-gate-failed");
+  expect(app.texts("id:rail-gate-failed").join(" ")).toContain("fail");
+  await app.press("id:rail-gate-log");
+  expect(opened(app)).toContain("task:billing:gate:");
+  await app.press("id:rail-send-failure");
+  await app.waitUntil(() => calls(app).includes('agentPrompt["worker-4","The gate of billing failed'));
+});
+
+test("desktop: busy agent queues the message as a chip; Edit, Remove, Send now; Stop sends esc", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.press("id:pick-worker-3");
+  await app.waitUntil(() => app.texts("id:workspace-status").join("").includes("Working"));
+  await app.waitFor("id:composer-stop");
+  await app.type("id:composer-input", "use the shared Checkbox");
+  await app.press("id:composer-send");
+  await app.waitFor("id:queued-chip");
+  expect(app.texts("id:queued-text").join("")).toContain("use the shared Checkbox");
+  expect(calls(app)).not.toContain("agentPrompt");
+  await app.press("id:queued-edit");
+  await app.waitUntil(() => !app.shows("id:queued-chip"));
+  await app.press("id:composer-send");
+  await app.waitFor("id:queued-chip");
+  await app.press("id:queued-send");
+  await app.waitUntil(() => calls(app).includes('agentPrompt["worker-3","use the shared Checkbox"'));
+  await app.press("id:composer-stop");
+  await app.waitUntil(() => calls(app).includes('paneKeys["w1:p4",["Escape"]]'));
+});
+
+test("desktop: @ picks a file as a chip; a refused prompt shows the error", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.press("id:pick-lead");
+  await app.waitFor("id:composer-input");
+  await app.type("id:composer-input", "look at @");
+  await app.waitFor("id:composer-picker");
+  const first = "package.json";
+  await app.waitFor(`id:composer-pick-${first}`);
+  await app.press(`id:composer-pick-${first}`);
+  await app.waitFor("id:composer-chips");
+  expect(app.texts("id:composer-chips").join("")).toContain(`@${first}`);
+  await app.press("id:hook-fail-prompt");
+  await app.press("id:composer-send");
+  await app.waitFor("id:composer-error");
+});
+
+test("desktop: only raw output shows the Live terminal notice; its link opens the Terminal tab", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.press("id:pick-lead");
+  await app.press("id:hook-raw");
+  await app.waitFor("id:live-terminal-notice");
+  await app.press("id:live-terminal-link");
+  await app.waitFor("id:workspace-terminal");
+  // Remembered per agent: worker-1 still opens on Conversation, lead on Terminal.
+  await app.press("id:pick-worker-1");
+  await app.waitFor("id:conversation");
+  await app.press("id:pick-lead");
+  await app.waitFor("id:workspace-terminal");
+});
+
+test("desktop: Terminal tab frames the live pane; the prompt bar sends keys; ⌘⏎ Type goes to the pane", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:tab-terminal");
+  await app.press("id:tab-terminal");
+  await app.waitFor("id:workspace-terminal");
+  expect(app.shows("id:pane")).toBe(true);
+  await app.waitFor("id:prompt-bar");
+  await app.press("id:prompt-bar-deny");
+  await app.waitUntil(() => calls(app).includes('paneKeys["w1:p2",["Escape"]]'));
+  await app.type("id:composer-input", "/compact");
+  await app.press("id:composer-type");
+  await app.waitUntil(() => calls(app).includes('paneSend["w1:p2","/compact",true]'));
+  await app.press("id:tab-conversation");
+  await app.waitFor("id:conversation");
+});
+
+test("desktop: split of two with a blue focus; maximise and close", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:workspace-split");
+  await app.press("id:workspace-split");
+  await app.press("label:worker-3");
+  await app.waitFor("id:split-status");
+  expect(app.texts("id:workspace-name")).toEqual(["worker-1", "worker-3"]);
+  expect(app.texts("id:split-team").join("")).toContain("working");
+  expect(app.shows("id:agent-rail")).toBe(false);
+  await app.press("id:split-close >> nth=1");
+  await app.waitUntil(() => !app.shows("id:split-status"));
+  expect(app.shows("id:agent-panel")).toBe(true);
+});
+
+test("desktop: read-only hides the composer and the approval card", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:approval-card");
+  await app.press("id:hook-readonly");
+  await app.waitUntil(() => !app.shows("id:composer"));
+  expect(app.shows("id:approval-card")).toBe(false);
+});

@@ -6,6 +6,7 @@ import type { ScreenProps, ShellApi } from "../types";
 import { AgentView } from "./AgentView";
 import { createPaneController } from "./controller";
 import { LivePane } from "./LivePane";
+import { Workspace } from "../agent";
 
 export { createPaneController, type PaneController } from "./controller";
 export { PaneView, plainTextSource, type PaneSource } from "./PaneView";
@@ -23,20 +24,38 @@ export interface PaneHostApi extends ShellApi {
   paneCollapsed?(): boolean;
   /** The host's pane id, for the header's tooltip. */
   paneId?: string;
+  /** Opens the v4 task drawer at a tab / file (the shell wires it when it has one). */
+  openTask?(id: string, opts?: { tab?: string; file?: string }): void;
 }
 
-/** Agent view: header, actions, live pane and composer (§4.5, §6.2). */
+/**
+ * Agent view. Desktop and tablet: the v4 workspace (conversation, terminal,
+ * rail, split; screens/agent). A pane of a host split (the shell passes
+ * `paneFocused`) keeps the one-line v3 AgentView. Mobile: the live pane (§6.2).
+ */
 export function AgentScreen(props: ScreenProps) {
-  const c = createPaneController(props.store, () => props.item);
-  cleanup(c.dispose);
+  const shell = props.shell as PaneHostApi;
+  const hostSplit = typeof shell.paneFocused === "function";
   return (
     <View testID="screen-panes" class="flex-1 flex-col bg-background">
       <If
         when={props.shell.layout() === "mobile"}
-        else={<AgentView store={props.store} shell={props.shell} item={props.item} c={c} />}
+        else={hostSplit ? <HostSplitPane {...props} /> : <Workspace store={props.store} shell={shell} item={props.item} />}
       >
-        <LivePane store={props.store} shell={props.shell} item={props.item} c={c} />
+        <MobilePane {...props} />
       </If>
     </View>
   );
+}
+
+function MobilePane(props: ScreenProps) {
+  const c = createPaneController(props.store, () => props.item);
+  cleanup(c.dispose);
+  return <LivePane store={props.store} shell={props.shell} item={props.item} c={c} />;
+}
+
+function HostSplitPane(props: ScreenProps) {
+  const c = createPaneController(props.store, () => props.item);
+  cleanup(c.dispose);
+  return <AgentView store={props.store} shell={props.shell} item={props.item} c={c} />;
 }

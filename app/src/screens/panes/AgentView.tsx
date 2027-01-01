@@ -34,6 +34,8 @@ export interface AgentViewProps {
   shell: PaneHostApi;
   item: NavItem;
   c: PaneController;
+  /** Inside the v4 workspace's Terminal tab: the workspace draws the composer and the prompt bar. */
+  framed?: boolean;
 }
 
 export function AgentView(props: AgentViewProps) {
@@ -119,7 +121,7 @@ export function AgentView(props: AgentViewProps) {
       if (p) void Clipboard.writeText(p.id);
     }
   };
-  const asking = () => !!c.confirm() && props.store.canAct();
+  const asking = () => !props.framed && !!c.confirm() && props.store.canAct();
   const status = () => v3Status(c.status());
 
   return (
@@ -202,7 +204,7 @@ export function AgentView(props: AgentViewProps) {
       </If>
 
       {/* Slim prompt line: Enter sends (agent_prompt, or pane_send + Enter for a shell). */}
-      <If when={canAct() && focused() && !collapsed()}>
+      <If when={!props.framed && canAct() && focused() && !collapsed()}>
         <View testID="composer" class="h-8 flex-row items-center gap-2 border-t border-hairline bg-surface px-3">
           <Text class="font-mono text-[13px] leading-[18px] text-faint">›</Text>
           <Input
@@ -218,7 +220,7 @@ export function AgentView(props: AgentViewProps) {
           </If>
         </View>
       </If>
-      <If when={sendError() && canAct() && focused() && !collapsed()}>
+      <If when={!props.framed && sendError() && canAct() && focused() && !collapsed()}>
         <Label testID="composer-error" class="bg-surface px-3 pb-1.5" size="sm" tone="red">{`✖ ${sendError()}`}</Label>
       </If>
 

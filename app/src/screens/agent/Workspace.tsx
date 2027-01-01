@@ -1,0 +1,343 @@
+// The v4 agent workspace (v4-SPEC §3.1-3.2; 01, 02, 03 PNGs): the default
+// desktop view of an agent. A 52 pt header (harness, name, role · harness,
+// task chip → drawer, status pill, Conversation | Terminal remembered per
+// agent, split, rail toggle, ⋯), the Conversation (transcript, approval card,
+// queued chip, composer) or the Terminal (the framed live pane, the
+// detected-prompt bar, the composer), and the right rail. A split shows two
+// agents side by side, each with its own header and a mini composer; the
+// focused one has a blue outline (⌘\ splits, ⌘⌥←/→ moves the focus).
+import { Clipboard, cleanup, computed, effect, type KeyEvent, signal, Text, untracked, View } from "nsh";
+import { Button as BaseButton } from "nsh/base";
+import type { AgentState, Store } from "../../store";
+import { ConfirmDialog, type ConfirmSpec, HarnessIcon, Label, Menu, type MenuEntry } from "../../ui";
+import type { NavItem } from "../types";
+import { AgentView } from "../panes/AgentView";
+import { createPaneController } from "../panes/controller";
+import { stopSpec } from "../panes/model";
+import { HeaderButton } from "../panes/PaneIcons";
+import { ApprovalCard, PromptBar } from "./ApprovalCard";
+import { Composer, QueuedChip } from "./Composer";
+import { type Density, density, railOpen, setTabOf, STATE_PILL, tabOf, type WorkspaceTab } from "./model";
+import { Rail } from "./Rail";
+import { TranscriptList } from "./Transcript";
+
+/** What the workspace needs from the shell. */
+export interface WorkspaceShell {
+  open(item: NavItem, mode?: "preview" | "pin" | "tab" | "split"): void;
+  inspect(item: NavItem | null): void;
+  /** Opens the task drawer (v4-task-drawer) at a tab / file; without it the inspector shows the agent. */
+  openTask?(id: string, opts?: { tab?: string; file?: string }): void;
+}
+
+export interface WorkspaceProps {
+  store: Store;
+  shell: WorkspaceShell;
+  item: NavItem;
+}
+
+const PILL_BOX: Record<string, string> = {
+  amber: "bg-tone-amber-bg text-tone-amber",
+  red: "bg-tone-red-bg text-tone-red",
+  blue: "bg-primary/20 text-tone-blue",
+  violet: "bg-tone-violet-bg text-tone-violet",
+  green: "bg-tone-green/20 text-tone-green",
+  neutral: "bg-raised text-muted-foreground",
+};
+
+/** The §2 status as a pill (glyph + colour). */
+export function StatePill(props: { state: AgentState; testID?: string }) {
+  const p = () => STATE_PILL[props.state];
+  const glyph = () => ({ "needs-you": "●", failed: "✖", blocked: "◆", working: "◐", idle: "○", done: "✓" })[props.state];
+  return (
+    <Text testID={props.testID} class={`rounded-[4px] px-1.5 text-[12px] leading-[18px] ${PILL_BOX[p().tone]}`}>{`${glyph()} ${p().label}`}</Text>
+  );
+}
+
+/** Conversation | Terminal segmented tabs. */
+function Segmented(props: { tab: WorkspaceTab; onTab: (t: WorkspaceTab) => void; compact?: boolean }) {
+  const seg = (id: WorkspaceTab, label: string) => (
+    <BaseButton
+      testID={`tab-${id}`}
+      accessibilityLabel={`${label} (${id === "conversation" ? "⌘J" : "⌘T"})`}
+      onPress={() => props.onTab(id)}
+      class={`rounded-md px-2.5 ${props.compact ? "h-6" : "h-7"} items-center justify-center ${props.tab === id ? "bg-raised" : "hover:bg-raised/50"}`}>
+      <Text class={`text-[13px] leading-[16px] ${props.tab === id ? "text-strong" : "text-muted-foreground"}`}>{label}</Text>
+    </BaseButton>
+  );
+  return (
+    <View testID="workspace-tabs" class="flex-row items-center gap-0.5 rounded-lg bg-surface p-0.5">
+      {seg("conversation", "Conversation")}
+      {seg("terminal", "Terminal")}
+    </View>
+  );
+}
+
+interface PanelProps extends WorkspaceProps {
+  /** Part of a split: compact header, mini composer, maximise / close. */
+  split?: boolean;
+  focused: boolean;
+  onFocus?: () => void;
+  onClose?: () => void;
+  onMaximize?: () => void;
+  /** Split with another agent (single panel only). */
+  onSplit?: (agent: string) => void;
+  /** Written by the panel: its key handler (the workspace forwards keys to the focused panel). */
+  keys?: { handle?: (e: KeyEvent) => boolean };
+}
+
+/** One agent: header, body and composer. */
+export function AgentPanel(props: PanelProps) {
+  const s = props.store;
+  const c = createPaneController(s, () => props.item);
+  cleanup(c.dispose);
+  const name = () => c.label();
+  const view = () => s.agentView(name());
+  const tab = () => tabOf(name());
+  const confirm = signal<ConfirmSpec | null>(null);
+  const editDraft = signal<string | null>(null);
+  const now = signal(Date.now());
+  const clock = setInterval(() => now.set(Date.now()), 15000);
+  cleanup(() => clearInterval(clock));
+
+  // Keep the scrollback polled for the transcript while this panel shows it.
+  // Keyed on the pane too: the first snapshot may know the agent before its pane.
+  const paneId = computed(() => view()?.pane ?? null);
+  effect(() => {
+    const n = name();
+    if (!n || !paneId() || tab() !== "conversation") return;
+    return untracked(() => s.watchTranscript(n));
+  });
+  effect(() => {
+    if (props.focused && name()) untracked(() => s.setFocusedAgent(name()));
+  });
+
+  const canAct = () => s.canAct() && !!c.pane();
+  const needs = () => (canAct() ? (view()?.needsInput ?? null) : null);
+  const busy = () => view()?.state === "working";
+  const task = () => view()?.task ?? c.task();
+  const queued = () => s.queue()[name()] ?? null;
+  const since = () => s.attention().find((x) => x.agent === name() && x.needsInput)?.since ?? null;
+  const harness = () => view()?.harness ?? c.agent()?.kind ?? "claude";
+  const summary = () => s.agents().find((a) => a.name === name()) as Record<string, unknown> | undefined;
+  const openTask = (id: string, opts?: { tab?: string; file?: string }) =>
+    props.shell.openTask ? props.shell.openTask(id, opts) : props.shell.inspect(props.item);
+  const answer = (key: string) => void s.approve(name(), key).catch((e) => s.lastError.set(String(e)));
+  const setTab = (t: WorkspaceTab) => setTabOf(name(), t);
+
+  const splitTargets = (): MenuEntry[] =>
+    s.agentViews()
+      .filter((v) => v.name !== name() && v.pane)
+      .map((v) => ({ id: v.name, label: v.name }));
+  const more = (): MenuEntry[] => {
+    const list: MenuEntry[] = (["summary", "normal", "verbose"] as Density[]).map((d) => ({
+      id: `density-${d}`,
+      label: d[0].toUpperCase() + d.slice(1),
+      checked: density() === d,
+    }));
+    if (canAct()) {
+      list.push({ id: "restart", label: "Restart Agent", separator: true }, { id: "stop", label: "Stop Agent…", destructive: true });
+      list.push({ id: "copy", label: "Copy Pane Id" });
+    }
+    return list;
+  };
+  const onMenu = (id: string) => {
+    if (id.startsWith("density-")) density.set(id.slice(8) as Density);
+    else if (id === "restart") c.restart();
+    else if (id === "stop") confirm.set(stopSpec(name(), task()?.id, c.stop));
+    else if (id === "copy") {
+      const p = c.pane();
+      if (p) void Clipboard.writeText(p.id);
+    }
+  };
+
+  if (props.keys)
+    props.keys.handle = (e) => {
+      const mod = e.modifiers.platform || e.modifiers.control;
+      if (mod && !e.modifiers.alt && (e.key === "j" || e.key === "J")) return setTab("conversation"), true;
+      if (mod && !e.modifiers.alt && (e.key === "t" || e.key === "T")) return setTab("terminal"), true;
+      if (e.key === "Escape" && needs()) {
+        const deny = needs()!.options.find((o) => /^no\b/i.test(o.label));
+        answer(deny && !/\(esc\)/i.test(deny.label) ? deny.key : "Escape");
+        return true;
+      }
+      return false;
+    };
+
+  const files = async (dir: string) => {
+    const l = await s.filesList({ path: dir || undefined, depth: 1, limit: 200 });
+    return l.entries.map((f) => (f.type === "dir" ? `${f.path}/` : f.path));
+  };
+
+  const composer = (terminal: boolean) => (
+    <If when={canAct()}>
+      <Composer
+        agent={name()}
+        harness={harness()}
+        busy={busy()}
+        terminal={terminal}
+        mini={props.split}
+        model={typeof summary()?.model === "string" ? (summary()!.model as string) : null}
+        contextUsed={c.agent()?.context_used ?? null}
+        tokens={(summary()?.usage as { tokens?: number } | undefined)?.tokens ?? null}
+        draft={editDraft}
+        onDraftTaken={() => editDraft.set(null)}
+        send={(t) => s.prompt(name(), t)}
+        typeToTerminal={(t) => s.typeToPane(name(), t)}
+        stop={() => void s.stopAgent(name()).catch(() => undefined)}
+        files={files}
+      />
+    </If>
+  );
+
+  return (
+    <View
+      testID={props.split ? "split-panel" : "agent-panel"}
+      onPress={props.onFocus}
+      class={`flex-1 flex-col bg-background ${props.split ? `rounded-lg border ${props.focused ? "border-tone-blue" : "border-hairline"}` : ""}`}>
+      {/* Header */}
+      <View testID="workspace-header" class={`${props.split ? "h-11" : "h-[52px]"} flex-row items-center gap-2.5 border-b border-hairline px-4`}>
+        <HarnessIcon testID="workspace-harness" harness={harness()} size={20} />
+        <Label testID="workspace-name" size="lg" tone="strong">{name()}</Label>
+        <If when={!props.split}>
+          <Label size="sm" tone="muted">{[view()?.role ?? c.agent()?.role, harness()].filter(Boolean).join(" · ")}</Label>
+        </If>
+        <If when={task()}>
+          <BaseButton
+            testID="workspace-task"
+            accessibilityLabel={`Task ${task()!.id}`}
+            onPress={() => openTask(task()!.id)}
+            class="shrink flex-row items-center gap-1.5 rounded-md bg-surface px-2 h-7 hover:bg-raised">
+            <Text class="font-mono text-[12.5px] leading-[16px] text-strong">{task()!.id}</Text>
+            <If when={!props.split}>
+              <Text class="text-[12.5px] leading-[16px] text-muted-foreground line-clamp-1">{task()!.title}</Text>
+            </If>
+          </BaseButton>
+        </If>
+        <If when={view()}>
+          <StatePill testID="workspace-status" state={view()!.state} />
+        </If>
+        <View class="flex-1" />
+        <Segmented tab={tab()} onTab={setTab} compact={props.split} />
+        <If when={!props.split}>
+          <If when={splitTargets().length > 0 && props.onSplit}>
+            <Menu
+              testID="workspace-split-menu"
+              trigger={<HeaderButton testID="workspace-split" icon="split" label="Split with… (⌘\\)" />}
+              items={splitTargets()}
+              onSelect={(id) => props.onSplit?.(id)}
+            />
+          </If>
+          <HeaderButton testID="workspace-rail" icon="grid" label={railOpen() ? "Hide the right rail" : "Show the right rail"} onPress={() => railOpen.set(!railOpen())} />
+          <Menu testID="workspace-menu" trigger={<HeaderButton testID="workspace-more" icon="more" label="More" />} items={more()} onSelect={onMenu} />
+        </If>
+        <If when={props.split}>
+          <HeaderButton testID="split-maximize" icon="zoom" label="Maximise" onPress={props.onMaximize} />
+          <BaseButton testID="split-close" accessibilityLabel="Close" onPress={props.onClose} class="h-6 w-6 items-center justify-center rounded-[4px] hover:bg-raised">
+            <Text class="text-[13px] leading-[16px] text-muted-foreground">✕</Text>
+          </BaseButton>
+        </If>
+      </View>
+
+      <View class="flex-1 flex-row">
+        <View class="flex-1 flex-col">
+          <If
+            when={tab() === "conversation"}
+            else={
+              <View testID="workspace-terminal" class="flex-1 flex-col gap-3 p-4">
+                <View class="flex-1 overflow-hidden rounded-lg border border-hairline">
+                  <AgentView store={s} shell={Object.assign({}, props.shell as object, { paneFocused: () => props.focused }) as never} item={props.item} c={c} framed />
+                </View>
+                <If when={needs()}>
+                  <PromptBar needs={needs()!} onAnswer={answer} />
+                </If>
+                {composer(true)}
+              </View>
+            }>
+            <TranscriptList items={s.transcript(name())} density={density()} agent={name()} onDiff={(f) => task() && openTask(task()!.id, { tab: "changes", file: f })} onOpenTerminal={() => setTab("terminal")} />
+            <View class="gap-2 px-6 pb-4">
+              <If when={needs()}>
+                <ApprovalCard agent={name()} needs={needs()!} since={since()} now={now()} onAnswer={answer} />
+              </If>
+              <If when={queued()}>
+                <QueuedChip
+                  agent={name()}
+                  queued={queued()!}
+                  canAct={canAct()}
+                  onEdit={() => {
+                    editDraft.set(queued()!.text);
+                    s.removeQueued(name());
+                  }}
+                  onRemove={() => s.removeQueued(name())}
+                  onSendNow={() => void s.sendQueuedNow(name())}
+                />
+              </If>
+              {composer(false)}
+            </View>
+          </If>
+        </View>
+        <If when={!props.split && railOpen()}>
+          <Rail store={s} agent={name()} task={task()} openTask={openTask} />
+        </If>
+      </View>
+      <ConfirmDialog spec={confirm()} onClose={() => confirm.set(null)} />
+    </View>
+  );
+}
+
+const nameOf = (i: NavItem | null) => (i && i.kind === "agent" ? i.name : "");
+
+/** The workspace: one agent, or a split of two (the second chosen by the user). */
+export function Workspace(props: WorkspaceProps) {
+  const s = props.store;
+  const second = signal<NavItem | null>(null);
+  const focus = signal<0 | 1>(0);
+  const keys: [{ handle?: (e: KeyEvent) => boolean }, { handle?: (e: KeyEvent) => boolean }] = [{}, {}];
+  const splitWith = (agent: string) => {
+    const base = props.item.kind === "agent" ? props.item : null;
+    second.set({ kind: "agent", name: agent, project: base?.project ?? null, machine: base?.machine ?? null });
+    focus.set(1);
+  };
+  const firstOther = () => s.agentViews().find((v) => v.pane && props.item.kind === "agent" && v.name !== props.item.name)?.name;
+  const onKeyDown = (e: KeyEvent) => {
+    const mod = e.modifiers.platform || e.modifiers.control;
+    if (mod && e.key === "\\") {
+      if (second()) second.set(null);
+      else if (firstOther()) splitWith(firstOther()!);
+      return;
+    }
+    if (mod && e.modifiers.alt && (e.key === "ArrowLeft" || e.key === "ArrowRight") && second()) {
+      focus.set(e.key === "ArrowLeft" ? 0 : 1);
+      return;
+    }
+    keys[second() ? focus() : 0].handle?.(e);
+  };
+  const team = () => {
+    const v = s.agentViews();
+    const n = (st: AgentState) => v.filter((x) => x.state === st).length;
+    return [`${n("working")} working`, `${n("needs-you")} needs you`, `${n("failed")} failed`, `${n("blocked")} blocked`].join(" · ");
+  };
+  const maximize = (i: 0 | 1) => {
+    if (i === 1 && second()) props.shell.open(second()!, "tab");
+    second.set(null);
+    focus.set(0);
+  };
+
+  return (
+    <View testID="agent-workspace" class="flex-1 flex-col bg-background" onKeyDown={onKeyDown}>
+      <If
+        when={second()}
+        else={<AgentPanel {...props} focused onSplit={splitWith} keys={keys[0]} />}>
+        <View testID="workspace-split" class="flex-1 flex-row gap-2 p-2">
+          <AgentPanel {...props} split focused={focus() === 0} onFocus={() => focus.set(0)} onClose={() => (second.set(null), focus.set(0))} onMaximize={() => maximize(0)} keys={keys[0]} />
+          <AgentPanel {...props} item={second()!} split focused={focus() === 1} onFocus={() => focus.set(1)} onClose={() => (second.set(null), focus.set(0))} onMaximize={() => maximize(1)} keys={keys[1]} />
+        </View>
+        <View testID="split-status" class="h-7 flex-row items-center gap-3 border-t border-hairline px-4">
+          <Label size="sm" tone="muted">{`Split · ${nameOf(props.item)} | ${nameOf(second())}`}</Label>
+          <Label size="sm" tone="faint">⌘\ split · ⌘⌥←→ move focus</Label>
+          <View class="flex-1" />
+          <Label testID="split-team" size="sm" tone="muted">{team()}</Label>
+        </View>
+      </If>
+    </View>
+  );
+}

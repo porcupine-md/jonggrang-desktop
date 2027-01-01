@@ -1,11 +1,11 @@
-// Test harness: AgentScreen over the mock store with a recording shell stub
+// Test harness: AgentScreen (as a host-split pane: the v3 AgentView) over the mock store with a recording shell stub
 // (panes.test.tsx). `mountPanes({ host047: true })` makes the mock refuse the
 // pane stream like a 0.47 host (panes047.entry.tsx).
 import { computed, mount, signal, Text, View, windowSize } from "nsh";
 import { Window } from "nsh/desktop";
 import { MockBackend, setStore } from "../../store";
-import type { NavItem, ShellApi } from "../types";
-import { AgentScreen } from "./index";
+import type { NavItem } from "../types";
+import { AgentScreen, type PaneHostApi } from "./index";
 import { CLAUDE_MENU, CLAUDE_TEXT } from "./fixtures";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 50, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 50 };
@@ -38,7 +38,10 @@ const layout = computed(() => {
   const w = windowSize().width;
   return w < 640 ? "mobile" : w < 1024 ? "tablet" : "desktop";
 });
-const shell: ShellApi = {
+// A focused pane of a host split: AgentScreen keeps the v3 AgentView there, which
+// these tests cover (the v4 workspace has its own entry: workspace.entry.tsx).
+const shell: PaneHostApi = {
+  paneFocused: () => true,
   open: (item: NavItem, mode?: string) => record(`open:${item.kind === "agent" ? item.name : item.kind}:${mode ?? ""}`),
   back: () => record("back"),
   layout: () => layout(),
