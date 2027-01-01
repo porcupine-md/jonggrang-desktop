@@ -11,8 +11,14 @@ M15sMB  v4 Agent Split     (x 3040, y 0)     -> previews/v4/03-agent-split.png
 sdkA1   v4 Board Kanban    (x 0, y 1000)     -> previews/v4/04-board-kanban.png
 V5uOlI  v4 Task Drawer     (x 1520, y 1000)  -> previews/v4/05-task-drawer.png
 
-NOT DRAWN YET (context ran out): Attention inbox, First run / connect, empty Board, Cmd+K palette and
-shortcut sheet. The spec (design/v4-SPEC.md) describes them; draw them at y 2000.
+Qjnow   v4 Attention Inbox (x 0, y 2000)     -> previews/v4/06-inbox.png
+nwaYY   v4 First Run       (x 1520, y 2000)  -> previews/v4/07-first-run.png
+quxo4   v4 Board Empty     (x 3040, y 2000)  -> previews/v4/08-empty-board.png
+jl8E5   v4 Palette         (x 0, y 3000)     -> previews/v4/09-palette.png
+yf3AW   v4 Shortcuts       (x 1520, y 3000)  -> previews/v4/10-shortcuts.png
+06, 08 and 10 are copies of sdkA1 (Board) with the Main content rebuilt; 09 is a copy of xAqQX with a
+Scrim (#0A0B0DB8) and the palette on top (absolute). In 06 the lead row says it asks a question (the
+inbox shows a few minutes after 04), so its Inbox count is 4.
 
 How these frames were built
 - Plain frames, not components (the v3 components are 300-wide rows; v4 rows are two lines).
@@ -21,4 +27,6 @@ How these frames were built
   this list if needed: G.t/fr/ic/pill/btn/kbd/harness/avatar/statusMark, SB(screen,sel) sidebar,
   HDR agent header, COMPOSER, MSG.divider/user/text/tool/agent, APPROVAL, SEC/CHECKS/FILEROW rail,
   TERM/PANE terminal, CARD kanban card.
+- Helpers for 06-10 are in one string LIB (T, F, IC, SP, KBD, BTN, PILL, HAR, DOT, MONO). Declare them
+  without const (top-level `X=(...)=>...`) so eval(LIB) makes them visible to the rest of the call.
 - Previews are TakeScreenshot "detail" blobs (Export writes on the Mac).

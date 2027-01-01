@@ -109,26 +109,53 @@ Red is used only for failed states and count badges. Harness colours: Claude #D9
   - **Reject with comments** (⇧⌘R): the comments become the reason.
   - **Approve** (⌘⏎).
 
-### 3.5 Attention inbox (not drawn yet)
-- A list grouped as Needs you (permission prompts, questions, lease requests), Reviews waiting, Failed gates,
-  and then Done (unread).
-- Each item: agent, task, the actual question or command (mono), age, and an inline action: the approval buttons,
-  Approve / Open review, Send failure to agent / Retry, Release / Keep.
-- J / K move through items, Enter opens the item, and ⌥⌘A jumps to the next needs-you item from anywhere.
-  "Mark done" clears an item.
+### 3.5 Attention inbox (06-inbox.png)
+- Header: `Inbox`, `n need you · m done unread`, segments All / Needs you / Reviews / Failed (with counts),
+  Mark all read.
+- Sections, in this order: **Needs you** (permission prompts, questions, and lease requests addressed to
+  the user), **Reviews waiting for you** (a lane the user holds, e.g. product), **Failed gates**, then
+  **Done · unread** as one-line rows.
+- Item card: harness icon, agent, verb ("wants to run a command", "asks you", "finished", "gate failed"),
+  the task chip (`id` mono + title), a kind pill and the age. Then the content:
+  - Permission: the raw command and reason in a mono block, Open agent, and the same buttons as the
+    approval card (Deny esc, Always allow `<cmd>` 3, Allow for session 2, Allow once 1 in amber).
+  - Question: the agent's question as text, a one-line reply field (⏎ sends it to that agent) and
+    quick-reply chips when the question offers choices.
+  - Review: gate ✓, commit, files and ±, which other lanes approved; Open review ⏎ and Approve ⌘⏎.
+  - Failed gate: the gate command and the failing lines of its output; Gate log, Retry (R) and
+    **Send failure to `<agent>`** (primary).
+- The focused item has the blue outline; failed items have a red border.
+- Key hint bar at the bottom: J / K move, ⏎ opens the item (agent workspace or drawer), E marks it done,
+  1 / 2 / 3 answer the focused prompt, and ⌥⌘A jumps to the next needs-you item from anywhere in the app.
+- The nav count (amber) is the number of open items in the first three sections. An item leaves on its
+  own when its cause ends (the prompt is answered in the terminal, the task leaves review).
 
-### 3.6 First run / connect, and the empty board (not drawn yet)
-- A centred "Connect a machine" card.
-- Choices: **Use this computer** / SSH (`user@host`) / Pair (QR, ticket or URI), plus recent machines.
-- A live checklist: reachable → jonggrang found (version) → project chosen → agent logins detected (claude, pi).
-  A failed step shows its fix command with a copy button, e.g. `jonggrang attach --remote host` (API gap 30).
-- Once connected with no tasks, the Board shows a centred box, "What should the team build?".
-  It is sent to the lead, with 3 suggested prompts. Each empty column explains itself in one line.
+### 3.6 First run / connect (07-first-run.png), and the empty board (08-empty-board.png)
+- No sidebar until a project is open. A centred 600-wide "Connect a machine" card under a one-line
+  explanation.
+- Choices as three tiles: **Use this computer** (local socket, selected by default) / SSH (`user@host`) /
+  Pair (QR, ticket or URI).
+- A live checklist that re-runs on focus and on Re-check:
+  reachable (transport, latency) → jonggrang found (version, path) → project chosen (the projects on that
+  machine with their agent counts, picked inline) → agent logins (per harness).
+  Each step is ✓ green, a blue spinner while running, ◯ not reached, or ⚠ amber / ✗ red with one line on
+  what it means and its **fix command** in a mono box with **Copy** and **Run in terminal**
+  (e.g. `jonggrang attach --remote host` for an SSH host, API gap 30; `pi` then `/login` for a harness).
+- Footer: Continue without `<harness>` when the failure is partial, and Open app ⏎.
+- **Recent** machines under the card: name, transport and projects, online/offline dot, last used.
+- Empty board: the columns stay, each with a count of 0 and one line on what lands there. A centred box,
+  **"What should the team build?"**: a multiline goal field addressed `to @lead` (@file works), Send to
+  lead ⏎, and three suggested starts (review the codebase, get the tests green, turn a roadmap file into
+  tasks). A foot line points at New task (N) and ⌘L. Idle agent rows say what they are waiting for.
 - While reconnecting, the last data stays, greyed, under a banner. Panels never go blank.
 
-### 3.7 Cmd+K palette and shortcut sheet (not drawn yet)
-- ⌘K finds agents, tasks, files and commands (New task, Approve, Split, Switch project).
-- ⌘/ opens the sheet of the shortcuts below.
+### 3.7 Cmd+K palette (09-palette.png) and shortcut sheet (10-shortcuts.png)
+- ⌘K: a 640-wide palette over a dark scrim. One query field; results grouped Commands, Agents, Tasks,
+  Files, with status pills and the shortcut for each command. The first result is selected.
+  Footer: ↑↓ move, ⏎ run, ⌘⏎ open in split, prefixes `>` commands, `@` agents, `#` tasks, and ⌘/.
+  Commands are contextual: "Approve rate-limit" appears because that review is waiting for the user.
+- ⌘/: the shortcut sheet, three columns: Navigate, Board / Agent, Split / Approvals, Inbox, Review.
+  It lists exactly the table in §4.
 
 ## 4. Keyboard
 
@@ -146,6 +173,9 @@ Red is used only for failed states and count badges. Harness colours: Claude #D9
 | N, / | new task, filter (Board) |
 | ⌘⏎, ⇧⌘R | approve, reject with comments (drawer) |
 | ⌘K, ⌘/ | palette, shortcut sheet |
+| J / K, E | inbox: move, mark done |
+| R | retry a failed gate (inbox, drawer) |
+| C | comment on the focused diff line (drawer) |
 
 OS notifications only for needs-you, failed and review-ready, and only when that agent is not focused.
 The dock badge shows the attention count.
@@ -172,6 +202,10 @@ The dock badge shows the attention count.
 | Terminal tab | `pane_stream` (iroh/lite) or `pane_read_with` polling (stdio, gap 27) |
 | Context meter, model | `agents` usage / model |
 | Memory in Overview | `memory_search` with the task paths |
+| Inbox items | needs-input state (**gap**, fallback below), `review_list`, `task_list` (failed gates), ledger deltas; reply = `agent_prompt` |
+| First run checklist | `host_info` (reachable, jonggrang version), `projects_list`, agent logins: **gap** (fallback: run `claude --version` / `pi --version` over the connection and report "unknown" for login) |
+| Empty board box | `agent_prompt` to the lead |
+| Palette | local index of `agents`, `task_list`, `git_status` files, plus the command list |
 
 ### API gaps (asked of jonggrang2) and the fallbacks until they exist
 - **agent_transcript** (structured turns from the harness session log: Claude Code JSONL, Codex sessions).
@@ -184,3 +218,6 @@ The dock badge shows the attention count.
 - **prompt queue** (queue a prompt until the agent is idle; list / edit / cancel it).
   Fallback: the app holds the queue per agent in memory and sends it with `agent_prompt` / `pane_send` when
   the state goes idle. The queue is lost if the app quits, and the chip says so.
+- **agent logins** (which harnesses are installed and signed in on a host), for the first-run checklist.
+  Fallback: run each harness's `--version` over the connection; show installed / not found, and
+  "login unknown" until the first agent of that harness starts or fails.
