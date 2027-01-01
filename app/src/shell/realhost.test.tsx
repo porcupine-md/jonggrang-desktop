@@ -3,7 +3,6 @@
 // for `project`. Regression tests for research-v4 "Lead's own real-host test" bugs 1 and 4.
 import { expect, test } from "nsh/test";
 import { createStore, realHostBackend, type Machine } from "../store";
-import { capChips, MAX_TAB_CHIPS, type Chip } from "./Desktop";
 import { sortProjects, transportTag } from "./Sidebar";
 import { projectAgents, projectHostTabs, shellPanes } from "./status";
 
@@ -83,16 +82,4 @@ test("machine rows: a small transport tag, no jargon", () => {
   expect(transportTag(m({ kind: "ssh" } as Partial<Machine>))).toBe("SSH");
   expect(transportTag(m({ transport: "lite" }))).toBe("LAN");
   expect(transportTag(m({ transport: "iroh" }))).toBe("Tunnel");
-});
-
-test("tab strip: chips are capped; the active one always shows; the rest overflow", () => {
-  const chips: Chip[] = Array.from({ length: 12 }, (_, i) => ({ kind: i < 3 ? "app" : "host", id: `c${i}` }));
-  const none = capChips(chips.slice(0, 4), MAX_TAB_CHIPS, () => false);
-  expect(none.hidden).toEqual([]);
-  const r = capChips(chips, MAX_TAB_CHIPS, (c) => c.id === "c10");
-  expect(r.shown).toHaveLength(MAX_TAB_CHIPS);
-  expect(r.shown[MAX_TAB_CHIPS - 1].id).toBe("c10");
-  expect(r.hidden.map((c) => c.id)).toEqual(["c7", "c8", "c9", "c11"]);
-  const first = capChips(chips, MAX_TAB_CHIPS, (c) => c.id === "c0");
-  expect(first.shown.map((c) => c.id)).toEqual(chips.slice(0, MAX_TAB_CHIPS).map((c) => c.id));
 });

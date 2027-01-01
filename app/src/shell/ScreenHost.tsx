@@ -13,6 +13,7 @@ import {
   type ShellApi,
   type ViewId,
 } from "../screens";
+import { openTaskDrawer, taskDrawerState } from "../screens/drawer";
 
 export interface ScreenHostProps {
   store: Store;
@@ -32,7 +33,14 @@ export function ScreenHost(props: ScreenHostProps) {
         <ActivityScreen store={props.store} shell={props.shell} item={props.item} />
       </If>
       <If when={view("board")}>
-        <BoardScreen store={props.store} shell={props.shell} item={props.item} />
+        {/* Desktop: a card opens the task drawer (mounted by the desktop shell); elsewhere the board's own detail. */}
+        <BoardScreen
+          store={props.store}
+          shell={props.shell}
+          item={props.item}
+          onOpenTask={props.shell.layout() === "desktop" ? openTaskDrawer : undefined}
+          openTaskId={() => taskDrawerState()?.id ?? null}
+        />
       </If>
       <If when={view("files")}>
         <FilesScreen store={props.store} shell={props.shell} item={props.item} />

@@ -34,6 +34,12 @@ const newTab = (item: NavItem, pinned: boolean): TabState => ({
 
 export type Nav = ReturnType<typeof createNav>;
 
+/**
+ * How nav shows an item: the screens' modes, plus `replace` (v4 desktop: one view at a time, no
+ * tab chips; the active tab's content becomes the item, so opens do not pile up hidden tabs).
+ */
+export type NavMode = OpenMode | "replace";
+
 export function createNav(initial: NavItem) {
   const first = newTab(initial, true);
   const tabs = signal<TabState[]>([first]);
@@ -52,12 +58,22 @@ export function createNav(initial: NavItem) {
     return t ? t.items[Math.min(t.focus, t.items.length - 1)] ?? null : null;
   });
 
+  /** Back / Forward show their item the way opens do: in place when the shell replaces. */
+  const replaces = signal(false);
+  const backMode = (): NavMode => (replaces() ? "replace" : "preview");
   const update = (id: string, fn: (t: TabState) => TabState) => tabs.set(tabs().map((t) => (t.id === id ? fn(t) : t)));
 
   /** Shows `item` without touching history. */
-  function show(item: NavItem, mode: OpenMode): void {
+  function show(item: NavItem, mode: NavMode): void {
     const key = itemKey(item);
     const cur = activeTab();
+    if (mode === "replace" && cur && !cur.host) {
+      // Already in the active tab's split: focus it there; else the tab shows only the item.
+      const inSplit = cur.items.findIndex((i) => itemKey(i) === key);
+      if (inSplit >= 0) update(cur.id, (t) => ({ ...t, focus: inSplit }));
+      else update(cur.id, (t) => ({ ...t, items: [item], focus: 0, pinned: true }));
+      return;
+    }
     if (mode === "split" && cur && !cur.host) {
       if (cur.items.some((i) => itemKey(i) === key)) return;
       if (cur.items.length >= MAX_SPLITS) return;
@@ -85,7 +101,7 @@ export function createNav(initial: NavItem) {
     });
   }
 
-  function open(item: NavItem, mode: OpenMode = "preview"): void {
+  function open(item: NavItem, mode: NavMode = "preview"): void {
     const before = selection();
     if (before && itemKey(before) === itemKey(item) && mode !== "tab" && mode !== "split") return;
     batch(() => {
@@ -103,7 +119,7 @@ export function createNav(initial: NavItem) {
     batch(() => {
       backStack.set(stack.slice(0, -1));
       if (cur) forwardStack.set([...forwardStack(), cur]);
-      show(item, "preview");
+      show(item, backMode());
     });
   }
 
@@ -115,7 +131,7 @@ export function createNav(initial: NavItem) {
     batch(() => {
       forwardStack.set(stack.slice(0, -1));
       if (cur) backStack.set([...backStack(), cur]);
-      show(item, "preview");
+      show(item, backMode());
     });
   }
 
@@ -219,6 +235,8 @@ export function createNav(initial: NavItem) {
       const t = activeTab();
       if (t) update(t.id, (x) => ({ ...x, focus: i }));
     },
+    /** v4 desktop: Back/Forward replace the view in place (set by the shell per layout). */
+    replaces,
     toggleSidebar: () => sidebarOpen.set(!sidebarOpen()),
     toggleInspector: () => inspectorOpen.set(!inspectorOpen()),
   };

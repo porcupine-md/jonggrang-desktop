@@ -28,8 +28,10 @@ test("phone agent: the pill nav is hidden on the agent screen", async () => {
   const app = await open(ENTRY, { width: 390, height: 844, platform: "linux" });
   await app.press("id:hook-connect");
   await app.press("id:bottom-inbox");
-  await app.waitFor("text:worker-1: building the login form");
-  await app.press("text:worker-1: building the login form");
+  // The v4 inbox has no plain agent rows: open worker-1 from its needs-you toast.
+  await app.press("id:hook-block-w1");
+  await app.waitFor("id:app-toast-worker-1");
+  await app.press("id:app-toast-worker-1-open");
   await app.waitFor("id:live-header");
   expect(app.shows("id:bottombar")).toBe(false);
   await app.press("id:live-back");

@@ -7,18 +7,29 @@ import type { Store } from "../store";
 import { itemKey, Overlays, type NavItem, type OpenMode, type ShellApi } from "../screens";
 import { activityFeed } from "../screens/activity";
 import { overlays, type PaletteCommand } from "../screens/overlays";
+import { openTaskDrawer, TaskDrawerHost } from "../screens/drawer";
+import { FirstRun } from "../screens/firstrun";
+import { setInboxTaskOpener } from "../screens/inbox";
 import { DesktopBody, MainArea, OverlayPanel, selectedKey, ShellToolbar, StatusBar } from "./Desktop";
 import { InspectorPanel } from "./InspectorPanel";
-import { buildMenu, isMac, SHORTCUTS, type MenuCommands } from "./menu";
+import { buildMenu, isMac, requestComposerFocus, SHORTCUTS, type MenuCommands } from "./menu";
 import { createMobileNav, MobileShell } from "./Mobile";
 import { createNav } from "./nav";
-import { Sidebar } from "./Sidebar";
+import { knownSpaces, Sidebar, sortAgentViews } from "./Sidebar";
 import { AppToasts, ErrorToasts } from "./Toasts";
-import { agentEntries, INSPECTOR_DOCK_MIN, layoutFor, needsYou, currentProjectName } from "./status";
+import { INSPECTOR_DOCK_MIN, layoutFor, currentProjectName } from "./status";
 
 export interface ShellProps {
   store: Store;
 }
+
+/**
+ * v4 desktop: whether a project has been entered (First run's Open app, or a connection that
+ * existed when the shell started). Until then the desktop shows First run, with no sidebar
+ * (§3.6). It goes back to false when the connection is dropped (no machine). Exported for
+ * test entries that connect the mock directly.
+ */
+export const shellEntered = signal(false);
 
 export function Shell(props: ShellProps) {
   const store = props.store;
@@ -41,11 +52,20 @@ export function Shell(props: ShellProps) {
     return content > 0 ? Math.min(surface, content) : surface;
   });
   const layout = computed(() => layoutFor(width()));
+  /** v4 desktop shows one view at a time: opens replace the current one (no tab chips). */
+  const single = () => layout() === "desktop";
   const docked = computed(() => width() >= INSPECTOR_DOCK_MIN);
 
   // No machine connected: start on Machines (desktop tab and phone tab).
   const startOnMachines = !store.online();
   const nav = createNav(startOnMachines ? { kind: "view", view: "machines" } : { kind: "view", view: "inbox" });
+  if (store.conn().machine !== null) shellEntered.set(true);
+  // The inbox's Open review / Gate log open the task drawer (§3.4), not the inspector.
+  setInboxTaskOpener(openTaskDrawer);
+  // Dropping the connection (no machine at all) routes the desktop back to First run.
+  effect(() => {
+    if (store.conn().machine === null && untracked(shellEntered)) shellEntered.set(false);
+  });
   const mobile = createMobileNav(startOnMachines ? "machines" : "inbox");
   /** Tablet: the sidebar is an overlay, closed by default. */
   const tabletSidebar = signal(false);
@@ -93,7 +113,7 @@ export function Shell(props: ShellProps) {
         tabletSidebar.set(false);
         return nav.open(item, "preview");
       }
-      nav.open(item, mode);
+      nav.open(item, mode === "split" ? "split" : "replace");
     },
     back: () => (layout() === "mobile" ? mobile.back() : nav.back()),
     layout,
@@ -105,6 +125,51 @@ export function Shell(props: ShellProps) {
       splitNext.set(null);
       overlays.openPalette();
     },
+  };
+
+  effect(() => nav.replaces.set(single()));
+  // Notifications skip the agent the user is looking at (v4 store).
+  effect(() => {
+    const sel = nav.selection();
+    const name = layout() !== "mobile" && sel?.kind === "agent" ? sel.name : null;
+    untracked(() => store.setFocusedAgent(name));
+  });
+
+  // ---------------------------------------------------------------- agents (§4)
+  /** Agent rows in sidebar order. */
+  const agentList = () => sortAgentViews(store.agentViews());
+  const agentItem = (name: string, pane: string | null): NavItem => ({ kind: "agent", name, pane, project: currentProjectName(store), machine: store.conn().machine });
+  /** The last agent the user looked at (⌘2). */
+  let lastAgent: string | null = null;
+  effect(() => {
+    const sel = nav.selection();
+    if (sel?.kind === "agent") lastAgent = sel.name;
+  });
+  const openAgentAt = (index: number) => {
+    const a = agentList()[index];
+    if (a) shell.open(agentItem(a.name, a.pane));
+  };
+  const showAgents = () => {
+    const list = agentList();
+    const a = list.find((x) => x.name === lastAgent) ?? list[0];
+    if (a) shell.open(agentItem(a.name, a.pane));
+  };
+  const cycleAgent = (delta: number) => {
+    const list = agentList();
+    if (list.length === 0) return;
+    const sel = nav.selection();
+    const i = sel?.kind === "agent" ? list.findIndex((x) => x.name === sel.name) : -1;
+    const next = i < 0 ? (delta > 0 ? 0 : list.length - 1) : (i + delta + list.length) % list.length;
+    openAgentAt(next);
+  };
+  /** ⌥⌘A: the next needs-you item after the selected agent's, else the Inbox. */
+  const nextNeedsYou = () => {
+    const items = store.attentionIn("needs-you").filter((x) => x.agent);
+    if (items.length === 0) return shell.open({ kind: "view", view: "inbox" });
+    const sel = nav.selection();
+    const at = sel?.kind === "agent" ? items.findIndex((x) => x.agent === sel.name) : -1;
+    const item = items[(at + 1) % items.length];
+    shell.open(agentItem(item.agent!, item.pane));
   };
 
   /** Split the current tab: the palette picks what goes in the new split. */
@@ -145,16 +210,15 @@ export function Shell(props: ShellProps) {
       forward: nav.forward,
       canGoBack: nav.canGoBack,
       canGoForward: nav.canGoForward,
-      nextTab: () => nav.cycleTab(1),
-      prevTab: () => nav.cycleTab(-1),
-      selectTab: nav.selectTab,
-      tabCount: () => nav.tabs().length,
+      showAgents,
+      selectAgent: openAgentAt,
+      agentCount: () => Math.min(6, agentList().length),
+      cycleAgent,
+      tabCount: () => (single() ? 1 : nav.tabs().length),
       nextSplit: () => nav.focusSplit(1),
       prevSplit: () => nav.focusSplit(-1),
-      nextNeeding: () => {
-        const a = agentEntries(store).find((x) => needsYou(x.status));
-        if (a) shell.open({ kind: "agent", name: a.name, pane: a.pane?.id ?? null, project: currentProjectName(store), machine: store.conn().machine }, "pin");
-      },
+      nextNeedsYou,
+      focusComposer: requestComposerFocus,
       machines: () => store.machines().map((m) => m.name),
       openMachine: (name) => shell.open({ kind: "machine", name }, "pin"),
       approve: task && store.canAct() ? () => void store.reviewApprove(task.id).catch(() => {}) : null,
@@ -179,9 +243,28 @@ export function Shell(props: ShellProps) {
   ];
 
   const inspectorItem = () => nav.inspected() ?? nav.selection();
-  const sidebar = (testID: string) => (
-    <Sidebar testID={testID} store={store} shell={shell} selected={selectedKey(nav)} open={(item, mode) => shell.open(item, mode)} class="flex-1" />
+  const sidebar = (testID: string, docked = false) => (
+    <Sidebar
+      testID={testID}
+      store={store}
+      shell={shell}
+      selected={selectedKey(nav)}
+      open={(item, mode) => shell.open(item, mode)}
+      openAgents={showAgents}
+      onToggleSidebar={docked ? toggleSidebar : undefined}
+      onMenu={docked && !isMac() ? popupMenu : undefined}
+      windowControls={docked && isMac()}
+      class="flex-1"
+    />
   );
+  /** First run's Open app: scope the store to the project, enter the app on the Board. */
+  const enter = (project: string | null, _machine: string) => {
+    if (project && currentProjectName(store) !== project) void store.setProject(project).catch(() => {});
+    shellEntered.set(true);
+    nav.open({ kind: "view", view: "board" }, "replace");
+  };
+  /** Projects per recent machine for First run's Recent list (what the sidebar saw before). */
+  const recentProjects = (machine: string) => (knownSpaces()[machine] ?? []).map((p) => p.name);
   const toolbar = (tablet: boolean) => (
     <ShellToolbar
       store={store}
@@ -199,18 +282,23 @@ export function Shell(props: ShellProps) {
 
   return (
     <View testID="shell" class="flex-1 flex-col bg-background">
-      <If when={layout() === "desktop"}>
+      <If when={layout() === "desktop" && !shellEntered()}>
+        <View testID="desktop-firstrun" class="flex-1 flex-col">
+          <FirstRun store={store} shell={shell} onOpen={enter} recentProjects={recentProjects} />
+        </View>
+      </If>
+
+      <If when={layout() === "desktop" && shellEntered()}>
         <View testID="desktop" class="flex-1 flex-col">
-          {toolbar(false)}
           <DesktopBody
             store={store}
             nav={nav}
             shell={shell}
-            sidebar={sidebar("sidebar")}
+            sidebar={sidebar("sidebar", true)}
             inspector={<InspectorPanel store={store} item={inspectorItem()} />}
             inspectorDocked={docked()}
+            overlay={<TaskDrawerHost store={store} shell={shell} />}
           />
-          <StatusBar store={store} shell={shell} />
           <If when={nav.inspectorOpen() && !docked()}>
             <OverlayPanel side="right" testID="inspector-overlay" onClose={() => nav.inspectorOpen.set(false)}>
               <InspectorPanel store={store} item={inspectorItem()} />

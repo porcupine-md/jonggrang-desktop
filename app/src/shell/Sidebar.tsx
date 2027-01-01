@@ -1,17 +1,23 @@
-// The v3 sidebar (design/previews/v3/desktop-main.png): Inbox / Board / Files,
-// then Spaces grouped by machine (small grey label, project rows with a letter
-// avatar and branch · count), then the connected project's Agents at the
-// bottom (harness, name, task, status, age). Docked on desktop (288 wide), an
-// overlay on tablet. Machines that are not connected list the projects seen on
-// them before (kept in Storage), dimmed, with "no agents".
-import { effect, Scroll, signal, Storage, untracked, View, type JSX } from "nsh";
+// The v4 sidebar (design/v4-SPEC.md §1, design/previews/v4/01-agent-workspace.png).
+// One window is one project on one machine, and the sidebar is always there:
+//   1. top row: search (palette) and the sidebar toggle (room for the macOS window controls);
+//   2. project switcher: letter avatar, project, `machine › path · branch`. It opens the list
+//      of machines › projects (projects with no agents fold under "More");
+//   3. nav: Board ⌘1, Agents ⌘2, Inbox ⌘3 with the amber attention count;
+//   4. agent rows (⌘4…⌘9): harness, name, task id (role for non-workers), the §2 status mark,
+//      then the last activity line (amber when it needs you, red when it failed) and the unread
+//      dot or the age;
+//   5. footer: connection dot, machine, transport, and settings (the Machines view).
+// Docked on desktop, an overlay on tablet. Machines that are not connected list the projects
+// seen on them before (kept in Storage).
+import { effect, Scroll, signal, Storage, Text, untracked, View, type JSX } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import type { Machine, Store } from "../store";
+import type { AgentState, AgentView, Machine, Store } from "../store";
 import { itemKey, type NavItem, type OpenMode, type ShellApi } from "../screens";
 import { ItemContextMenu } from "../screens/overlays";
-import { HarnessIcon, Icon, type IconName, IconButton, Label, ProjectRow, SidebarRow, StatusIndicator, v3Status, V3_RADIUS, type V3Status } from "../ui";
-import { CountBadge } from "./CountBadge";
-import { agentAge, agentEntries, agentTaskTitle, counts, currentBranch, currentProjectName, harnessOf, projectAgents, shellPanes } from "./status";
+import { HarnessIcon, Icon, type IconName, IconButton, Label, LetterAvatar, Pill, ProjectRow, SidebarRow, V3_RADIUS, type V3Tone } from "../ui";
+import { SHORTCUTS, shortcutLabel } from "./menu";
+import { agentAge, currentBranch, currentProjectName, currentProjectRecord, projectAgents, shellPanes } from "./status";
 
 export interface SidebarProps {
   store: Store;
@@ -20,14 +26,22 @@ export interface SidebarProps {
   /** Key of the selected item (highlights its row). */
   selected: string | null;
   open: (item: NavItem, mode?: OpenMode) => void;
+  /** Agents nav (⌘2): opens the last selected agent, else the first. */
+  openAgents?: () => void;
+  /** Top row: hide the sidebar. Omitted: no toggle (tablet overlay). */
+  onToggleSidebar?: () => void;
+  /** Linux: the ☰ application menu (there is no toolbar on desktop). */
+  onMenu?: () => void;
+  /** macOS: leave room for the native window controls. */
+  windowControls?: boolean;
   testID?: string;
   class?: string;
 }
 
 const slug = (s: string) => s.replace(/[^A-Za-z0-9_-]+/g, "-");
 
-/** The docked sidebar's default width (design/previews/v3/desktop-main.png). */
-export const SIDEBAR_WIDTH = 288;
+/** The docked sidebar's width (design/previews/v4/01-agent-workspace.png). */
+export const SIDEBAR_WIDTH = 264;
 
 // ---------------------------------------------------------------- known spaces
 
@@ -87,67 +101,122 @@ export function rememberSpaces(machine: string, projects: KnownProject[]) {
   Storage.setItem(KNOWN_SPACES_KEY, JSON.stringify(map)).catch(() => undefined);
 }
 
-// ---------------------------------------------------------------- agent rows
-
-/** Rough Inter 13px advance, for deciding whether a status pill leaves the task room. */
-const CHAR_W = 6.8;
-/** Row chrome besides name, task and status: row padding, avatar, gaps, age. */
-const ROW_FIXED = 16 + 16 + 8 + 8 + 8 + 8 + 22;
-const PILL_W: Partial<Record<V3Status, number>> = { "needs-you": 66, failed: 46 };
-
-/**
- * Whether an agent footer row should show its Needs you / Failed pill as a dot:
- * when, at sidebar width `width`, the pill would cut the task title below
- * about 8 characters (less when the task is shorter).
- */
-export function compactStatus(width: number, name: string, task: string | undefined, status: V3Status): boolean {
-  const pill = PILL_W[status];
-  if (!pill || !task) return false;
-  const room = width - 16 - ROW_FIXED - name.length * CHAR_W - pill;
-  return room < Math.min(task.length, 8) * CHAR_W;
+/** `/home/me/code/app` → `~/code/app` (the switcher's second line). */
+export function shortPath(path: string | null | undefined): string | null {
+  if (!path) return null;
+  return path.replace(/^\/(home|Users)\/[^/]+(?=\/|$)/, "~");
 }
 
-const DOT_BG: Partial<Record<V3Status, string>> = { "needs-you": "bg-tone-amber", failed: "bg-tone-red" };
+// ---------------------------------------------------------------- agent rows
 
-/** An agent footer row: harness, name, task (gets the room), status (pill, or a dot when narrow), age. Idle = muted, still readable. */
-function SideAgentRow(props: {
-  name: string;
-  harness?: string;
-  task?: string;
-  status: V3Status;
-  age?: string;
-  width: number;
-  selected: boolean;
-  onPress: () => void;
-  testID: string;
-}) {
-  const idle = () => props.status === "idle";
-  const compact = () => compactStatus(props.width, props.name, props.task, props.status);
+/** Sidebar order: needs you and failed first, then by name, so rows do not jump as agents go working / done / idle. */
+export function sortAgentViews(views: AgentView[]): AgentView[] {
+  const rank = (v: AgentView) => (v.state === "needs-you" || v.state === "failed" ? 0 : 1);
+  return [...views].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+
+/** The §2 label of a state (accessibility, tests). */
+export const STATE_LABEL: Record<AgentState, string> = {
+  "needs-you": "Needs you",
+  failed: "Failed",
+  blocked: "Blocked",
+  working: "Working",
+  idle: "Idle",
+  done: "Done",
+};
+
+const STATE_DOT: Partial<Record<AgentState, string>> = {
+  "needs-you": "bg-tone-amber",
+  failed: "bg-tone-red",
+  blocked: "bg-tone-violet",
+  done: "bg-tone-green",
+};
+
+/** The §2 mark of an agent row: spinner arc (working), hollow dot (idle), else a filled dot in the state's colour. */
+export function StateMark(props: { state: AgentState; testID?: string }) {
+  return (
+    <View testID={props.testID} accessibilityLabel={STATE_LABEL[props.state]} class="h-3 w-3 items-center justify-center">
+      <If when={props.state === "working"}>
+        <View
+          class="h-[10px] w-[10px] rounded-full border-[1.5px] border-tone-blue/25 border-t-tone-blue"
+          style={{ animationName: "spin", animationDuration: 900, animationIterationCount: "infinite", animationTimingFunction: "linear", animationFrameRate: 30 }}
+        />
+      </If>
+      <If when={props.state === "idle"}>
+        <View class="h-[7px] w-[7px] rounded-full border border-faint" />
+      </If>
+      <If when={STATE_DOT[props.state]}>
+        <View class={`h-[7px] w-[7px] rounded-full ${STATE_DOT[props.state] ?? ""}`} />
+      </If>
+    </View>
+  );
+}
+
+/** Tone of the activity line: amber when it needs you, red when it failed, else faint. */
+export const activityTone = (s: AgentState): V3Tone => (s === "needs-you" ? "amber" : s === "failed" ? "red" : "faint");
+
+/** What the second line says when the store has no activity line. */
+function fallbackActivity(v: AgentView): string {
+  if (v.state === "blocked") return v.task ? `Waiting on ${v.task.id}` : "Blocked";
+  if (v.state === "idle") return v.task ? "Idle" : "Waiting for a task";
+  if (v.state === "done") return v.task ? `${v.task.id} done` : "Done";
+  if (v.state === "working") return "Working";
+  return STATE_LABEL[v.state];
+}
+
+/** Age of the agent's last output (else the team's last_seen): `now`, `4m`, `2h`. */
+function ageOf(v: AgentView, lastSeen: unknown, now = Date.now()): string {
+  if (v.lastOutputAt) {
+    const s = Math.max(0, Math.round((now - v.lastOutputAt) / 1000));
+    return s < 60 ? "now" : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
+  }
+  return agentAge({ name: v.name, last_seen: lastSeen } as never, now);
+}
+
+/** An agent row: harness, name, task id (role for non-workers), status mark; then the activity line and unread dot or age. */
+function SideAgentRow(props: { store: Store; view: AgentView; index: number; selected: boolean; onPress: () => void; testID: string }) {
+  const v = () => props.view;
+  const sub = () => {
+    const task = v().task?.id ?? null;
+    const role = v().role && v().role !== "worker" ? v().role : null;
+    return [role, task].filter(Boolean).join(" · ") || (v().role ?? "");
+  };
+  const activity = () => v().activity ?? fallbackActivity(v());
+  const lastSeen = () => (props.store.agents().find((a) => a.name === v().name) as { last_seen?: unknown } | undefined)?.last_seen;
+  const age = () => ageOf(v(), lastSeen());
+  const key = () => (props.index < 6 ? shortcutLabel(SHORTCUTS.agent(props.index + 1)) : null);
   return (
     <BaseButton
       testID={props.testID}
-      accessibilityLabel={props.name}
+      accessibilityLabel={key() ? `${v().name} (${key()})` : v().name}
       selected={props.selected}
       onPress={props.onPress}
-      class={`h-7 flex-row items-center gap-2 px-2 ${V3_RADIUS.row} ${props.selected ? "bg-raised" : "hover:bg-surface"}`}
+      class={`flex-col gap-0.5 px-2 py-1.5 ${V3_RADIUS.row} ${props.selected ? "bg-raised" : "hover:bg-surface"}`}
     >
-      <HarnessIcon testID={`${props.testID}-avatar`} harness={props.harness} name={props.name} />
-      <Label tone={idle() ? "text" : "strong"} medium>{props.name}</Label>
-      <Label class="flex-1" tone="muted" truncate>{props.task ?? ""}</Label>
-      <If
-        when={compact()}
-        else={<StatusIndicator testID={`${props.testID}-status`} status={props.status} showIdle={false} />}
-      >
-        <View testID={`${props.testID}-status-dot`} accessibilityLabel={props.status === "failed" ? "Failed" : "Needs you"} class={`h-[7px] w-[7px] rounded-full ${DOT_BG[props.status] ?? ""}`} />
-      </If>
-      <If when={props.age}>
-        <Label size="sm" tone="faint">{props.age!}</Label>
-      </If>
+      <View class="h-5 flex-row items-center gap-2">
+        <HarnessIcon testID={`${props.testID}-avatar`} harness={v().harness} name={v().name} />
+        <Label tone={v().state === "idle" ? "text" : "strong"} medium>{v().name}</Label>
+        <Label testID={`${props.testID}-task`} class="flex-1" tone="muted" truncate>{sub()}</Label>
+        <StateMark testID={`${props.testID}-status`} state={v().state} />
+      </View>
+      <View class="h-4 flex-row items-center gap-2 pl-6">
+        <Label testID={`${props.testID}-activity`} class="flex-1" size="sm" tone={activityTone(v().state)} truncate>{activity()}</Label>
+        <If
+          when={v().unseen}
+          else={
+            <If when={age()}>
+              <Label testID={`${props.testID}-age`} size="sm" tone="faint">{age()}</Label>
+            </If>
+          }
+        >
+          <View testID={`${props.testID}-unread`} accessibilityLabel="Unread output" class="h-[7px] w-[7px] rounded-full bg-tone-blue" />
+        </If>
+      </View>
     </BaseButton>
   );
 }
 
-/** A small leading drawn icon for the nav rows (Inbox, Board, Files). */
+/** A small leading drawn icon for the nav rows. */
 function NavIcon(props: { icon: IconName; testID?: string }) {
   return <Icon testID={props.testID} name={props.icon} size={16} tone="muted" />;
 }
@@ -161,9 +230,38 @@ function NavGlyph(props: { glyph: string }) {
   );
 }
 
+/** A nav row: icon, label, then a count (amber pill for the Inbox) or the faint shortcut. */
+function NavRow(props: { testID: string; label: string; icon: IconName; selected: boolean; onPress: () => void; hint?: string; count?: number; amber?: boolean }) {
+  return (
+    <BaseButton
+      testID={props.testID}
+      accessibilityLabel={props.label}
+      selected={props.selected}
+      onPress={props.onPress}
+      class={`h-8 flex-row items-center gap-2.5 px-2 ${V3_RADIUS.row} ${props.selected ? "bg-raised" : "hover:bg-surface"}`}
+    >
+      <NavIcon testID={`${props.testID}-icon`} icon={props.icon} />
+      <Label class="flex-1" tone={props.selected ? "strong" : "text"} truncate>{props.label}</Label>
+      <If when={props.amber && (props.count ?? 0) > 0}>
+        <View testID={`${props.testID}-count`} accessibilityLabel={`${props.count} need you`} class="h-[18px] min-w-[18px] items-center justify-center rounded-full bg-tone-amber px-[5px]">
+          <Text class="font-sans text-[11px] leading-[14px] font-bold text-on-tone">{String(props.count)}</Text>
+        </View>
+      </If>
+      <If when={!props.amber && props.count !== undefined}>
+        <Label testID={`${props.testID}-count`} size="sm" tone="faint">{String(props.count ?? 0)}</Label>
+      </If>
+      <If when={props.hint && props.count === undefined}>
+        <Label size="sm" tone="faint">{props.hint!}</Label>
+      </If>
+    </BaseButton>
+  );
+}
+
 export function Sidebar(props: SidebarProps) {
   const store = props.store;
   const shellsOpen = signal(false);
+  /** The project switcher's list of machines › projects. */
+  const switcherOpen = signal(false);
   const sel = (item: NavItem) => props.selected === itemKey(item);
   /** Right-click / long-press: the item's context menu (§5.8). */
   const ctx = (id: string, item: NavItem, row: JSX.Element) => (
@@ -175,6 +273,7 @@ export function Sidebar(props: SidebarProps) {
   const connected = (machine: string) => store.conn().machine === machine && store.online();
   const currentProject = () => currentProjectName(store);
   const machine = () => store.conn().machine;
+  const machineRecord = () => store.machines().find((m) => m.name === machine()) ?? null;
 
   const openMachine = (name: string) => {
     if (store.conn().machine !== name || !store.online()) store.connect(name).catch(() => {});
@@ -182,10 +281,9 @@ export function Sidebar(props: SidebarProps) {
   };
   const openProject = (m: string, name: string) => {
     if (currentProject() !== name) store.setProject(name).catch(() => {});
-    props.open({ kind: "project", name, machine: m });
+    switcherOpen.set(false);
+    props.open({ kind: "view", view: "board" });
   };
-  /** Sidebar width, for the agent rows' pill-or-dot choice. */
-  const width = signal(SIDEBAR_WIDTH);
   loadKnownSpaces();
   // Remember the connected machine's projects (and the current branch) for when it is offline.
   effect(() => {
@@ -197,7 +295,7 @@ export function Sidebar(props: SidebarProps) {
     const branch = currentBranch(store);
     untracked(() => rememberSpaces(m, projects.map((p) => ({ name: p.name, branch: p.name === cur ? branch : undefined }))));
   });
-  // The current project's branch for "main · 6" on every screen (not only after Machines or Files read it).
+  // The current project's branch for the switcher (not only after Machines or Files read it).
   const gitAsked = new Set<string>();
   effect(() => {
     const m = machine();
@@ -213,17 +311,15 @@ export function Sidebar(props: SidebarProps) {
   /** `main · 6` for every project: branch (current, else last seen) and agent count. */
   const projectMeta = (m: string, name: string) => {
     const current = name === currentProject();
-    const n = current ? agentEntries(store).length : projectAgents(store, name);
+    const n = current ? store.agents().length : projectAgents(store, name);
     const branch = current ? (currentBranch(store) ?? knownBranch(m, name)) : knownBranch(m, name);
     return [branch, String(n)].filter(Boolean).join(" · ");
   };
   /** Projects to list under a machine that is not connected. */
   const offlineProjects = (m: string) => (connected(m) ? [] : (knownSpaces()[m] ?? []));
   /** Agents per project (the open one: its team; others: their team_status read, else agent panes). */
-  const agentsOf = (p: { name: string }) => (p.name === currentProject() ? agentEntries(store).length : projectAgents(store, p.name));
+  const agentsOf = (p: { name: string }) => (p.name === currentProject() ? store.agents().length : projectAgents(store, p.name));
   const groups = () => sortProjects(store.projects(), agentsOf, currentProject());
-  /** Machines whose project list the user folded. */
-  const folded = signal<Record<string, boolean>>({});
   /** Machines whose idle "More" group is open. */
   const moreOpen = signal<Record<string, boolean>>({});
   const toggleMore = (m: string) => moreOpen.set({ ...moreOpen(), [m]: !moreOpen()[m] });
@@ -235,44 +331,78 @@ export function Sidebar(props: SidebarProps) {
         testID={`side-project-${slug(p.name)}`}
         name={p.name}
         meta={projectMeta(m, p.name)}
-        selected={sel({ kind: "project", name: p.name, machine: m })}
+        selected={connected(m) && p.name === currentProject()}
         onPress={() => openProject(m, p.name)}
       />,
     );
   const agentItem = (name: string, pane: string | null): NavItem => ({ kind: "agent", name, pane, project: currentProject(), machine: machine() });
+  const agents = () => (store.online() || store.conn().machine ? sortAgentViews(store.agentViews()) : []);
 
   const inbox: NavItem = { kind: "view", view: "inbox" };
   const board: NavItem = { kind: "view", view: "board" };
-  const files: NavItem = { kind: "view", view: "files" };
   const machinesView: NavItem = { kind: "view", view: "machines" };
+  const agentSelected = () => (props.selected ?? "").startsWith("agent:");
+  const openAgents = () => {
+    if (props.openAgents) return props.openAgents();
+    const first = agents()[0];
+    if (first) props.open(agentItem(first.name, first.pane));
+  };
+
+  /** The switcher's second line: `machine › path · branch`. */
+  const where = () => {
+    const m = machine();
+    if (!m) return "not connected";
+    const path = shortPath(currentProjectRecord(store)?.path ?? null);
+    const branch = currentBranch(store) ?? (currentProject() ? knownBranch(m, currentProject()!) : null);
+    const tail = [path, branch].filter(Boolean).join(" · ");
+    return tail ? `${m} › ${tail}` : m;
+  };
+  const connLabel = () => (machine() ? (store.online() ? "Online" : "Reconnecting") : "Not connected");
 
   return (
-    <View testID={props.testID ?? "sidebar"} class={`flex-col bg-sidebar ${props.class ?? ""}`} onLayout={(e) => width.set(e.bounds.size.width)}>
-      <Scroll class="flex-1">
-        <View class="flex-col gap-0.5 px-2 py-2">
-          <InboxRow store={store} selected={sel(inbox)} onPress={() => props.open(inbox)} />
-          <SidebarRow testID="side-board" label="Board" leading={<NavIcon testID="side-board-icon" icon="kanban" />} selected={sel(board)} onPress={() => props.open(board)} />
-          <SidebarRow testID="side-files" label="Files" leading={<NavIcon testID="side-files-icon" icon="file" />} selected={sel(files)} onPress={() => props.open(files)} />
+    <View testID={props.testID ?? "sidebar"} class={`flex-col bg-sidebar ${props.class ?? ""}`}>
+      {/* Top row: window controls room, ☰ (Linux), search, sidebar toggle. */}
+      <View testID="side-top" class="h-11 flex-row items-center gap-1 px-2">
+        <If when={props.windowControls}>
+          <View class="w-[68px]" />
+        </If>
+        <If when={props.onMenu}>
+          <IconButton testID="side-menu" icon="menu" tone="muted" label="Menu" size="sm" onPress={props.onMenu} />
+        </If>
+        <View class="flex-1" />
+        <IconButton testID="side-search" icon="search" tone="muted" label={`Search (${shortcutLabel(SHORTCUTS.palette())})`} size="sm" onPress={props.shell.openPalette} />
+        <If when={props.onToggleSidebar}>
+          <IconButton testID="side-toggle" icon="sidebar" tone="muted" label={`Hide sidebar (${shortcutLabel(SHORTCUTS.toggleSidebar())})`} size="sm" onPress={props.onToggleSidebar} />
+        </If>
+      </View>
 
-          <View class="mt-4 h-6 flex-row items-center justify-between px-2">
-            <Label size="sm" tone="muted" medium>Spaces</Label>
-            <IconButton testID="side-pair" icon="plus" label="Pair machine" size="sm" onPress={() => props.open(machinesView)} />
+      {/* Project switcher. */}
+      <View class="px-2 pb-2">
+        <BaseButton
+          testID="side-switcher"
+          accessibilityLabel={`Project ${currentProject() ?? "none"}, switch project`}
+          selected={switcherOpen()}
+          onPress={() => switcherOpen.set(!switcherOpen())}
+          class={`h-12 flex-row items-center gap-2.5 bg-surface px-2 ${V3_RADIUS.row} hover:bg-raised`}
+        >
+          <LetterAvatar testID="side-switcher-avatar" name={currentProject() ?? machine() ?? "?"} size={28} />
+          <View class="flex-1 flex-col">
+            <Label testID="side-switcher-project" tone="strong" medium truncate>{currentProject() ?? "No project"}</Label>
+            <Label testID="side-switcher-where" size="sm" tone="faint" truncate>{where()}</Label>
           </View>
-          <If when={store.machines().length === 0}>
-            <SidebarRow testID="side-machines" label="Pair a machine" leading={<NavIcon icon="plus" />} selected={sel(machinesView)} onPress={() => props.open(machinesView)} />
-          </If>
-          <Each of={store.machines()}>
-            {(m) => (
-              <View class="flex-col gap-0.5">
-                <View class="mt-1 flex-row items-center">
-                  <BaseButton
-                    testID={`side-fold-${slug(m().name)}`}
-                    accessibilityLabel={folded()[m().name] ? `Show ${m().name}'s projects` : `Hide ${m().name}'s projects`}
-                    onPress={() => folded.set({ ...folded(), [m().name]: !folded()[m().name] })}
-                    class={`h-6 w-5 items-center justify-center ${V3_RADIUS.row} hover:bg-surface`}
-                  >
-                    <Icon name={folded()[m().name] ? "chevron" : "chevron-down"} size={12} tone="faint" />
-                  </BaseButton>
+          <Icon name={switcherOpen() ? "chevron-down" : "chevron"} size={12} tone="faint" />
+        </BaseButton>
+      </View>
+
+      <Scroll class="flex-1">
+        <If when={switcherOpen()}>
+          <View testID="side-projects" class="flex-col gap-0.5 border-b border-hairline px-2 pb-2">
+            <If when={store.machines().length === 0}>
+              <SidebarRow testID="side-machines" label="Pair a machine" leading={<NavIcon icon="plus" />} selected={sel(machinesView)} onPress={() => props.open(machinesView)} />
+            </If>
+            <Each of={store.machines()}>
+              {(m) => (
+                <View class="flex-col gap-0.5">
                   {ctx(
                     `machine-${slug(m().name)}`,
                     { kind: "machine", name: m().name },
@@ -281,7 +411,7 @@ export function Sidebar(props: SidebarProps) {
                       accessibilityLabel={m().name}
                       selected={sel({ kind: "machine", name: m().name })}
                       onPress={() => openMachine(m().name)}
-                      class={`h-6 flex-1 flex-row items-center gap-1.5 px-1 ${V3_RADIUS.row} hover:bg-surface`}
+                      class={`mt-1 h-6 flex-row items-center gap-1.5 px-2 ${V3_RADIUS.row} hover:bg-surface`}
                     >
                       <View
                         testID={`side-machine-${slug(m().name)}-dot`}
@@ -290,17 +420,13 @@ export function Sidebar(props: SidebarProps) {
                       />
                       <Label size="sm" tone="muted" medium truncate>{m().name}</Label>
                       <If when={transportTag(m())}>
-                        <View class="rounded-[4px] bg-surface px-1">
-                          <Label testID={`side-machine-${slug(m().name)}-tag`} size="sm" tone="faint">{transportTag(m())!}</Label>
-                        </View>
+                        <Label testID={`side-machine-${slug(m().name)}-tag`} size="sm" tone="faint">{transportTag(m())!}</Label>
                       </If>
                       <If when={m().mode === "read-only"}>
                         <Label testID={`side-machine-${slug(m().name)}-mode`} size="sm" tone="faint">read-only</Label>
                       </If>
                     </BaseButton>,
                   )}
-                </View>
-                <If when={!folded()[m().name]}>
                   <View testID={`side-projects-${slug(m().name)}`} class="flex-col gap-0.5 pl-3">
                     <If when={connected(m().name)}>
                       <Each of={groups().active} key={(p) => p.path ?? p.name}>
@@ -322,7 +448,7 @@ export function Sidebar(props: SidebarProps) {
                         </If>
                       </If>
                     </If>
-                    {/* Not connected: the projects seen there before, with no live counts: folded under More. */}
+                    {/* Not connected: the projects seen there before, with no live counts, folded. */}
                     <If when={offlineProjects(m().name).length > 0}>
                       <SidebarRow
                         testID={`side-more-${slug(m().name)}`}
@@ -333,58 +459,60 @@ export function Sidebar(props: SidebarProps) {
                       <If when={moreOpen()[m().name]}>
                         <View class="flex-col gap-0.5 pl-3">
                           <Each of={offlineProjects(m().name)}>
-                          {(p) =>
-                            ctx(
-                              `project-${slug(m().name)}-${slug(p().name)}`,
-                              { kind: "project", name: p().name, machine: m().name },
-                              <View>
-                                <ProjectRow
-                                  testID={`side-known-${slug(m().name)}-${slug(p().name)}`}
-                                  name={p().name}
-                                  meta={p().branch ? `${p().branch} — no agents` : "no agents"}
-                                  onPress={() => {
-                                    store.connect(m().name, p().name).catch(() => {});
-                                    props.open({ kind: "project", name: p().name, machine: m().name });
-                                  }}
-                                />
-                              </View>,
-                            )
-                          }
+                            {(p) =>
+                              ctx(
+                                `project-${slug(m().name)}-${slug(p().name)}`,
+                                { kind: "project", name: p().name, machine: m().name },
+                                <View>
+                                  <ProjectRow
+                                    testID={`side-known-${slug(m().name)}-${slug(p().name)}`}
+                                    name={p().name}
+                                    meta={p().branch ? `${p().branch} — no agents` : "no agents"}
+                                    onPress={() => {
+                                      store.connect(m().name, p().name).catch(() => {});
+                                      switcherOpen.set(false);
+                                      props.open(board);
+                                    }}
+                                  />
+                                </View>,
+                              )
+                            }
                           </Each>
                         </View>
                       </If>
                     </If>
                   </View>
-                </If>
-              </View>
-            )}
-          </Each>
-        </View>
-      </Scroll>
-
-      <If when={store.online() && (agentEntries(store).length > 0 || shellPanes(store).length > 0)}>
-        <View testID="side-agents" class="flex-col border-t border-hairline">
-          <View class="h-8 flex-row items-center gap-1.5 px-4">
-            <Label size="sm" tone="muted" medium>Agents</Label>
-            <Label class="flex-1" size="sm" tone="faint" truncate>{currentProject() ?? ""}</Label>
-            <Label size="sm" tone="faint">{String(agentEntries(store).length)}</Label>
+                </View>
+              )}
+            </Each>
+            <SidebarRow testID="side-pair" label="Pair a machine…" leading={<NavIcon icon="plus" />} onPress={() => props.open(machinesView)} />
           </View>
-          <View class="flex-col gap-0.5 px-2 pb-2">
-              <Each of={agentEntries(store)}>
-                {(a) =>
+        </If>
+
+        <View testID="side-nav" class="flex-col gap-0.5 px-2 py-2">
+          <NavRow testID="side-board" label="Board" icon="kanban" hint={shortcutLabel(SHORTCUTS.board())} selected={sel(board)} onPress={() => props.open(board)} />
+          <NavRow testID="side-agents" label="Agents" icon="grid" count={agents().length} selected={agentSelected()} onPress={openAgents} />
+          <NavRow testID="side-inbox" label="Inbox" icon="tray" amber count={store.attentionCount()} hint={shortcutLabel(SHORTCUTS.inbox())} selected={sel(inbox)} onPress={() => props.open(inbox)} />
+        </View>
+
+        <If when={agents().length > 0 || shellPanes(store).length > 0}>
+          <View testID="side-agent-list" class={`flex-col ${store.online() ? "" : "opacity-60"}`}>
+            <View class="h-7 flex-row items-center px-4">
+              <Label class="flex-1" size="sm" tone="muted" medium>Agents</Label>
+            </View>
+            <View class="flex-col gap-0.5 px-2 pb-2">
+              <Each of={agents()} key={(a) => a.name}>
+                {(a, i) =>
                   ctx(
                     `agent-${slug(a().name)}`,
-                    agentItem(a().name, a().pane?.id ?? null),
+                    agentItem(a().name, a().pane),
                     <SideAgentRow
+                      store={store}
                       testID={`side-agent-${slug(a().name)}`}
-                      name={a().name}
-                      harness={harnessOf(a().agent) ?? undefined}
-                      task={agentTaskTitle(store, a().agent) ?? a().role ?? undefined}
-                      status={v3Status(a().status)}
-                      age={agentAge(a().agent) || undefined}
-                      width={width()}
-                      selected={sel(agentItem(a().name, a().pane?.id ?? null))}
-                      onPress={() => props.open(agentItem(a().name, a().pane?.id ?? null))}
+                      view={a()}
+                      index={i()}
+                      selected={sel(agentItem(a().name, a().pane))}
+                      onPress={() => props.open(agentItem(a().name, a().pane))}
                     />,
                   )
                 }
@@ -414,29 +542,28 @@ export function Sidebar(props: SidebarProps) {
                   </Each>
                 </If>
               </If>
+            </View>
           </View>
-        </View>
-      </If>
-    </View>
-  );
-}
+        </If>
+      </Scroll>
 
-/** The Inbox row: the needs-you count as a solid red circle (done-unseen is the blue dot on Inbox rows). */
-function InboxRow(props: { store: Store; selected: boolean; onPress: () => void }) {
-  const needs = () => counts(props.store).needs;
-  return (
-    <BaseButton
-      testID="side-inbox"
-      selected={props.selected}
-      onPress={props.onPress}
-      accessibilityLabel="Inbox"
-      class={`h-7 flex-row items-center gap-2 px-2 ${V3_RADIUS.row} ${props.selected ? "bg-raised" : "hover:bg-surface"}`}
-    >
-      <NavIcon testID="side-inbox-icon" icon="tray" />
-      <Label class="flex-1" tone={props.selected ? "strong" : "text"} truncate>Inbox</Label>
-      <If when={needs() > 0}>
-        <CountBadge testID="side-inbox-needs" n={needs()} label="need you" />
-      </If>
-    </BaseButton>
+      {/* Footer: connection and settings. No latency: the store does not measure it. */}
+      <View testID="side-footer" class="h-10 flex-row items-center gap-2 border-t border-hairline px-4">
+        <View
+          testID="side-conn-dot"
+          accessibilityLabel={connLabel()}
+          class={`h-[7px] w-[7px] rounded-full ${machine() ? (store.online() ? "bg-tone-green" : "bg-tone-amber") : "bg-faint"}`}
+        />
+        <Label testID="side-conn-machine" tone="text" truncate>{machine() ?? "Not connected"}</Label>
+        <If when={machineRecord() && transportTag(machineRecord()!)}>
+          <Label testID="side-conn-transport" size="sm" tone="faint">{transportTag(machineRecord()!)!}</Label>
+        </If>
+        <If when={machine() && !store.online()}>
+          <Pill testID="side-conn-offline" label="reconnecting" tone="amber" />
+        </If>
+        <View class="flex-1" />
+        <IconButton testID="side-settings" icon="gear" tone="muted" label="Machines and settings" size="sm" selected={sel(machinesView)} onPress={() => props.open(machinesView)} />
+      </View>
+    </View>
   );
 }

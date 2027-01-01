@@ -2,7 +2,7 @@
 import { mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { MockBackend, setStore } from "../store";
-import { Shell } from "./Shell";
+import { Shell, shellEntered } from "./Shell";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 50, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 50 };
 const backend = new MockBackend();
@@ -10,7 +10,14 @@ const store = setStore(backend, FAST);
 
 // Test hooks: the test drives the mock host through these (tiny, bottom-left).
 const hooks: Record<string, () => void> = {
-  "hook-connect": () => void store.connect("devbox").catch(() => {}),
+  // Connect and enter the app (as First run's Open app does on desktop).
+  "hook-connect": () => {
+    shellEntered.set(true);
+    void store.connect("devbox").catch(() => {});
+  },
+  // Connect only: the desktop stays on First run until a project is entered.
+  "hook-connect-only": () => void store.connect("devbox").catch(() => {}),
+  "hook-disconnect": () => store.disconnect(),
   // A second machine and a second project with one agent pane (press before hook-connect).
   "hook-second-space": () => {
     backend.data.machines.push({ name: "mac-mini", id: "4e1a9c7d2b03", ticket: "jgt1x", mode: "control", added: 1767052800, transport: "lite", store: "app", lite_fallback: [] });

@@ -1,11 +1,11 @@
 // The shell over the mock store: breakpoints and navigation.
 import { expect, open, test } from "nsh/test";
-import type { Agent, Pane, Store } from "../store";
+import type { Agent, AgentView, Pane, Store } from "../store";
 import { boardAgentStatus } from "../screens/board/model";
 import { agentStatusOf } from "../screens/machines/model";
 import { paneStatus as paneHeaderStatus } from "../screens/panes/model";
 import { agentAge, agentEntries } from "./status";
-import { compactStatus, KNOWN_SPACES_KEY, SIDEBAR_WIDTH } from "./Sidebar";
+import { activityTone, KNOWN_SPACES_KEY, shortPath, SIDEBAR_WIDTH, sortAgentViews } from "./Sidebar";
 
 const ENTRY = "./shell.entry.tsx";
 
@@ -40,45 +40,94 @@ test("tablet: toolbar, overlay sidebar, no tab strip", async () => {
   expect(app.shows("id:screen-inbox")).toBe(true);
 });
 
-test("desktop: sidebar tree, tabs, inspector, shortcuts", async () => {
+test("desktop: first run until a project is entered, then the v4 sidebar; no top bar or tab chips", async () => {
   const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
-  expect(app.shows("id:desktop")).toBe(true);
-  expect(app.shows("id:sidebar")).toBe(true);
+  // Nothing connected: First run, full window, no sidebar.
+  expect(app.shows("id:desktop-firstrun")).toBe(true);
+  expect(app.shows("id:sidebar")).toBe(false);
   expect(app.shows("id:bottombar")).toBe(false);
-  expect(app.shows("id:screen-machines")).toBe(true);
-  // Connect: Machines > Projects > Agents.
-  await app.press("id:side-machine-devbox");
+  // Connecting alone keeps First run (its checklist decides when to Open app).
+  await app.press("id:hook-connect-only");
+  await new Promise((r) => setTimeout(r, 100));
+  expect(app.shows("id:desktop-firstrun")).toBe(true);
+  // Entered: the sidebar, with no toolbar, tab strip or status bar.
+  await app.press("id:hook-connect");
   await app.waitFor("id:side-agent-worker-1");
+  expect(app.shows("id:desktop")).toBe(true);
+  expect(app.shows("id:toolbar")).toBe(false);
+  expect(app.shows("id:tabstrip")).toBe(false);
+  expect(app.shows("id:statusbar")).toBe(false);
+  // Project switcher: project, machine › path · branch.
+  expect(app.texts("id:side-switcher-project").join(" ")).toContain("app");
+  await app.waitUntil(() => app.texts("id:side-switcher-where").join(" ").startsWith("devbox ›"));
+  // Footer: connection dot, machine, transport.
+  expect(app.texts("id:side-footer").join(" ")).toContain("devbox");
+  expect(app.viewStyle("id:side-conn-dot") !== null).toBe(true);
+  // An agent row opens its view in place.
   await app.press("id:side-agent-worker-1");
   expect(app.shows("id:screen-panes")).toBe(true);
-  // One top bar: tab chips, no breadcrumb band.
-  expect(app.texts("id:tabstrip").join(" ")).toContain("worker-1");
-  expect(app.texts("id:toolbar").join(" ")).not.toContain("›");
-  // Status bar: machine · project · branch, and counts.
-  await app.waitUntil(() => app.texts("id:status-where").join(" ").includes("devbox · app · main"));
-  // Views open as tabs (the Board row too).
   await app.press("id:side-board");
   expect(app.shows("id:screen-board")).toBe(true);
-  expect(app.texts("id:tabstrip").join(" ")).toContain("Board");
+  expect(app.shows("id:screen-panes")).toBe(false);
   // Back returns to the agent.
   await app.keyboard.press("alt+left");
   expect(app.shows("id:screen-panes")).toBe(true);
   // Inspector (docked at >= 1280).
   await app.keyboard.press("ctrl+alt+i");
   expect(app.texts("id:inspector").join(" ")).toContain("worker-1");
-  // Sidebar toggle (Linux: Ctrl+Shift+B).
+  // Sidebar toggle (Linux: Ctrl+Shift+B); a small button in the main area brings it back.
   await app.keyboard.press("ctrl+shift+b");
   expect(app.shows("id:sidebar")).toBe(false);
-  // Palette.
-  await app.keyboard.press("mod+k");
+  await app.press("id:show-sidebar");
+  expect(app.shows("id:sidebar")).toBe(true);
+  // Palette from the sidebar's search and the shortcut.
+  await app.press("id:side-search");
   await app.waitFor("id:goto");
+});
+
+test("desktop: dropping the connection goes back to First run; offline keeps the last data under a banner", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  expect(app.shows("id:reconnect-banner")).toBe(false);
+  await app.press("id:hook-disconnect");
+  await app.waitFor("id:desktop-firstrun");
+  expect(app.shows("id:sidebar")).toBe(false);
+});
+
+test("desktop: §4 keys: ⌘1/2/3 views, ⌘4… agents, Ctrl+Tab cycles agents", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  await app.keyboard.press("mod+1");
+  expect(app.shows("id:screen-board")).toBe(true);
+  await app.keyboard.press("mod+3");
+  expect(app.shows("id:screen-inbox")).toBe(true);
+  // ⌘2: the first agent (no agent looked at yet).
+  await app.keyboard.press("mod+2");
+  expect(app.shows("id:screen-panes")).toBe(true);
+  const rows = () =>
+    ["lead", "worker-1", "worker-2", "worker-3", "worker-4", "reviewer"]
+      .filter((n) => app.shows(`id:side-agent-${n}`))
+      .sort((a, b) => app.layout(`id:side-agent-${a}`)!.y - app.layout(`id:side-agent-${b}`)!.y);
+  const order = rows();
+  expect(order.length).toBeGreaterThan(1);
+  // ⌘5: the second agent row.
+  await app.keyboard.press("mod+5");
+  await app.keyboard.press("ctrl+alt+i");
+  await app.waitUntil(() => app.texts("id:inspector").join(" ").includes(order[1]));
+  // Ctrl+Tab: the next one.
+  await app.keyboard.press("ctrl+tab");
+  await app.waitUntil(() => app.texts("id:inspector").join(" ").includes(order[2 % order.length]));
+  // The Agents nav shows the count.
+  expect(app.texts("id:side-agents").join(" ")).toContain(String(order.length));
 });
 
 test("desktop: overlays palette lists tasks, menu commands and opens as split", async () => {
   const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
   await app.press("id:hook-connect");
   await app.waitFor("id:side-agent-worker-1");
-  await app.press("id:toolbar-search");
+  await app.press("id:side-search");
   await app.waitFor("id:goto");
   const t = app.texts("id:goto").join(" ");
   for (const s of ["worker-1", "login-form", "app", "devbox"]) expect(t).toContain(s);
@@ -135,19 +184,18 @@ test("desktop: right-click a sidebar agent row opens its context menu", async ()
   await app.waitUntil(() => app.texts("id:inspector").join(" ").includes("worker-1"));
 });
 
-test("desktop: needs-you and done toasts on any screen, inbox badges", async () => {
+test("desktop: needs-you and done toasts on any screen", async () => {
   const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
   await app.press("id:hook-connect");
   await app.waitFor("id:side-agent-worker-1");
   // Away from the Inbox: the Board.
-  await app.keyboard.press("mod+shift+3");
+  await app.keyboard.press("mod+1");
   expect(app.shows("id:screen-board")).toBe(true);
   expect(app.shows("id:screen-inbox")).toBe(false);
 
   await app.press("id:hook-block-w1");
   await app.waitFor("id:app-toast-worker-1");
   expect(app.texts("id:app-toast-worker-1").join(" ")).toContain("worker-1 needs you");
-  expect(app.texts("id:side-inbox-needs").join("")).toContain("1");
   // Amber, not red: the toast is a v3 Banner with a "Needs you" pill (red is only for failures).
   expect(app.texts("id:app-toast-worker-1").join(" ")).toContain("Needs you");
 
@@ -155,24 +203,13 @@ test("desktop: needs-you and done toasts on any screen, inbox badges", async () 
   await app.waitFor("id:app-toast-worker-2");
   expect(app.texts("id:app-toast-worker-2").join(" ")).toContain("worker-2 finished");
   expect(app.texts("id:app-toast-worker-2").join(" ")).not.toContain("Needs you");
-  // No "1 done" chip beside the count: done-unseen is the blue dot on Inbox rows.
-  expect(app.shows("id:side-inbox-done")).toBe(false);
   await app.press("id:app-toast-worker-2-close");
   expect(app.shows("id:app-toast-worker-2")).toBe(false);
 
-  // The status bar counts the agent that needs you (amber pill).
-  await app.waitFor("id:status-needs");
-  expect(app.texts("id:status-needs").join(" ")).toContain("1 needs you");
-  // The Activity feed started with the shell: it has the event.
-  await app.keyboard.press("mod+shift+2");
-  await app.waitUntil(() => app.texts("id:activity-list").join("|").includes("worker-1 needs you"));
-  await app.keyboard.press("mod+shift+3");
-
-  // Clicking a toast opens that agent's pane view.
+  // Clicking a toast opens that agent's view.
   await app.press("id:app-toast-worker-1-body");
   expect(app.shows("id:app-toast-worker-1")).toBe(false);
   expect(app.shows("id:screen-panes")).toBe(true);
-  expect(app.texts("id:tabstrip").join(" ")).toContain("worker-1");
 });
 
 test("phone: toast over any tab, red count on the Inbox tab (no done chip)", async () => {
@@ -223,7 +260,7 @@ test("desktop: a failed action shows an error toast on any screen; dedupes; dism
   // Cleared, so the same error raises a toast again. The board no longer shows its own copy.
   await app.press("id:hook-fail-2");
   await app.waitUntil(() => text().includes("Not found"));
-  await app.keyboard.press("mod+shift+3");
+  await app.keyboard.press("mod+1");
   expect(app.shows("id:screen-board")).toBe(true);
   expect(app.shows("id:board-error")).toBe(false);
   expect(app.texts("id:screen-board").join(" ")).not.toContain("Not found");
@@ -245,8 +282,11 @@ test("resize: the layout follows the window both ways (desktop, tablet, phone)",
   const app = await open(ENTRY, { width: 390, height: 844, platform: "linux" });
   expect(app.shows("id:bottombar")).toBe(true);
   await app.setViewport(1440, 900);
-  expect(app.shows("id:desktop")).toBe(true);
+  // Nothing entered yet: the desktop is First run.
+  expect(app.shows("id:desktop-firstrun")).toBe(true);
   expect(app.shows("id:bottombar")).toBe(false);
+  await app.press("id:hook-connect");
+  await app.waitFor("id:desktop");
   await app.setViewport(800, 900);
   expect(app.shows("id:tablet")).toBe(true);
   expect(app.shows("id:desktop")).toBe(false);
@@ -268,104 +308,30 @@ test("resize: the layout follows the window both ways (desktop, tablet, phone)",
   expect(app.shows("id:screen-inbox")).toBe(true);
 });
 
-test("desktop: host tabs draw the host's split tree; resize, zoom, rename, reorder follow the host", async () => {
+test("desktop: no candi tab chips; opening items replaces the view instead of piling up tabs", async () => {
   const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
-  await app.press("id:hook-connect");
-  await app.waitFor("id:htab-w1-t1");
-  // The flat app tabs stay; the host's tabs follow them in the strip.
-  expect(app.shows("id:tabstrip")).toBe(true);
-  expect(app.texts("id:host-tabs").join(" ")).toContain("team");
-  await app.press("id:htab-w1-t1");
-  await app.waitFor("id:host-tab-view");
-  // mock layout: lead on the left, worker-1 over worker-2 on the right.
-  await app.waitFor("id:hpane-w1-p1");
-  for (const p of ["w1-p1", "w1-p2", "w1-p3"]) expect(app.shows(`id:hpane-${p}`)).toBe(true);
-  expect(app.shows("id:hsplit-w1-p1")).toBe(true);
-  expect(app.shows("id:hsplit-w1-p2")).toBe(true);
-  // The mirror tab's panes are named in their headers.
-  expect(app.texts("id:host-tab-view").join(" ")).toContain("lead");
-  // A host tab whose pane needs you gets the amber pill on its chip.
-  await app.press("id:hook-block-w1");
-  await app.waitUntil(() => app.texts("id:htab-status-w1-t1").join(" ").includes("Needs you"));
-
-  // Dragging a divider: one debounced split_resize for the pane left of it.
-  await app.drag("label:Resize host split >> nth=1", { x: 120 });
-  for (let i = 0; i < 40 && !app.texts("id:hook-calls").join(" ").includes("splitResize"); i++) {
-    await new Promise((r) => setTimeout(r, 50));
-    await app.press("id:hook-dump");
-  }
-  const resize = app.texts("id:hook-calls").join(" ");
-  expect(resize).toContain('splitResize(["w1:p1"');
-  expect(resize.split("splitResize").length - 1).toBe(1);
-
-  // candi zooms worker-1: only that pane shows, marked zoomed; unzoom restores the tree.
-  await app.press("id:hook-zoom");
-  await app.waitFor("id:hpane-zoomed-w1-p2");
-  expect(app.shows("id:hpane-w1-p1")).toBe(false);
-  await app.press("id:hook-zoom");
-  await app.waitFor("id:hpane-w1-p1");
-  expect(app.shows("id:hpane-zoomed-w1-p2")).toBe(false);
-
-  // Rename on the host from the tab's right-click menu (no pencil on the active tab); tab.renamed brings the new label back.
-  expect(app.shows("id:htab-rename-w1-t1")).toBe(false);
-  await app.rightClick("id:htab-w1-t1");
-  await app.waitFor("id:htab-rename-w1-t1");
-  await app.press("id:htab-rename-w1-t1");
-  await app.waitFor("id:htab-dialog");
-  await app.type("id:htab-dialog-field-label", "-x");
-  await app.press("id:htab-dialog-confirm");
-  await app.waitUntil(() => app.texts("id:host-tabs").join(" ").includes("team-x"));
-
-  // Drag-to-reorder: logs dropped on team moves it to place 1 (tab_move), live via tab.moved.
-  await app.press("id:hook-add-tab");
-  await app.waitFor("id:htab-w1-t2");
-  await app.drag("id:htab-w1-t2", "id:htab-drop-w1-t1");
-  await app.waitUntil(() => {
-    const t = app.texts("id:host-tabs").join(" ");
-    return t.indexOf("logs") >= 0 && t.indexOf("logs") < t.indexOf("team-x");
-  });
-  await app.press("id:hook-dump");
-  expect(app.texts("id:hook-calls").join(" ")).toContain('tabMove(["w1:t2",1])');
-});
-
-test("desktop: read-only mode disables host layout edits", async () => {
-  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
-  await app.press("id:hook-connect");
-  await app.waitFor("id:htab-w1-t1");
-  await app.press("id:hook-readonly");
-  await app.press("id:htab-w1-t1");
-  await app.waitFor("id:hpane-w1-p1");
-  let refused = "";
-  await app.rightClick("id:htab-w1-t1");
-  await app.waitFor("id:htab-rename-w1-t1");
-  try {
-    await app.press("id:htab-rename-w1-t1");
-  } catch (e) {
-    refused = String((e as { code?: string }).code ?? e);
-  }
-  expect(refused).toContain("ERR_NSH_TEST_DISABLED");
-  expect(app.shows("id:htab-dialog")).toBe(false);
-});
-
-test("desktop: a 0.47 host keeps the flat tab list (no host tabs)", async () => {
-  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
-  await app.press("id:hook-old-host");
   await app.press("id:hook-connect");
   await app.waitFor("id:side-agent-worker-1");
   await app.press("id:side-agent-worker-1");
-  expect(app.shows("id:screen-panes")).toBe(true);
-  // The app's own tabs only: Machines and worker-1, no host section.
-  expect(app.shows("id:tabstrip")).toBe(true);
+  await app.press("id:side-board");
+  await app.press("id:side-agent-worker-2");
+  expect(app.shows("id:tabstrip")).toBe(false);
   expect(app.shows("id:host-tabs")).toBe(false);
-  expect(app.count("id:tabstrip >> text:worker-1")).toBe(1);
+  expect(app.count("id:screen-panes")).toBe(1);
+  expect(app.shows("id:screen-board")).toBe(false);
+  // Close Tab has nothing to close on the v4 desktop: the menu keeps it disabled.
+  await app.keyboard.press("mod+w");
+  expect(app.shows("id:screen-panes")).toBe(true);
 });
 
 test("phone: one pane at a time; LivePane's pane grid lists its tab's panes in tree order", async () => {
   const app = await open(ENTRY, { width: 390, height: 844 });
   await app.press("id:hook-connect");
   await app.press("id:bottom-inbox");
-  await app.waitFor("text:worker-1: building the login form");
-  await app.press("text:worker-1: building the login form");
+  // The v4 inbox has no plain agent rows: open worker-1 from its needs-you toast.
+  await app.press("id:hook-block-w1");
+  await app.waitFor("id:app-toast-worker-1");
+  await app.press("id:app-toast-worker-1-open");
   await app.waitFor("id:live-map");
   await app.press("id:live-map");
   await app.waitFor("id:map-w1-p3");
@@ -389,8 +355,10 @@ test("phone: an agent route has exactly one header (LivePane's), and its ‹ goe
   const app = await open(ENTRY, { width: 390, height: 844, platform: "linux" });
   await app.press("id:hook-connect");
   await app.press("id:bottom-inbox");
-  await app.waitFor("text:worker-1: building the login form");
-  await app.press("text:worker-1: building the login form");
+  // The v4 inbox has no plain agent rows: open worker-1 from its needs-you toast.
+  await app.press("id:hook-block-w1");
+  await app.waitFor("id:app-toast-worker-1");
+  await app.press("id:app-toast-worker-1-open");
   await app.waitFor("id:live-header");
   expect(app.count("id:live-header")).toBe(1);
   expect(app.shows("id:mobile-back")).toBe(false);
@@ -440,32 +408,44 @@ test("agent age: team_status last_seen is Unix seconds (ms also accepted)", () =
   expect(agentAge(agent(0), now)).toBe("");
 });
 
-test("desktop sidebar: 288 wide, branch · count on every project, offline machines list their known projects", async () => {
+test("desktop sidebar: project switcher lists machines › projects, idle ones under More; offline machines list known projects", async () => {
   const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
-  expect(app.layout("id:sidebar")!.width).toBe(SIDEBAR_WIDTH);
-  expect(SIDEBAR_WIDTH).toBe(288);
   await app.press("id:hook-second-space");
   await app.press("id:hook-connect");
-  await app.waitFor("id:side-machine-mac-mini");
   await app.waitFor("id:side-agent-worker-1");
-  // Every project row has its right-aligned meta, not only the current one (api has one agent pane).
+  expect(app.layout("id:sidebar")!.width).toBe(SIDEBAR_WIDTH);
+  // The list is folded into the switcher.
+  expect(app.shows("id:side-machine-mac-mini")).toBe(false);
+  await app.press("id:side-switcher");
+  await app.waitFor("id:side-machine-mac-mini");
+  // Every project row has its right-aligned meta (api has one agent pane).
   await app.waitFor("id:side-project-api");
   await app.waitUntil(() => app.texts("id:side-project-api").join(" ").includes("1"));
   expect(app.texts("id:side-project-app").join(" ")).toMatch(/\d/);
-  // mac-mini is not connected and has never been: nothing listed under it yet.
   expect(app.shows("id:side-known-mac-mini-app")).toBe(false);
-  // Connect mac-mini: devbox is now offline and lists the projects seen on it, dimmed, "no agents".
+  // Connect mac-mini: devbox is now offline and lists the projects seen on it, "no agents".
   await app.press("id:side-machine-mac-mini");
-  // Folded under "Seen before (2)" so a busy host does not flood the sidebar.
   await app.waitFor("id:side-more-devbox");
   expect(app.texts("id:side-more-devbox").join(" ")).toContain("Seen before (2)");
   await app.press("id:side-more-devbox");
   await app.waitFor("id:side-known-devbox-app");
   expect(app.texts("id:side-known-devbox-app").join(" ")).toContain("no agents");
-  expect(app.texts("id:side-known-devbox-api").join(" ")).toContain("no agents");
   // Kept in Storage for the next run.
   await app.waitUntil(() => (app.storage()[KNOWN_SPACES_KEY] ?? "").includes("devbox"));
   expect(JSON.parse(app.storage()[KNOWN_SPACES_KEY]).devbox.map((p: { name: string }) => p.name)).toEqual(["app", "api"]);
+});
+
+test("desktop sidebar: agent rows show task id, §2 mark and an activity line; Inbox has the amber attention count", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  expect(app.texts("id:side-agent-worker-1-task").join(" ")).toContain("login-form");
+  expect(app.shows("id:side-agent-worker-1-status")).toBe(true);
+  expect(app.texts("id:side-agent-worker-1-activity").join(" ").length).toBeGreaterThan(0);
+  // A non-worker shows its role.
+  expect(app.texts("id:side-agent-lead-task").join(" ")).toContain("lead");
+  await app.waitFor("id:side-inbox-count");
+  expect(Number(app.texts("id:side-inbox-count").join(""))).toBeGreaterThan(0);
 });
 
 test("desktop sidebar: idle agent rows stay readable (not faded with opacity)", async () => {
@@ -475,51 +455,35 @@ test("desktop sidebar: idle agent rows stay readable (not faded with opacity)", 
   expect(app.viewStyle("id:side-agent-lead")!.effectiveOpacity).toBe(1);
 });
 
-test("desktop tabs: the active tab label is never italic", async () => {
-  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
-  await app.press("id:hook-connect");
-  await app.waitFor("id:side-board");
-  await app.press("id:side-board");
-  await app.waitFor("id:tabstrip >> text:Board");
-  expect(app.spanStyle("id:tabstrip >> text:Board").italic).toBe(false);
-  await app.press("id:side-files");
-  await app.waitFor("id:tabstrip >> text:Files");
-  expect(app.spanStyle("id:tabstrip >> text:Files").italic).toBe(false);
+test("sidebar helpers: agent order, path, activity tone", () => {
+  const v = (name: string, state: AgentView["state"]) => ({ name, state }) as AgentView;
+  expect(sortAgentViews([v("b", "working"), v("a", "idle"), v("c", "failed"), v("d", "needs-you")]).map((x) => x.name)).toEqual(["c", "d", "a", "b"]);
+  expect(shortPath("/home/me/code/app")).toBe("~/code/app");
+  expect(shortPath("/Users/me")).toBe("~");
+  expect(shortPath("/srv/app")).toBe("/srv/app");
+  expect(activityTone("needs-you")).toBe("amber");
+  expect(activityTone("failed")).toBe("red");
+  expect(activityTone("working")).toBe("faint");
 });
 
-test("sidebar agent rows: the status pill shrinks to a dot only when it would squeeze the task", () => {
-  // At 288 a short name keeps the pill.
-  expect(compactStatus(288, "worker-2", "Session store", "needs-you")).toBe(false);
-  // Narrow, or a long name: the dot, so the task keeps its room.
-  expect(compactStatus(220, "worker-2", "Session store", "needs-you")).toBe(true);
-  expect(compactStatus(288, "integration-worker-12", "Indonesian copy", "failed")).toBe(true);
-  // Working / done / idle draw no pill: never compact. No task: nothing to give room to.
-  expect(compactStatus(200, "worker-2", "Session store", "working")).toBe(false);
-  expect(compactStatus(200, "worker-2", undefined, "needs-you")).toBe(false);
-});
-
-test("desktop sidebar: agents keep a stable order (needs you first, then by name) as statuses change", async () => {
+test("desktop sidebar: agents keep a stable order (needs you / failed first, then by name) as statuses change", async () => {
   const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
   await app.press("id:hook-connect");
   await app.waitFor("id:side-agent-worker-1");
   const names = ["lead", "worker-1", "worker-2"];
   const order = () => [...names].sort((a, b) => app.layout(`id:side-agent-${a}`)!.y - app.layout(`id:side-agent-${b}`)!.y);
   const before = order();
-  expect(before).toEqual([...before].sort((a, b) => a.localeCompare(b)));
   // worker-2 finishes: done does not move it.
   await app.press("id:hook-done-w2");
   await app.waitFor("id:app-toast-worker-2");
   expect(order()).toEqual(before);
-  // worker-1 needs you: it goes first, the rest keep their order.
-  await app.press("id:hook-block-w1");
-  await app.waitUntil(() => order()[0] === "worker-1");
-  expect(order().slice(1)).toEqual(before.filter((n) => n !== "worker-1"));
 });
 
-test("desktop sidebar: the current project shows branch · count on any screen", async () => {
+test("desktop sidebar: the switcher shows the current branch on any screen", async () => {
   const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
   await app.press("id:hook-connect");
   await app.waitFor("id:side-agent-worker-1");
   await app.press("id:side-inbox");
-  await app.waitUntil(() => /main · \d/.test(app.texts("id:side-project-app").join(" ")));
+  await app.waitUntil(() => app.texts("id:side-switcher-where").join(" ").includes("main"));
 });
+

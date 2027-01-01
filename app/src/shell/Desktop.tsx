@@ -1,20 +1,19 @@
-// Desktop and tablet chrome, v3 (design/previews/v3/desktop-main.png): one top
-// bar (app name, sidebar toggle, tabs as rounded chips, "+", the Jump field,
-// split and inspector toggles), main area with app-side splits, docked or
-// overlay panels, and a status bar (machine · project · branch, counts).
+// Desktop and tablet chrome. v4 desktop (design/v4-SPEC.md §1): no top bar and no tab chips;
+// the sidebar carries the project, nav and connection, the main area shows one view (or an
+// app-side split), and while reconnecting the last data stays, greyed, under a banner (§3.6).
+// Tablet keeps the v3 top bar (menu, sidebar overlay, Jump field, inspector) and status bar.
 import { Text, View } from "nsh";
 import type { JSX } from "nsh";
-import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Tab as BaseTab, Tabs } from "nsh/base";
+import { Button as BaseButton, ResizablePanel, ResizablePanelGroup } from "nsh/base";
 import type { Store } from "../store";
 import { itemKey, itemLabel, VIEW_GLYPHS, type NavItem, type ShellApi } from "../screens";
-import { BOARD_STATUS, HarnessIcon, Icon, IconButton, iconFor, Label, Logo, Menu, type MenuEntry, Pill, StatusIndicator, TEXT_SIZE, TONE_TEXT, TONE_TOKEN, v3Status, V3_RADIUS, type Tone, type V3Status } from "../ui";
+import { ActionButton, BOARD_STATUS, Icon, IconButton, iconFor, Label, Logo, Pill, StatusIndicator, TEXT_SIZE, TONE_TEXT, TONE_TOKEN, V3_RADIUS, type Tone, type V3Status } from "../ui";
 import type { Nav } from "./nav";
 import type { PaneHostApi } from "../screens/panes";
 import { SHORTCUTS, shortcutLabel } from "./menu";
-import { agentEntries, currentBranch, currentProjectName, harnessOf, projectHostTabs, v3Counts } from "./status";
-import { ItemContextMenu } from "../screens/overlays";
+import { agentEntries, currentBranch, currentProjectName, v3Counts } from "./status";
 import { ScreenHost } from "./ScreenHost";
-import { HostTabs, HostTabView, hostTabsOn, openHostTab, tabLabel } from "./HostLayout";
+import { HostTabView } from "./HostLayout";
 import { knownSpaces, SIDEBAR_WIDTH } from "./Sidebar";
 
 /** Glyph and tone of an item (split header). */
@@ -26,13 +25,6 @@ export function itemGlyph(store: Store, item: NavItem): { glyph: string; tone: T
   if (!a) return { glyph: "$", tone: "muted" };
   const spec = BOARD_STATUS[a.status];
   return { glyph: spec.glyph, tone: spec.tone };
-}
-
-/** The v3 state and harness of an item's agent (tab chips); idle for views and pages. */
-export function itemState(store: Store, item: NavItem): { status: V3Status; harness: string | null } {
-  if (item.kind !== "agent") return { status: "idle", harness: null };
-  const a = agentEntries(store).find((x) => x.name === item.name);
-  return a ? { status: v3Status(a.status), harness: harnessOf(a.agent) } : { status: "idle", harness: null };
 }
 
 export interface ShellToolbarProps {
@@ -74,11 +66,7 @@ export function ShellToolbar(props: ShellToolbarProps) {
         size="sm"
         onPress={props.onToggleSidebar}
       />
-      <View class="flex-1 flex-row items-center gap-1 pl-2">
-        <If when={!props.tablet}>
-          <TabStrip store={props.store} nav={props.nav} shell={props.shell} />
-        </If>
-      </View>
+      <View class="flex-1" />
       <BaseButton
         testID="toolbar-search"
         accessibilityLabel="Jump to an agent or run"
@@ -111,131 +99,6 @@ export function ShellToolbar(props: ShellToolbarProps) {
         selected={props.inspectorShown}
         onPress={props.onToggleInspector}
       />
-    </View>
-  );
-}
-
-/** One app tab as a rounded chip: harness, label, a "Needs you" pill (or another status mark), close. */
-function AppTabChip(props: { store: Store; nav: Nav; shell: ShellApi; id: string; items: NavItem[]; focus: number; pinned: boolean }) {
-  const first = () => props.items[0];
-  const active = () => props.nav.active() === props.id && !props.nav.activeHost();
-  const state = () => {
-    // A split tab shows its most urgent agent.
-    const states = props.items.map((i) => itemState(props.store, i));
-    return states.find((s) => s.status === "needs-you") ?? states.find((s) => s.status === "failed") ?? states[0];
-  };
-  const label = () => (props.items.length > 1 ? `${itemLabel(first())} +${props.items.length - 1}` : itemLabel(first()));
-  return (
-    <ItemContextMenu testID={`ctx-tab-${props.id}`} store={props.store} shell={props.shell} item={props.items[props.focus] ?? first()}>
-      <BaseTab
-        testID={`tab-${props.id}`}
-        selected={active()}
-        onPress={() => props.nav.active.set(props.id)}
-        accessibilityLabel={props.items.map(itemLabel).join(" | ")}
-        class={`group h-7 max-w-[220px] flex-row items-center gap-2 px-2.5 ${V3_RADIUS.row} ${active() ? "bg-raised" : "hover:bg-surface"}`}
-      >
-        <If when={state().harness}>
-          <HarnessIcon harness={state().harness} />
-        </If>
-        <Text class={`font-sans text-[13px] leading-[18px] line-clamp-1 ${active() ? "font-medium text-strong" : "text-muted-foreground"} ${props.pinned || active() ? "" : "italic"}`}>
-          {label()}
-        </Text>
-        <If when={state().status !== "idle"}>
-          <StatusIndicator testID={`tab-${props.id}-status`} status={state().status} showIdle={false} />
-        </If>
-        <If when={active()}>
-          <BaseButton testID={`tab-close-${props.id}`} accessibilityLabel="Close tab" onPress={() => props.nav.closeTab(props.id)} class={`h-4 w-4 items-center justify-center ${V3_RADIUS.sm} hover:bg-surface1`}>
-            <Text class={`${TEXT_SIZE.xs} text-muted-foreground`}>×</Text>
-          </BaseButton>
-        </If>
-      </BaseTab>
-    </ItemContextMenu>
-  );
-}
-
-/** Most tab chips the top bar draws (app + host); the rest go in the "⋯ N" overflow menu. */
-export const MAX_TAB_CHIPS = 8;
-
-/** A chip of the strip: an app tab or a host tab. */
-export type Chip = { kind: "app" | "host"; id: string };
-
-/**
- * The first `max` chips are shown, the rest hidden; a hidden active chip takes the last shown
- * place (so the active tab is always visible). Order is otherwise kept.
- */
-export function capChips(chips: Chip[], max: number, isActive: (c: Chip) => boolean): { shown: Chip[]; hidden: Chip[] } {
-  if (chips.length <= max) return { shown: chips, hidden: [] };
-  const shown = chips.slice(0, max);
-  const hidden = chips.slice(max);
-  const a = hidden.findIndex(isActive);
-  if (a >= 0 && max > 0) {
-    const [active] = hidden.splice(a, 1);
-    hidden.unshift(shown.pop()!);
-    shown.push(active);
-  }
-  return { shown, hidden };
-}
-
-/** The tab chips in the top bar: the app's tabs, then the open project's host tabs (0.48), capped with an overflow menu, then "+". Right-click: the item's menu. */
-export function TabStrip(props: { store: Store; nav: Nav; shell: ShellApi }) {
-  const hostTabs = () => (hostTabsOn(props.store) ? projectHostTabs(props.store) : []);
-  const chips = () =>
-    capChips(
-      [...props.nav.appTabs().map((t) => ({ kind: "app" as const, id: t.id })), ...hostTabs().map((t) => ({ kind: "host" as const, id: t.id }))],
-      MAX_TAB_CHIPS,
-      (c) => (c.kind === "app" ? props.nav.active() === c.id && !props.nav.activeHost() : props.nav.activeHost() === c.id),
-    );
-  const shownApp = () => {
-    const ids = new Set(chips().shown.filter((c) => c.kind === "app").map((c) => c.id));
-    return props.nav.appTabs().filter((t) => ids.has(t.id));
-  };
-  const shownHost = () => chips().shown.filter((c) => c.kind === "host").map((c) => c.id);
-  const overflow = (): MenuEntry[] =>
-    chips().hidden.map((c) => {
-      if (c.kind === "host") {
-        const t = hostTabs().find((x) => x.id === c.id);
-        return { id: `host:${c.id}`, label: t ? tabLabel(t) : c.id };
-      }
-      const t = props.nav.appTabs().find((x) => x.id === c.id);
-      const first = t?.items[0];
-      return { id: `app:${c.id}`, label: first ? itemLabel(first) : c.id };
-    });
-  const pick = (id: string) => {
-    const [kind, ...rest] = id.split(":");
-    const key = rest.join(":");
-    if (kind === "app") props.nav.active.set(key);
-    else {
-      const t = hostTabs().find((x) => x.id === key);
-      if (t) openHostTab(props.store, props.nav, t);
-    }
-  };
-  return (
-    <View testID="tabstrip" class="flex-1 flex-row items-center gap-1">
-      <Tabs accessibilityLabel="Open items" class="flex-row items-center gap-1">
-        <Each of={shownApp()}>
-          {(t) => <AppTabChip store={props.store} nav={props.nav} shell={props.shell} id={t().id} items={t().items} focus={t().focus} pinned={t().pinned} />}
-        </Each>
-      </Tabs>
-      <If when={hostTabsOn(props.store)}>
-        <HostTabs store={props.store} nav={props.nav} shown={shownHost()} />
-      </If>
-      <If when={chips().hidden.length > 0}>
-        <Menu
-          testID="tab-overflow"
-          items={overflow()}
-          onSelect={pick}
-          trigger={
-            <BaseButton
-              testID="tab-overflow-button"
-              accessibilityLabel={`${chips().hidden.length} more tabs`}
-              class={`h-7 flex-row items-center px-2 ${V3_RADIUS.row} hover:bg-surface`}
-            >
-              <Text class="font-sans text-[13px] leading-[18px] text-muted-foreground">{`⋯ ${chips().hidden.length}`}</Text>
-            </BaseButton>
-          }
-        />
-      </If>
-      <IconButton testID="tab-new" icon="plus" tone="muted" label="New tab" size="sm" onPress={props.shell.openPalette} />
     </View>
   );
 }
@@ -378,7 +241,22 @@ export function OverlayPanel(props: { side: "left" | "right"; testID: string; on
   );
 }
 
-/** Desktop body: resizable sidebar | main (tabs + splits) | docked inspector. */
+/** §3.6: while the connected machine is unreachable, a banner over the last data (which stays, greyed). */
+export function ReconnectBanner(props: { store: Store }) {
+  const s = props.store;
+  const offline = () => s.conn().machine !== null && !s.online();
+  return (
+    <If when={offline()}>
+      <View testID="reconnect-banner" class="h-9 flex-row items-center gap-2 border-b border-hairline bg-tone-amber-bg px-4">
+        <View class="h-[7px] w-[7px] rounded-full bg-tone-amber" />
+        <Label class="flex-1" size="sm" tone="amber" truncate>{`Reconnecting to ${s.conn().machine ?? "the machine"}… showing the last data`}</Label>
+        <ActionButton testID="reconnect-retry" label="Retry now" kind="ghost" size="sm" onPress={() => void Promise.resolve(s.reconnect()).catch(() => {})} />
+      </View>
+    </If>
+  );
+}
+
+/** Desktop body: sidebar | main (one view, or app-side splits, under the reconnect banner) | docked inspector. */
 export function DesktopBody(props: {
   store: Store;
   nav: Nav;
@@ -386,15 +264,27 @@ export function DesktopBody(props: {
   sidebar: JSX.Element;
   inspector: JSX.Element;
   inspectorDocked: boolean;
+  /** Drawn over the main area (right of the sidebar): the task drawer host. */
+  overlay?: JSX.Element;
 }) {
+  const offline = () => props.store.conn().machine !== null && !props.store.online();
   return (
     <ResizablePanelGroup testID="desktop-panels" class="flex-1" handleClass="bg-hairline" handleAccessibilityLabel="Resize panel">
       <ResizablePanel size={SIDEBAR_WIDTH} minSize={200} maxSize={400} fixed visible={props.nav.sidebarOpen()}>
         {props.sidebar}
       </ResizablePanel>
       <ResizablePanel minSize={560}>
-        <View class="flex-1 flex-col">
-          <MainArea store={props.store} nav={props.nav} shell={props.shell} />
+        <View testID="desktop-main" class="relative flex-1 flex-col">
+          <ReconnectBanner store={props.store} />
+          <View testID="desktop-content" class={`flex-1 flex-col ${offline() ? "opacity-60" : ""}`}>
+            <MainArea store={props.store} nav={props.nav} shell={props.shell} />
+          </View>
+          <If when={!props.nav.sidebarOpen()}>
+            <View class="absolute left-2 top-2">
+              <IconButton testID="show-sidebar" icon="sidebar" tone="muted" label={`Show sidebar (${shortcutLabel(SHORTCUTS.toggleSidebar())})`} size="sm" onPress={props.nav.toggleSidebar} />
+            </View>
+          </If>
+          {props.overlay}
         </View>
       </ResizablePanel>
       <ResizablePanel size={300} minSize={260} maxSize={420} fixed visible={props.nav.inspectorOpen() && props.inspectorDocked}>

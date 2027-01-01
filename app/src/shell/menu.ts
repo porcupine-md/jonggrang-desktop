@@ -2,7 +2,7 @@
 // shortcuts (§5.9). The menu is the one place shortcuts are bound: macOS shows
 // it in the menu bar, Linux keeps its shortcuts and shows the same tree behind
 // the toolbar's ☰ (Menu.popup). Items with no API behind them are left out.
-import { platform } from "nsh";
+import { platform, signal } from "nsh";
 import type { MenuItem } from "nsh/desktop";
 import type { ViewId } from "../screens";
 
@@ -25,15 +25,61 @@ export const SHORTCUTS = {
   splitDown: () => k("mod+shift+d", "ctrl+shift+e"),
   back: () => k("mod+[", "alt+left"),
   forward: () => k("mod+]", "alt+right"),
-  nextNeeding: () => "mod+j",
-  nextTab: () => k("mod+shift+]", "ctrl+pagedown"),
-  prevTab: () => k("mod+shift+[", "ctrl+pageup"),
-  tab: (n: number) => k(`mod+${n}`, `alt+${n}`),
+  // v4 §4: views, agents, attention, composer.
+  board: () => "mod+1",
+  agents: () => "mod+2",
+  inbox: () => "mod+3",
+  /** Jump to agent row `n` (1-6): ⌘4…⌘9. */
+  agent: (n: number) => `mod+${n + 3}`,
+  cycleAgents: () => "ctrl+tab",
+  cycleAgentsBack: () => "ctrl+shift+tab",
+  nextNeedsYou: () => "mod+alt+a",
+  focusComposer: () => "mod+l",
   nextSplit: () => k("mod+alt+right", "ctrl+alt+right"),
   prevSplit: () => k("mod+alt+left", "ctrl+alt+left"),
   shortcuts: () => k("mod+/", "ctrl+shift+/"),
-  view: (n: number) => `mod+shift+${n}`,
 };
+
+/**
+ * The §4 keyboard table (design/v4-SPEC.md), one source for the shortcut sheet and the palette.
+ * `keys` are display strings of the platform (⌘ on macOS, Ctrl elsewhere); `bound` says whether
+ * the shell binds the key itself (the others belong to the screen that has the focus).
+ */
+export interface KeymapEntry {
+  group: "Navigate" | "Agent" | "Board" | "Split" | "Approvals" | "Inbox" | "Review" | "Help";
+  keys: string;
+  action: string;
+  bound: boolean;
+}
+
+export function keymap(): KeymapEntry[] {
+  const L = shortcutLabel;
+  const S = SHORTCUTS;
+  return [
+    { group: "Navigate", keys: `${L(S.board())} / ${L(S.agents())} / ${L(S.inbox())}`, action: "Board / Agents / Inbox", bound: true },
+    { group: "Navigate", keys: `${L(S.agent(1))}…${L(S.agent(6))}, ${L(S.cycleAgents())}`, action: "Jump to agent n / cycle agents", bound: true },
+    { group: "Navigate", keys: L(S.nextNeedsYou()), action: "Next needs-you item", bound: true },
+    { group: "Agent", keys: `${L("mod+j")} / ${L("mod+t")}`, action: "Conversation / Terminal tab", bound: false },
+    { group: "Agent", keys: L(S.focusComposer()), action: "Focus the composer (on the Board: talk to the lead)", bound: true },
+    { group: "Agent", keys: `⏎ / ${L("shift+enter")} / ${L("mod+enter")}`, action: "Send or queue / newline / type into the terminal", bound: false },
+    { group: "Agent", keys: "Esc", action: "Stop the agent / Deny / close the drawer", bound: false },
+    { group: "Approvals", keys: "1 / 2 / 3", action: "Approve once / session / always", bound: false },
+    { group: "Split", keys: `${L("mod+\\")}, ${L("mod+alt+left")} / ${L("mod+alt+right")}`, action: "Split, move focus", bound: false },
+    { group: "Board", keys: "N, /", action: "New task, filter", bound: false },
+    { group: "Review", keys: `${L("mod+enter")}, ${L("mod+shift+r")}`, action: "Approve, reject with comments", bound: false },
+    { group: "Help", keys: `${L(S.palette())}, ${L(S.shortcuts())}`, action: "Palette, shortcut sheet", bound: true },
+    { group: "Inbox", keys: "J / K, E", action: "Move, mark done", bound: false },
+    { group: "Inbox", keys: "R", action: "Retry a failed gate", bound: false },
+    { group: "Review", keys: "C", action: "Comment on the focused diff line", bound: false },
+  ];
+}
+
+/**
+ * ⌘L: a screen with a composer focuses it when this changes (the agent workspace; on the Board,
+ * the lead composer). The value is a counter; react to changes, not to the value.
+ */
+export const composerFocusRequest = signal(0);
+export const requestComposerFocus = () => composerFocusRequest.set(composerFocusRequest() + 1);
 
 /** Readable form of a shortcut for tooltips and the palette (`⌘K`, `Ctrl+K`). */
 export function shortcutLabel(s: string): string {
@@ -68,13 +114,20 @@ export interface MenuCommands {
   forward(): void;
   canGoBack(): boolean;
   canGoForward(): boolean;
-  nextTab(): void;
-  prevTab(): void;
-  selectTab(index: number): void;
+  /** ⌘2: the last selected agent, else the first. */
+  showAgents(): void;
+  /** ⌘4…⌘9: agent row `index` (0-based). */
+  selectAgent(index: number): void;
+  agentCount(): number;
+  cycleAgent(delta: number): void;
+  /** Whether Close Tab applies (tablet and desktop keep one view: no). */
   tabCount(): number;
   nextSplit(): void;
   prevSplit(): void;
-  nextNeeding(): void;
+  /** ⌥⌘A: the next needs-you item, from anywhere. */
+  nextNeedsYou(): void;
+  /** ⌘L: focus the composer. */
+  focusComposer(): void;
   machines(): string[];
   openMachine(name: string): void;
   /** Selected agent actions; null hides them (no agent, or read-only). */
@@ -82,10 +135,9 @@ export interface MenuCommands {
   interrupt: (() => void) | null;
 }
 
+/** Views without a §4 key (Board, Agents and Inbox have ⌘1-3). */
 const VIEWS: [ViewId, string][] = [
-  ["inbox", "Inbox"],
   ["activity", "Activity"],
-  ["board", "Board"],
   ["files", "Files"],
   ["memory", "Memory"],
 ];
@@ -117,7 +169,10 @@ export function buildMenu(c: MenuCommands): MenuItem[] {
         { label: c.sidebarShown() ? "Hide Sidebar" : "Show Sidebar", shortcut: S.toggleSidebar(), onSelect: c.toggleSidebar },
         { label: c.inspectorShown() ? "Hide Inspector" : "Show Inspector", shortcut: S.toggleInspector(), onSelect: c.toggleInspector },
         { type: "separator" },
-        ...VIEWS.map(([id, label], i): MenuItem => ({ label, shortcut: S.view(i + 1), onSelect: () => c.showView(id) })),
+        { label: "Board", shortcut: S.board(), onSelect: () => c.showView("board") },
+        { label: "Agents", shortcut: S.agents(), onSelect: c.showAgents },
+        { label: "Inbox", shortcut: S.inbox(), onSelect: () => c.showView("inbox") },
+        ...VIEWS.map(([id, label]): MenuItem => ({ label, onSelect: () => c.showView(id) })),
         { label: "Machines", onSelect: () => c.showView("machines") },
         { type: "separator" },
         { label: "Split Right", shortcut: S.splitRight(), disabled: !c.canSplit(), onSelect: c.splitRight },
@@ -135,12 +190,13 @@ export function buildMenu(c: MenuCommands): MenuItem[] {
         { type: "separator" },
         { label: "Go to Anything…", shortcut: S.palette(), onSelect: c.palette },
         { label: "Go to Agent…", shortcut: S.goToAgent(), onSelect: c.goToAgent },
-        { label: "Next Needing You", shortcut: S.nextNeeding(), onSelect: c.nextNeeding },
+        { label: "Next Needing You", shortcut: S.nextNeedsYou(), onSelect: c.nextNeedsYou },
+        { label: "Focus Composer", shortcut: S.focusComposer(), onSelect: c.focusComposer },
         { type: "separator" },
-        { label: "Next Tab", shortcut: S.nextTab(), onSelect: c.nextTab },
-        { label: "Previous Tab", shortcut: S.prevTab(), onSelect: c.prevTab },
-        ...[1, 2, 3, 4, 5, 6, 7, 8, 9].map(
-          (n): MenuItem => ({ label: `Tab ${n}`, shortcut: S.tab(n), disabled: n > c.tabCount(), onSelect: () => c.selectTab(n - 1) }),
+        { label: "Next Agent", shortcut: S.cycleAgents(), disabled: c.agentCount() < 1, onSelect: () => c.cycleAgent(1) },
+        { label: "Previous Agent", shortcut: S.cycleAgentsBack(), disabled: c.agentCount() < 1, onSelect: () => c.cycleAgent(-1) },
+        ...[1, 2, 3, 4, 5, 6].map(
+          (n): MenuItem => ({ label: `Agent ${n}`, shortcut: S.agent(n), disabled: n > c.agentCount(), onSelect: () => c.selectAgent(n - 1) }),
         ),
         { label: "Next Split", shortcut: S.nextSplit(), disabled: !c.hasSplit(), onSelect: c.nextSplit },
         { label: "Previous Split", shortcut: S.prevSplit(), disabled: !c.hasSplit(), onSelect: c.prevSplit },
