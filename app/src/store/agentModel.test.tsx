@@ -783,3 +783,16 @@ test("v6 F8: the sidebar subtitle drops a finished task", () => {
   expect(roleTask(store, "worker-1", "worker", "tally-cli")).toBe(null);
   expect(roleTask(store, "worker-1", "worker", "docs")).toBe("docs");
 });
+
+test("v6 F8: a re-read right after an answer that still shows the same box does not bring the card back", async () => {
+  const { store, mock } = await v50();
+  mock.setPaneText("w1:p1", TRUST_SCREEN);
+  await store.checkNeedsInput("w1:p1");
+  await until(() => store.agentView("lead")?.state === "needs-you");
+  await store.approve("lead", "1");
+  // Claude is still redrawing: the dialog is on the screen a moment longer.
+  await store.checkNeedsInput("w1:p1");
+  expect(store.agentView("lead")?.needsInput).toBe(null);
+  expect(store.trustWaiting()).toEqual([]);
+  store.stop();
+});

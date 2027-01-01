@@ -331,6 +331,22 @@ test("kanban: New task box prompts the lead; header New task is the task_add for
   expect(app.texts("id:board-col-queued").join(" ")).toContain("Release notes");
 });
 
+test("v6 F3: trust dialogs count in Needs you and the banner's Trust all answers every agent", async () => {
+  const app = await open("./board.trust.entry.tsx", DESKTOP);
+  await app.waitFor("id:board-trust");
+  await app.waitUntil(() => app.texts("id:trust-banner-text").join("") === "2 agents wait for a trust prompt");
+  // The board count is the Inbox's Needs-you section, and both trust dialogs are in it.
+  const needs = () => Number(app.texts("id:attention-needs").join(""));
+  await app.waitUntil(() => needs() >= 2);
+  expect(app.texts("id:board-needs-you").join("")).toBe(`Needs you · ${needs()}`);
+  const before = needs();
+  await app.press("id:trust-all");
+  await app.waitUntil(() => !app.shows("id:board-trust"));
+  await app.waitUntil(() => needs() === before - 2);
+  expect(app.texts("id:board-needs-you").join("")).toBe(`Needs you · ${needs()}`);
+  expect(app.shows("id:board-trust-error")).toBe(false);
+});
+
 test("kanban: card menu retries a failed gate and cancels; filter and chips", async () => {
   const app = await open("./board.v4.entry.tsx", DESKTOP);
   await app.waitFor("id:board-card-billing");

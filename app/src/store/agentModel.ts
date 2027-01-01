@@ -713,6 +713,11 @@ export interface AgentModelOptions {
   tickMs?: number;
   /** Panes with a prompt are re-read this often, so an answer typed in the terminal clears it (ms). */
   recheckMs?: number;
+  /** A screen read slower than this is dropped so the next recheck tries again (ms, default 6000). */
+  readTimeoutMs?: number;
+  /** After an answer, a re-read showing the same prompt is ignored this long: Claude is still
+   * redrawing (ms, default 3000). */
+  answerGraceMs?: number;
   /** How long a viewed plain question stays out of the Inbox (ms, default QUESTION_HOLD_MS). */
   questionHoldMs?: number;
   /** OS notification hook (default: nsh Notifications, errors ignored). */
@@ -838,6 +843,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   const windowMs = options.workingWindowMs ?? 5000;
   const tickMs = options.tickMs ?? 1000;
   const recheckMs = options.recheckMs ?? 4000;
+  const readTimeoutMs = options.readTimeoutMs ?? 6000;
+  const answerGraceMs = options.answerGraceMs ?? 3000;
   const holdMs = options.questionHoldMs ?? QUESTION_HOLD_MS;
   const notify = options.notify ?? defaultNotify;
   const setBadge = options.setBadge ?? defaultBadge;
@@ -1000,6 +1007,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   const quietTimers = new Map<string, number>();
   const checking = new Set<string>();
   const again = new Set<string>();
+  /** The prompt last answered per pane and when: a re-read within answerGraceMs showing it is stale. */
+  const answeredBox = new Map<string, { at: number; json: string }>();
   let running = false;
   let tickTimer: number | undefined;
   let lastRecheck = 0;
@@ -1024,12 +1033,25 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     }
     checking.add(pane);
     try {
-      const screen = await host.paneRead(pane, undefined, true);
+      // A read that never answers must not keep the pane in `checking` (a stale card forever).
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const screen = await Promise.race([
+        host.paneRead(pane, undefined, true),
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => reject(new Error("pane_read timed out")), readTimeoutMs);
+        }),
+      ]).finally(() => clearTimeout(timer));
       let found: NeedsInput | null = null;
       try {
         found = parsers.detectNeedsInput(screen, harnessOfPane(pane));
       } catch (e) {
         host.fail(e);
+      }
+      const last = answeredBox.get(pane);
+      if (found && last && Date.now() - last.at < answerGraceMs && JSON.stringify(found) === last.json) {
+        // The box just answered, still on screen: look again once the grace is over.
+        scheduleCheck(pane, answerGraceMs);
+        return null;
       }
       setNeeds(pane, found);
       return found;
@@ -1227,6 +1249,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   async function approve(agent: string, key: string): Promise<void> {
     const pane = paneFor(agent);
     await host.paneKeys(pane, key.split(" ").filter(Boolean));
+    const box = needsInput()[pane];
+    if (box) answeredBox.set(pane, { at: Date.now(), json: JSON.stringify(box) });
     setNeeds(pane, null);
     markAnswered(agent);
     scheduleCheck(pane);
