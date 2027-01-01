@@ -1,283 +1,217 @@
-// Inbox v3 over the mock store: grouped cards, unread, desktop split + hover actions, mobile swipes. Toasts are the shell's (shell/shell.test.tsx).
+// v4 attention inbox (§3.5) over MockBackend.v4(): sections, segments, item cards per kind,
+// their actions, items leaving on their own, and the pure key map / buttons / gate-log parts.
 import { expect, open, test } from "nsh/test";
-import { agentSummary, isChromeLine, previewLine, usageLabel } from "./model";
+import { nativeParsers, V4_SCREENS, type AttentionItem } from "../../store";
+import {
+  countsOf,
+  digitAnswer,
+  failureMessage,
+  focusedId,
+  gateFailure,
+  headerLine,
+  inboxKey,
+  inSegment,
+  kindPill,
+  moveFocus,
+  nextNeedsYou,
+  promptButtons,
+  pruneDismissed,
+} from "./attention";
 
 const ENTRY = "./inbox.entry.tsx";
+const DESKTOP = { width: 1440, height: 900, platform: "linux" } as const;
 
-test("desktop: grouped cards, selected pane, hover actions, open, approve", async () => {
-  const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
-  await app.waitFor("id:inbox-row-worker-1");
-  expect(app.shows("id:screen-inbox")).toBe(true);
+const W1 = "id:inbox-item-permission-worker-1";
+const W2 = "id:inbox-item-question-worker-2";
+const REVIEW = "id:inbox-item-review-api-auth";
+const FAILED = "id:inbox-item-failed-billing";
+const DONE = "id:inbox-item-done-worker-6";
+
+async function ready() {
+  const app = await open(ENTRY, DESKTOP);
+  await app.waitFor(W1, { timeout: 10000 });
+  await app.waitFor(W2, { timeout: 10000 });
+  await app.waitFor(FAILED);
+  return app;
+}
+const calls = (app: Awaited<ReturnType<typeof open>>) => app.texts("id:calls").join("\n");
+const opened = (app: Awaited<ReturnType<typeof open>>) => app.texts("id:opened").join(" ");
+
+// ---------------------------------------------------------------- screen
+
+test("header, segments and the four sections in §3.5 order", async () => {
+  const app = await ready();
   expect(app.texts("id:inbox-title").join("")).toBe("Inbox");
-  expect(app.texts("id:inbox-subtitle").join("")).toContain("devbox");
-  expect(app.texts("id:inbox-subtitle").join("")).toContain("agents");
-  expect(app.shows("id:inbox-section-working")).toBe(true);
-  expect(app.shows("id:inbox-section-done")).toBe(true); // api-auth: gate passed, waiting for approval
-  expect(app.shows("id:inbox-section-idle")).toBe(true);
-  expect(app.shows("id:inbox-calm")).toBe(true);
-  // Card order: done before working before idle; idle starts collapsed.
-  const all = app.texts("id:inbox-list").join("|");
-  expect(all.indexOf("Done")).toBeLessThan(all.indexOf("Working"));
-  expect(all.indexOf("Working")).toBeLessThan(all.indexOf("Idle"));
-  expect(app.shows("id:inbox-card-idle")).toBe(false);
-  await app.press("id:inbox-section-idle");
-  await app.waitFor("id:inbox-card-idle");
-  expect(app.texts("id:inbox-row-api-auth-detail").join("")).toContain("waiting for approval");
-
-  // The right side shows the selected agent's pane.
-  await app.waitFor("id:inbox-pane");
-  await app.waitFor("id:screen-panes");
-
-  // Select lead: its pane shows at the right (and is marked seen there).
-  await app.press("id:inbox-row-lead");
-  // worker-1 starts needing you: Needs you card on top, the top row expands, unread dot.
-  await app.press("id:hook-block-w1");
-  await app.waitFor("id:inbox-section-needs");
-  expect(app.texts("id:inbox-section-needs-count").join("")).toBe("1");
-  expect(app.shows("id:inbox-row-worker-1-unread")).toBe(true);
-  expect(app.shows("id:inbox-row-worker-1-question")).toBe(true);
-  expect(app.shows("id:inbox-calm")).toBe(false);
-  const order = app.texts("id:inbox-list").join("|");
-  expect(order.indexOf("Needs you")).toBeLessThan(order.indexOf("Done"));
-
-  // Actions only on the selected or hovered row; mark unread / read toggles the dot.
-  expect(app.shows("id:inbox-row-lead-actions")).toBe(true);
-  await app.press("id:inbox-row-lead-read");
-  await app.waitFor("id:inbox-row-lead-unread");
-  await app.press("id:inbox-row-lead-read");
-  await app.waitUntil(() => !app.shows("id:inbox-row-lead-unread"));
-
-  // The expanded card never shows the hover actions or the model meta, hovered or selected
-  // (REPORT.md 10: they squeezed the title); line 2 says how long it waits.
-  await app.hover("id:inbox-row-worker-1");
-  expect(app.shows("id:inbox-row-worker-1-actions")).toBe(false);
-  await app.press("id:inbox-row-worker-1");
-  await app.waitUntil(() => !app.shows("id:inbox-row-worker-1-unread"));
-  expect(app.shows("id:inbox-row-lead-actions")).toBe(false);
-  expect(app.shows("id:inbox-row-worker-1-actions")).toBe(false);
-  expect(app.texts("id:inbox-row-worker-1-detail").join("")).toMatch(/^waiting/);
-
-  // Yes/No appear in the expanded card when the last line asks (y/n).
-  await app.press("id:hook-text-w1");
-  await app.waitFor("id:inbox-row-worker-1-yes");
-  expect(app.texts("id:inbox-row-worker-1-question-text").join("")).toContain("(y/n)");
-  expect(app.shows("id:inbox-row-worker-1-open-pane")).toBe(true);
-
-
-  // Approve the task row.
-  await app.hover("id:inbox-row-api-auth");
-  await app.press("id:inbox-row-api-auth-approve");
-  await app.waitUntil(() => !app.shows("id:inbox-row-api-auth"));
-
-  // A click selects; Open opens the agent as a tab.
-  await app.press("id:inbox-row-worker-2");
-  expect(app.texts("id:opened").join(" ")).not.toContain("worker-2");
-  await app.press("id:inbox-row-worker-2-open");
-  expect(app.texts("id:opened").join(" ")).toContain("agent:devbox:");
-  expect(app.texts("id:opened").join(" ")).toContain("worker-2");
-
-  // Done (unseen) → Done card with a blue dot; Mark read (mark_seen) makes it idle.
-  await app.press("id:inbox-row-worker-1");
-  await app.press("id:hook-done-w2");
-  await app.waitFor("id:inbox-row-worker-2-unread");
-  await app.hover("id:inbox-row-worker-2");
-  await app.press("id:inbox-row-worker-2-read");
-  await app.waitUntil(() => !app.shows("id:inbox-row-worker-2-unread"));
-  const after = app.texts("id:inbox-list").join("|");
-  expect(after.indexOf("Idle")).toBeLessThan(after.indexOf("worker-2"));
-
-  // A newer needs-you agent takes the expanded card; worker-1 is a plain row again: Esc on hover.
-  await app.press("id:hook-block-w2");
-  await app.waitFor("id:inbox-row-worker-2-question");
-  expect(app.shows("id:inbox-row-worker-1-question")).toBe(false);
-  await app.hover("id:inbox-row-worker-1");
-  await app.press("id:inbox-row-worker-1-esc");
-  expect(app.texts("id:inbox-row-worker-1-detail").join("")).toContain("(y/n)");
+  // worker-1 permission + host confirm, worker-2 question; api-auth review; billing failed; worker-6 done.
+  expect(app.texts("id:inbox-subtitle").join("")).toBe("3 need you · 1 to review · 1 failed · 1 done unread");
+  expect(app.texts("id:inbox-seg-all-count").join("")).toBe("6");
+  expect(app.texts("id:inbox-seg-needs-you-count").join("")).toBe("3");
+  expect(app.texts("id:inbox-seg-reviews-count").join("")).toBe("1");
+  expect(app.texts("id:inbox-seg-failed-count").join("")).toBe("1");
+  const text = app.texts("id:inbox-list").join("|");
+  const at = (s: string) => text.indexOf(s);
+  expect(at("NEEDS YOU")).toBeGreaterThanOrEqual(0);
+  expect(at("NEEDS YOU")).toBeLessThan(at("REVIEWS WAITING FOR YOU"));
+  expect(at("REVIEWS WAITING FOR YOU")).toBeLessThan(at("FAILED GATES"));
+  expect(at("FAILED GATES")).toBeLessThan(at("DONE · UNREAD"));
+  expect(app.shows("id:inbox-item-confirm-c1")).toBe(true);
+  expect(app.shows("id:inbox-hints")).toBe(true);
+  // A segment filters the list.
+  await app.press("id:inbox-seg-reviews");
+  await app.waitUntil(() => !app.shows(W1));
+  expect(app.shows(REVIEW)).toBe(true);
+  expect(app.shows(DONE)).toBe(false);
+  await app.press("id:inbox-seg-all");
+  await app.waitFor(W1);
 });
 
-test("desktop: every row shows an age (seen status change, else team_status last_seen)", async () => {
-  const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
-  await app.waitFor("id:inbox-row-worker-1");
-  // A status change this client saw: "now".
-  await app.press("id:hook-block-w1");
-  await app.waitFor("id:inbox-row-worker-1-age");
-  expect(app.texts("id:inbox-row-worker-1-age").join("")).toBe("now");
-  // The host's last_seen (Unix seconds) ages the rest; the task row takes its assignee's.
-  await app.press("id:hook-seen");
-  await app.press("id:inbox-section-idle");
-  await app.waitFor("id:inbox-row-lead-age");
-  expect(app.texts("id:inbox-row-lead-age").join("")).toBe("4m");
-  expect(app.texts("id:inbox-row-api-auth-age").join("")).toBe("4m");
-  expect(app.texts("id:inbox-row-worker-1-age").join("")).toBe("now");
-  // A host confirm row ages from when it showed.
-  await app.press("id:hook-confirm-w2");
-  await app.waitFor("id:inbox-confirm-c1-age");
-  expect(app.texts("id:inbox-confirm-c1-age").join("")).toBe("now");
+test("permission card: command, verb, task chip and the approval buttons send the exact key", async () => {
+  const app = await ready();
+  expect(app.texts(`${W1}-verb`).join("")).toBe("wants to run a command");
+  expect(app.texts(`${W1}-task`).join(" ")).toContain("login-form");
+  expect(app.texts(`${W1}-pill`).join("")).toBe("Permission");
+  expect(app.texts(`${W1}-command`).join(" ")).toContain("$ rm -rf target/ node_modules/.cache");
+  expect(app.shows(`${W1}-key-esc`)).toBe(true);
+  expect(app.shows(`${W1}-key-2`)).toBe(true);
+  await app.press(`${W1}-key-1`);
+  await app.waitUntil(() => calls(app).includes('paneKeys["w1:p2",["1"]]'));
+  await app.press(`${W1}-open`);
+  await app.waitUntil(() => opened(app).includes("agent:::worker-1"));
 });
 
-test("desktop: host confirms, notify toasts and the typed agent summary", async () => {
-  const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
-  await app.waitFor("id:inbox-row-worker-1");
-
-  // host.confirm_pending on worker-2's pane: a row in Needs you, and worker-2 needs you.
-  await app.press("id:hook-confirm-w2");
-  await app.waitFor("id:inbox-confirms");
-  expect(app.texts("id:inbox-confirms").join(" ")).toContain("Host confirm: pane_send");
-  expect(app.texts("id:inbox-confirms").join(" ")).toContain("Waiting for confirm on devbox: pane_send");
-  await app.waitFor("id:inbox-section-needs");
-  expect(app.texts("id:inbox-row-worker-2-question-text").join("")).toContain("waiting for confirm on host");
-  await app.press("id:hook-resolve-w2");
-  await app.waitUntil(() => !app.shows("id:inbox-confirms"));
-  expect(app.shows("id:inbox-section-needs")).toBe(false);
-
-  // host.notify: shown until dismissed.
-  await app.press("id:hook-notify");
-  await app.waitFor("id:inbox-notices");
-  expect(app.texts("id:inbox-notices").join(" ")).toContain("Build done");
-  expect(app.texts("id:inbox-notices").join(" ")).toContain("all green");
-  await app.press("id:inbox-notices-dismiss");
-  await app.waitUntil(() => !app.shows("id:inbox-notices"));
-
-  // AgentSummary: harness icon; no model name or usage on the row (REPORT v3b item 10: the mockup has none).
-  await app.press("id:hook-summary-w1");
-  await app.waitFor("id:inbox-row-worker-1-harness");
-  expect(app.texts("id:inbox-row-worker-1-harness").join("")).toBe("C");
-  expect(app.shows("id:inbox-row-worker-1-meta")).toBe(false);
-  expect(app.texts("id:inbox-list").join(" ")).not.toContain("sonnet-5-5");
+test("question card: reply field types the answer into the agent's pane", async () => {
+  const app = await ready();
+  expect(app.texts(`${W2}-question`).join("")).toContain("Should I mock the API");
+  await app.type(`${W2}-reply`, "Mock it");
+  await app.submit(`${W2}-reply`);
+  await app.waitUntil(() => calls(app).includes('paneSend["w1:p3","Mock it",true]'));
+  // The answer took the question off the agent's screen: the item leaves.
+  await app.waitUntil(() => !app.shows(W2), { timeout: 8000 });
 });
 
-test("desktop: a confirm pending before the Inbox mounts shows at once, once", async () => {
-  const app = await open("./inbox-late.entry.tsx", { width: 1200, height: 800, platform: "linux" });
-  await app.waitFor("id:hook-confirm");
-  // The store receives the confirm while no Inbox exists yet (first event batch after connect).
-  await app.waitFor("id:online");
-  await app.press("id:hook-confirm");
-  await app.waitUntil(() => Number(app.texts("id:received").join("")) > 0);
-  expect(app.shows("id:inbox-confirms")).toBe(false);
-
-  // Mount: the banner is there right away, from the replayed buffer, with one row.
-  await app.press("id:hook-mount");
-  await app.waitFor("id:screen-inbox");
-  expect(app.shows("id:inbox-confirms")).toBe(true);
-  expect(app.texts("id:inbox-confirms").join(" ")).toContain("pane_send");
-  expect(app.count("id:inbox-confirm-c9")).toBe(1);
-
-  // The host repeats it live: still one row.
-  await app.press("id:hook-confirm");
-  await app.waitUntil(() => Number(app.texts("id:received").join("")) > 1);
-  expect(app.count("id:inbox-confirm-c9")).toBe(1);
+test("review card: Open review opens the drawer, Approve approves", async () => {
+  const app = await ready();
+  expect(app.texts(`${REVIEW}-pill`).join("")).toBe("Review · product lane");
+  expect(app.texts(REVIEW).join(" ")).toContain("code lane approved by reviewer");
+  await app.press(`${REVIEW}-open`);
+  await app.waitUntil(() => opened(app).includes("task:api-auth:changes"));
+  await app.press(`${REVIEW}-approve`);
+  await app.waitUntil(() => calls(app).includes('reviewApprove["api-auth"'));
 });
 
-test("desktop: a confirm pending before connect is seeded and shown once", async () => {
-  const app = await open("./inbox-seed.entry.tsx", { width: 1200, height: 800, platform: "linux" });
-  // No event carries it: the store seeds it from pending_confirms on connect.
-  await app.waitFor("id:inbox-confirm-c0");
-  expect(app.count("id:inbox-confirm-c0")).toBe(1);
-  expect(app.texts("id:inbox-confirms").join(" ")).toContain("Waiting for confirm on devbox: pane_send");
-  // Same as a live one: worker-2's row needs you.
-  expect(app.texts("id:inbox-row-worker-2-question-text").join("")).toContain("waiting for confirm on host");
-
-  // The host repeats it live: still one row.
-  await app.press("id:hook-repeat");
-  await app.waitUntil(() => Number(app.texts("id:received").join("")) > 0);
-  expect(app.count("id:inbox-confirm-c0")).toBe(1);
-
-  // Resolved live, then a reset re-seeds: it stays gone.
-  await app.press("id:hook-resolve");
-  await app.waitUntil(() => !app.shows("id:inbox-confirms"));
-  await app.press("id:hook-reset");
-  await app.waitFor("id:inbox-row-worker-1");
-  await app.press("id:inbox-section-idle");
-  await app.waitFor("id:inbox-row-worker-2");
-  expect(app.shows("id:inbox-confirm-c0")).toBe(false);
+test("failed gate card: failing lines from gate_log, Retry, Send failure to the agent, gate log", async () => {
+  const app = await ready();
+  await app.waitFor(`${FAILED}-log`);
+  const log = app.texts(`${FAILED}-log`).join("\n");
+  expect(log).toContain("$ cd app && npm test");
+  expect(log).toContain("FAIL src/billing/invoice.test.ts");
+  expect(log).toContain("Tests: 1 failed, 41 passed, 42 total");
+  expect(app.texts(`${FAILED}-pill`).join("")).toBe("Failed · 1 test");
+  await app.press(`${FAILED}-gatelog`);
+  await app.waitFor(`${FAILED}-fulllog`);
+  await app.press(`${FAILED}-send`);
+  await app.waitUntil(() => calls(app).includes('agentPrompt["worker-4","The gate of billing failed'));
+  await app.press(`${FAILED}-retry`);
+  await app.waitUntil(() => calls(app).includes('taskRetry["billing"]'));
+  await app.waitUntil(() => !app.shows(FAILED));
 });
 
-test("phone: large title, Jump to…, grouped cards and swipe actions", async () => {
-  const app = await open(ENTRY, { width: 390, height: 844 });
-  await app.waitFor("id:inbox-row-worker-1");
-  expect(app.shows("id:inbox-pane")).toBe(false);
-  expect(app.shows("id:inbox-card-working")).toBe(true);
-  // REPORT v3b D: the gear sits beside the large title (as on Machines), not on a row of its own;
-  // "Mark all read" is a small text button on the subtitle line, below the title.
-  const title = app.layout("id:inbox-title")!;
-  const gear = app.layout("id:mobile-settings")!;
-  expect(Math.abs(title.y + title.height / 2 - (gear.y + gear.height / 2))).toBeLessThan(4);
-  await app.press("id:mobile-settings");
-  expect(app.texts("id:opened").join(" ")).toContain("settings");
-  await app.press("id:inbox-search");
-  expect(app.texts("id:opened").join(" ")).toContain("palette");
-  await app.press("id:inbox-section-idle");
-  await app.waitFor("id:inbox-row-worker-2");
-  await app.press("id:hook-block-w1");
-  await app.waitFor("id:inbox-row-worker-1-unread");
-  await app.waitFor("id:inbox-mark-all");
-  const mark = app.layout("id:inbox-mark-all")!;
-  expect(mark.height).toBeLessThanOrEqual(22);
-  expect(mark.y).toBeGreaterThanOrEqual(title.y + title.height - 1);
-  // Swipe right (short): mark read.
-  await app.drag("id:inbox-row-worker-1", { x: 100 });
-  await app.waitUntil(() => !app.shows("id:inbox-row-worker-1-unread"));
-  // Swipe right again: unread.
-  await app.drag("id:inbox-row-worker-1", { x: 100 });
-  await app.waitFor("id:inbox-row-worker-1-unread");
-  // Swipe right (long): pinned above every card.
-  await app.drag("id:inbox-row-worker-2", { x: 220 });
-  await app.waitFor("id:inbox-section-pinned");
-  const order = app.texts("id:inbox-list").join("|");
-  expect(order.indexOf("Pinned")).toBeLessThan(order.indexOf("Needs you"));
-  // Swipe left (long) on the agent whose task awaits approval: approve.
-  await app.drag("id:inbox-row-worker-2", { x: -220 });
-  await app.waitUntil(() => !app.shows("id:inbox-row-api-auth"));
-  // Tap opens the pane.
-  await app.press("id:inbox-row-lead");
-  expect(app.texts("id:opened").join(" ")).toContain("lead");
+test("items leave on their own when the cause ends; done rows open and mark seen", async () => {
+  const app = await ready();
+  await app.press("id:hook-answer-w1");
+  await app.waitUntil(() => !app.shows(W1), { timeout: 8000 });
+  await app.press("id:hook-billing-queued");
+  await app.waitUntil(() => !app.shows(FAILED));
+  expect(app.texts(DONE).join(" ")).toContain("theme");
+  await app.press(DONE);
+  await app.waitUntil(() => opened(app).includes("agent:::worker-6"));
+  await app.waitUntil(() => calls(app).includes('markSeen[{"pane":"w1:p7"}]'));
+  await app.waitUntil(() => !app.shows(DONE));
 });
 
-// A Claude Code screen as pane_read returns it on the real host (REPORT.txt).
-const CLAUDE_SCREEN = [
-  "> hello",
-  "",
-  "● Hi! The calculator tests pass. What should I work on next?",
-  "",
-  "✻ Cogitating… (3s · esc to interrupt)",
-  "╭──────────────────────────────────────────────╮",
-  "│ >                                            │",
-  "╰──────────────────────────────────────────────╯",
-  "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
-  "  ✗ Auto-update failed · Try claude doctor",
-  "",
-].join("\n");
-
-test("preview skips harness chrome and prefers the agent's last message", () => {
-  expect(previewLine(CLAUDE_SCREEN)).toBe("Hi! The calculator tests pass. What should I work on next?");
-  for (const l of ["⏵⏵ bypass permissions on", "❯", "╰────╯", "│ > │", "✻ Thinking… (esc to interrupt)", "⠋ Working...", "Auto-update failed"]) {
-    expect(isChromeLine(l)).toBe(true);
-  }
-  expect(isChromeLine("● Done.")).toBe(false);
-  // A question with no bullet still wins over chrome.
-  expect(previewLine("Run the migration now?\n❯ \n  ? for shortcuts\n")).toBe("Run the migration now?");
-  // codex bullet; plain output falls back to the last non-chrome line.
-  expect(previewLine("• Patched src/a.ts\n› \n")).toBe("Patched src/a.ts");
-  expect(previewLine("$ make\nbuild ok\n")).toBe("build ok");
-  expect(previewLine("worker-1: allow rm -rf build/? (y/n)\n")).toBe("worker-1: allow rm -rf build/? (y/n)");
-  expect(previewLine(undefined)).toBe("");
+test("Mark all read marks the done rows seen", async () => {
+  const app = await ready();
+  await app.waitFor(DONE);
+  await app.press("id:inbox-mark-all");
+  await app.waitUntil(() => !app.shows(DONE));
+  expect(app.enabled("id:inbox-mark-all")).toBe(false);
 });
 
-test("desktop: the row's preview line is the agent's message, not the status bar", async () => {
-  const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
-  await app.waitFor("id:inbox-row-worker-1");
-  await app.press("id:hook-claude-w1");
-  await app.waitUntil(() => app.texts("id:inbox-row-worker-1-detail").join("").includes("calculator tests pass"));
-  expect(app.texts("id:inbox-row-worker-1-detail").join("")).not.toContain("bypass");
+// ---------------------------------------------------------------- pure
+
+const item = (id: string, section: AttentionItem["section"], kind: AttentionItem["kind"], extra: Partial<AttentionItem> = {}): AttentionItem => ({
+  id, section, kind, agent: "a", pane: "p", task: null, verb: "v", since: 0, ...extra,
 });
 
-test("agentSummary reads 0.48 fields; usageLabel", () => {
-  const a = agentSummary({ id: "a2", name: "w", kind: "pi", usage: { input: 900, output: 200 }, task: "t1", model: 3 });
-  expect(a.harness).toBe("pi");
-  expect(a.task).toBe("t1");
-  expect(a.model).toBe(null);
-  expect(a.usage?.tokens).toBe(1100);
-  expect(usageLabel(a.usage)).toBe("1k tok");
-  expect(usageLabel({ tokens: 2_500_000, cost_usd: 12.5 })).toBe("2.5M tok · $12.50");
-  expect(usageLabel(null)).toBe("");
+test("keys: J/K move, ⏎ open, ⌘⏎ approve, E done, 1/2/3 answer, ⌥⌘A next needs-you", () => {
+  expect(inboxKey({ key: "j" })).toEqual({ type: "move", by: 1 });
+  expect(inboxKey({ key: "K" })).toEqual({ type: "move", by: -1 });
+  expect(inboxKey({ key: "Enter" })).toEqual({ type: "open" });
+  expect(inboxKey({ key: "Enter", modifiers: { platform: true } })).toEqual({ type: "approve-review" });
+  expect(inboxKey({ key: "e" })).toEqual({ type: "dismiss" });
+  expect(inboxKey({ key: "2" })).toEqual({ type: "answer", digit: "2" });
+  expect(inboxKey({ key: "a", modifiers: { platform: true, alt: true } })).toEqual({ type: "next-needs-you" });
+  expect(inboxKey({ key: "j", modifiers: { platform: true } })).toBe(null);
+  expect(inboxKey({ key: "x" })).toBe(null);
+  expect(moveFocus(["a", "b", "c"], "a", 1)).toBe("b");
+  expect(moveFocus(["a", "b", "c"], "c", 1)).toBe("c");
+  expect(moveFocus(["a", "b", "c"], null, -1)).toBe("c");
+  expect(moveFocus([], null, 1)).toBe(null);
+  expect(focusedId(["a", "b"], "gone")).toBe("a");
+  const items = [item("q", "needs-you", "question"), item("r", "reviews", "review"), item("p", "needs-you", "permission")];
+  expect(nextNeedsYou(items, null)).toBe("q");
+  expect(nextNeedsYou(items, "q")).toBe("p");
+  expect(nextNeedsYou(items, "p")).toBe("q");
+});
+
+test("permission buttons come from the parsed options: Deny esc … Allow once 1 (amber)", () => {
+  const perm = nativeParsers.detectNeedsInput(V4_SCREENS.permission, "claude")!;
+  const b = promptButtons(perm);
+  expect(b.map((x) => `${x.label}|${x.key}|${x.kind}`)).toEqual([
+    "Deny|Escape|neutral",
+    "Always allow rm -rf target/ node_mod…|2|neutral",
+    "Allow once|1|attention",
+  ]);
+  const session = promptButtons({
+    kind: "permission", title: "Edit", question: "?", command: "rm -rf target/", raw_box: "",
+    options: [{ key: "1", label: "Yes" }, { key: "2", label: "Yes, allow all edits during this session" }, { key: "3", label: "No" }],
+  });
+  expect(session.map((x) => x.label)).toEqual(["Deny", "Allow for session", "Allow once"]);
+  expect(promptButtons({ kind: "permission", title: "", question: "", raw_box: "", options: [] })).toEqual([]);
+  const it = item("permission:a", "needs-you", "permission", { needsInput: perm });
+  expect(digitAnswer(it, "2")).toBe("2");
+  expect(digitAnswer(item("x", "failed", "failed"), "1")).toBe(null);
+  const yn = nativeParsers.detectNeedsInput(V4_SCREENS.yesNo, "pi")!;
+  if (yn.options.length > 0) expect(digitAnswer(item("y", "needs-you", "yes_no", { needsInput: yn }), "1")).toBe(yn.options[0].key);
+});
+
+test("gate log: command, failing lines, summary and the failure prompt", () => {
+  const f = gateFailure(
+    "$ cargo test -p auth\ntest reset::token_expires_after_1h ... FAILED\ntest reset::ok ... ok\ntest reset::email_sent_once ... FAILED\ntest result: FAILED. 38 passed; 2 failed; finished in 4.21s\n",
+  );
+  expect(f.command).toBe("cargo test -p auth");
+  expect(f.lines).toEqual(["test reset::token_expires_after_1h ... FAILED", "test reset::email_sent_once ... FAILED"]);
+  expect(f.summary).toContain("test result: FAILED");
+  expect(f.failedTests).toBe(2);
+  expect(failureMessage("password-reset", f)).toContain("The gate of password-reset failed:\n$ cargo test -p auth\n");
+  expect(gateFailure(null)).toEqual({ command: null, lines: [], summary: null, failedTests: null });
+  expect(kindPill(item("f", "failed", "failed"), 2).label).toBe("Failed · 2 tests");
+});
+
+test("counts, segments, header line and dismissed items that come back", () => {
+  const items = [item("a", "needs-you", "question"), item("b", "done", "done"), item("c", "failed", "failed")];
+  const c = countsOf(items);
+  expect(c).toEqual({ all: 3, needsYou: 1, reviews: 0, failed: 1, done: 1 });
+  expect(headerLine(c)).toBe("1 need you · 1 failed · 1 done unread");
+  expect(headerLine(countsOf([]))).toBe("Nothing needs you");
+  expect(inSegment(items, "failed").map((x) => x.id)).toEqual(["c"]);
+  expect(inSegment(items, "all").length).toBe(3);
+  expect(pruneDismissed(["a", "gone"], items)).toEqual(["a"]);
+});
+
+test("phone width: the same cards, no key hint bar", async () => {
+  const app = await open(ENTRY, { width: 390, height: 844, platform: "ios" });
+  await app.waitFor(W1, { timeout: 10000 });
+  expect(app.shows("id:inbox-hints")).toBe(false);
+  expect(app.shows("id:inbox-segments")).toBe(true);
 });

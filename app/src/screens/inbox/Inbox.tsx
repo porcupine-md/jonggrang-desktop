@@ -1,0 +1,581 @@
+// v4 attention inbox (design/v4-SPEC.md §3.5, design/previews/v4/06-inbox.png):
+// the store's attention items (store.attention()) in four sections — Needs you,
+// Reviews waiting for you, Failed gates, Done · unread — with segments, Mark all
+// read, item cards per kind and a key hint bar. Items leave on their own when the
+// store's cause ends; E hides one locally until its cause goes and comes back.
+import { cleanup, effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { Input } from "nsh/base";
+import type { AttentionItem, GateLog, Store } from "../../store";
+import { ActionButton, Banner, HarnessIcon, Label, Pill } from "../../ui";
+import type { ScreenProps, ShellApi } from "../types";
+import {
+  SECTION_LABEL,
+  SEGMENTS,
+  countsOf,
+  digitAnswer,
+  failureMessage,
+  focusedId,
+  gateFailure,
+  headerLine,
+  inSegment,
+  inboxKey,
+  kindPill,
+  moveFocus,
+  nextNeedsYou,
+  promptButtons,
+  pruneDismissed,
+  quickReplies,
+  segmentCount,
+  visibleItems,
+  type GateFailure,
+  type InboxKeyAction,
+  type Segment,
+} from "./attention";
+import { ageLabel } from "./model";
+
+// ---------------------------------------------------------------- task opener
+
+export type TaskTab = "overview" | "conversation" | "changes" | "gate" | "activity";
+type TaskOpener = (id: string, opts?: { tab?: TaskTab }) => void;
+let taskOpener: TaskOpener | null = null;
+
+/**
+ * How the inbox opens a task (Open review, Gate log, ⏎ on a review / failed item).
+ * The shell sets it to the drawer's `openTaskDrawer`; unset, the store's task detail
+ * (`store.openTask`) is loaded for the inspector.
+ */
+export function setInboxTaskOpener(fn: TaskOpener | null): void {
+  taskOpener = fn;
+}
+
+function openTask(store: Store, id: string, tab: TaskTab): void {
+  if (taskOpener) taskOpener(id, { tab });
+  else void store.openTask(id).catch(() => {});
+}
+
+/** The test id of an item (`permission:worker-1` → `inbox-item-permission-worker-1`). */
+export const itemTestId = (it: { id: string }) => `inbox-item-${it.id.replace(/[^A-Za-z0-9_-]+/g, "-")}`;
+
+// ---------------------------------------------------------------- actions
+
+/** A reply field has the focus: its keys are text, not inbox commands. */
+const typing = signal(false);
+
+interface Ctx {
+  store: Store;
+  shell: ShellApi;
+  fail: (e: unknown) => void;
+}
+
+const run = (c: Ctx, p: Promise<unknown>) => void p.catch(c.fail);
+
+function openItem(c: Ctx, it: AttentionItem): void {
+  if ((it.kind === "review" || it.kind === "failed") && it.task) {
+    openTask(c.store, it.task.id, it.kind === "review" ? "changes" : "gate");
+    return;
+  }
+  if (it.kind === "done" && it.pane) c.store.markSeen(it.pane);
+  if (it.agent) c.shell.open({ kind: "agent", name: it.agent, pane: it.pane });
+  else if (it.task) openTask(c.store, it.task.id, "overview");
+}
+
+function openAgent(c: Ctx, it: AttentionItem): void {
+  if (it.agent) c.shell.open({ kind: "agent", name: it.agent, pane: it.pane });
+}
+
+// ---------------------------------------------------------------- small parts
+
+function Mono(props: { text: string; tone?: "strong" | "muted" | "faint" | "red" | "text"; testID?: string; truncate?: boolean }) {
+  const tone = () =>
+    ({ strong: "text-strong", muted: "text-muted-foreground", faint: "text-faint", red: "text-tone-red", text: "text-foreground" })[props.tone ?? "text"];
+  return <Text testID={props.testID} class={`font-mono text-[12px] leading-[18px] ${tone()} ${props.truncate ? "line-clamp-1" : ""}`}>{props.text}</Text>;
+}
+
+function TaskChip(props: { it: AttentionItem }) {
+  return (
+    <If when={props.it.task}>
+      <View testID={`${itemTestId(props.it)}-task`} class="h-5 flex-row items-center gap-1.5 rounded-[4px] bg-raised px-1.5">
+        <Mono text={props.it.task!.id} tone="muted" />
+        <Label size="xs" tone="muted" truncate>{props.it.task!.title}</Label>
+      </View>
+    </If>
+  );
+}
+
+/** A button with its key cap ("Allow once 1", "Deny esc"). */
+function KeyButton(props: { label: string; hint?: string; kind?: "attention" | "neutral" | "primary" | "ghost"; onPress: () => void; disabled?: boolean; testID?: string }) {
+  return <ActionButton testID={props.testID} label={props.label} trailing={props.hint ? ` ${props.hint}` : undefined} kind={props.kind ?? "neutral"} size="md" disabled={props.disabled} onPress={props.onPress} />;
+}
+
+function MonoBlock(props: { children: any; testID?: string }) {
+  return (
+    <View testID={props.testID} class="flex-col gap-0.5 rounded-[6px] bg-background px-3 py-2">
+      {props.children}
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------- bodies per kind
+
+function PermissionBody(props: { c: Ctx; it: AttentionItem }) {
+  const n = () => props.it.needsInput!;
+  const buttons = () => promptButtons(n());
+  const tid = () => itemTestId(props.it);
+  return (
+    <View class="flex-col gap-2">
+      <MonoBlock testID={`${tid()}-command`}>
+        <Mono text={n().command ? `$ ${n().command}` : n().question} tone="strong" />
+        <If when={n().reason || n().title}>
+          <Mono text={[n().title, n().reason].filter(Boolean).join(" · ")} tone="faint" />
+        </If>
+      </MonoBlock>
+      <View class="flex-row flex-wrap items-center gap-2">
+        <ActionButton testID={`${tid()}-open`} label="Open agent" trailing=" ↗" kind="ghost" size="md" onPress={() => openAgent(props.c, props.it)} />
+        <View class="flex-1" />
+        <If when={props.c.store.canAct()}>
+          <Each of={buttons()} key={(b) => b.key}>
+            {(b) => (
+              <KeyButton
+                testID={`${tid()}-key-${b().hint}`}
+                label={b().label}
+                hint={b().hint}
+                kind={b().kind}
+                onPress={() => run(props.c, props.c.store.approve(props.it.agent!, b().key))}
+              />
+            )}
+          </Each>
+        </If>
+      </View>
+    </View>
+  );
+}
+
+function QuestionBody(props: { c: Ctx; it: AttentionItem }) {
+  const n = () => props.it.needsInput!;
+  const text = signal("");
+  const tid = () => itemTestId(props.it);
+  const send = () => {
+    const t = text().trim();
+    if (!t || !props.it.agent) return;
+    text.set("");
+    run(props.c, props.c.store.typeToPane(props.it.agent, t, true));
+  };
+  return (
+    <View class="flex-col gap-2">
+      <Label testID={`${tid()}-question`} tone="strong">{n().question || n().title}</Label>
+      <If when={props.c.store.canAct()}>
+        <View class="flex-row flex-wrap items-center gap-2">
+          <Input
+            testID={`${tid()}-reply`}
+            class="h-8 min-w-48 flex-1 rounded-[6px] bg-background px-3 font-sans text-[13px] text-foreground"
+            placeholder={`Reply to ${props.it.agent ?? "agent"}…`}
+            value={text()}
+            onChange={(e) => text.set(e.value)}
+            onSubmit={send}
+            onFocus={() => typing.set(true)}
+            onBlur={() => typing.set(false)}
+          />
+          <Each of={quickReplies(n())} key={(o) => o.key}>
+            {(o) => <KeyButton testID={`${tid()}-chip-${o().key}`} label={o().label} onPress={() => run(props.c, props.c.store.approve(props.it.agent!, o().key))} />}
+          </Each>
+          <If when={n().kind === "yes_no"}>
+            <Each of={promptButtons(n())} key={(b) => b.key}>
+              {(b) => <KeyButton testID={`${tid()}-key-${b().hint}`} label={b().label} hint={b().hint} kind={b().kind} onPress={() => run(props.c, props.c.store.approve(props.it.agent!, b().key))} />}
+            </Each>
+          </If>
+        </View>
+      </If>
+    </View>
+  );
+}
+
+function ConfirmBody(props: { c: Ctx; it: AttentionItem }) {
+  const cf = () => props.it.confirm!;
+  const host = () => props.c.store.conn().machine ?? "the host";
+  return (
+    <View class="flex-row items-center gap-2">
+      <Label testID={`${itemTestId(props.it)}-confirm`} class="flex-1" tone="muted">
+        {`Confirm ${cf().tool}${cf().why ? ` (${cf().why})` : ""} in candi on ${host()}${cf().client ? ` · from ${cf().client}` : ""}`}
+      </Label>
+      <ActionButton label="Open agent" trailing=" ↗" kind="ghost" size="md" onPress={() => openAgent(props.c, props.it)} />
+    </View>
+  );
+}
+
+function LeaseBody(props: { c: Ctx; it: AttentionItem }) {
+  const l = () => props.it.lease!;
+  return (
+    <View class="flex-row items-center gap-2">
+      <View class="flex-1 flex-col">
+        <Mono testID={`${itemTestId(props.it)}-glob`} text={l().glob} tone="strong" />
+        <If when={l().reason}>
+          <Label size="sm" tone="muted">{l().reason!}</Label>
+        </If>
+      </View>
+      <ActionButton label="Open agent" trailing=" ↗" kind="ghost" size="md" onPress={() => openAgent(props.c, props.it)} />
+    </View>
+  );
+}
+
+function ReviewBody(props: { c: Ctx; it: AttentionItem }) {
+  const a = () => props.it.approval;
+  const tid = () => itemTestId(props.it);
+  const others = () => (a()?.lanes ?? []).filter((l) => l.approved).map((l) => `${l.lane} lane approved${l.reviewer ? ` by ${l.reviewer}` : ""}`);
+  const commit = () => {
+    const c = a()?.commit ?? "";
+    return /^[0-9a-f]{7,40}$/.test(c) ? c.slice(0, 7) : "";
+  };
+  return (
+    <View class="flex-row flex-wrap items-center gap-3">
+      <Label testID={`${tid()}-gate`} size="sm" tone="green">✓ gate passed</Label>
+      <If when={commit()}>
+        <Mono text={commit()} tone="muted" />
+      </If>
+      <Each of={others()}>
+        {(o) => <Label size="sm" tone="muted">{`✓ ${o()}`}</Label>}
+      </Each>
+      <View class="flex-1" />
+      <KeyButton testID={`${tid()}-open`} label="Open review" hint="⏎" onPress={() => openItem(props.c, props.it)} />
+      <If when={props.c.store.canAct() && props.it.task}>
+        <KeyButton testID={`${tid()}-approve`} label="Approve" hint="⌘⏎" kind="primary" onPress={() => run(props.c, props.c.store.reviewApprove(props.it.task!.id))} />
+      </If>
+    </View>
+  );
+}
+
+/** The failed gate's log, fetched once per task (gate_log; a host without it shows none). */
+function useGateLog(store: Store, task: string | null) {
+  const log = signal<GateLog | null>(null);
+  const missing = signal(false);
+  if (task) {
+    store
+      .gateLog(task)
+      .then((l) => log.set(l))
+      .catch(() => missing.set(true));
+  }
+  return { log, missing };
+}
+
+function FailedBody(props: { c: Ctx; it: AttentionItem; failure: () => GateFailure | null; missing: () => boolean; full: () => string | null }) {
+  const tid = () => itemTestId(props.it);
+  const task = () => (props.it.task?.status === "review" ? props.it.task : null);
+  const showLog = signal(false);
+  const f = () => props.failure();
+  const sendFailure = () => {
+    if (!props.it.agent) return;
+    run(props.c, props.c.store.prompt(props.it.agent, failureMessage(task()?.id ?? null, f() ?? gateFailure(""))));
+  };
+  return (
+    <View class="flex-col gap-2">
+      <If when={f() && (f()!.command || f()!.lines.length > 0)}>
+        <MonoBlock testID={`${tid()}-log`}>
+          <If when={f()!.command}>
+            <Mono text={`$ ${f()!.command}`} tone="faint" />
+          </If>
+          <Each of={f()!.lines}>
+            {(l) => <Mono text={l()} tone="red" />}
+          </Each>
+          <If when={f()!.summary}>
+            <Mono text={f()!.summary!} tone="text" />
+          </If>
+        </MonoBlock>
+      </If>
+      <If when={showLog() && props.full()}>
+        <Scroll class="max-h-64 rounded-[6px] bg-background px-3 py-2">
+          <Mono testID={`${tid()}-fulllog`} text={props.full()!} tone="muted" />
+        </Scroll>
+      </If>
+      <View class="flex-row flex-wrap items-center gap-2">
+        <Label class="flex-1" size="sm" tone="faint">
+          {task() ? (props.missing() ? "Task is in review, leases released · no gate log" : "Task is in review, leases released") : (props.it.verb ?? "")}
+        </Label>
+        <If when={props.full()}>
+          <ActionButton testID={`${tid()}-gatelog`} label={showLog() ? "Hide log" : "Gate log"} kind="ghost" size="md" onPress={() => showLog.set(!showLog())} />
+        </If>
+        <If when={!task()}>
+          <ActionButton label="Open agent" trailing=" ↗" kind="ghost" size="md" onPress={() => openAgent(props.c, props.it)} />
+        </If>
+        <If when={props.c.store.canAct() && task()}>
+          <KeyButton testID={`${tid()}-retry`} label="Retry" hint="R" onPress={() => run(props.c, props.c.store.taskRetry(task()!.id))} />
+        </If>
+        <If when={props.c.store.canAct() && props.it.agent && task()}>
+          <ActionButton testID={`${tid()}-send`} label={`Send failure to ${props.it.agent}`} kind="primary" size="md" onPress={sendFailure} />
+        </If>
+      </View>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------- cards
+
+function ItemCard(props: { c: Ctx; it: AttentionItem; focused: boolean; now: number; onFocus: () => void }) {
+  const it = () => props.it;
+  const store = props.c.store;
+  const harness = () => (it().agent ? (store.agentView(it().agent!)?.harness ?? null) : null);
+  const failedTask = () => (it().kind === "failed" && it().task?.status === "review" ? it().task!.id : null);
+  // The gate log of a failed item (one fetch per card).
+  const gl = useGateLog(store, untracked(failedTask));
+  const failure = () => (gl.log() ? gateFailure(gl.log()!.text) : null);
+  const pill = () => kindPill(it(), failure()?.failedTests ?? null);
+  const border = () => (props.focused ? "border-tone-blue" : it().kind === "failed" ? "border-tone-red/60" : "border-transparent");
+  return (
+    <View
+      testID={itemTestId(it())}
+      accessibilityLabel={`${it().agent ?? ""} ${it().verb}`}
+      accessibilityState={{ selected: props.focused }}
+      onPress={props.onFocus}
+      class={`flex-col gap-2.5 rounded-[10px] border-[1.5px] bg-surface px-3.5 py-3 ${border()}`}
+    >
+      <View class="min-h-6 flex-row items-center gap-2">
+        <HarnessIcon harness={harness()} name={it().agent ?? "?"} size={16} />
+        <If when={it().agent}>
+          <Label tone="strong" medium>{it().agent!}</Label>
+        </If>
+        <Label testID={`${itemTestId(it())}-verb`} tone="text">{it().verb}</Label>
+        <TaskChip it={it()} />
+        <View class="flex-1" />
+        <Pill testID={`${itemTestId(it())}-pill`} label={pill().label} tone={pill().tone} />
+        <Label size="xs" tone="faint">{ageLabel(it().since, props.now)}</Label>
+      </View>
+      <If when={it().kind === "permission" && it().needsInput}>
+        <PermissionBody c={props.c} it={it()} />
+      </If>
+      <If when={(it().kind === "question" || it().kind === "yes_no") && it().needsInput}>
+        <QuestionBody c={props.c} it={it()} />
+      </If>
+      <If when={it().kind === "confirm" && it().confirm}>
+        <ConfirmBody c={props.c} it={it()} />
+      </If>
+      <If when={it().kind === "lease" && it().lease}>
+        <LeaseBody c={props.c} it={it()} />
+      </If>
+      <If when={it().kind === "review"}>
+        <ReviewBody c={props.c} it={it()} />
+      </If>
+      <If when={it().kind === "failed"}>
+        <FailedBody c={props.c} it={it()} failure={failure} missing={gl.missing} full={() => gl.log()?.text ?? null} />
+      </If>
+    </View>
+  );
+}
+
+function DoneRow(props: { c: Ctx; it: AttentionItem; focused: boolean; now: number; onFocus: () => void }) {
+  const it = () => props.it;
+  const harness = () => (it().agent ? (props.c.store.agentView(it().agent!)?.harness ?? null) : null);
+  return (
+    <View
+      testID={itemTestId(it())}
+      role="button"
+      accessibilityLabel={`${it().agent ?? ""} finished ${it().task?.id ?? ""}`}
+      accessibilityState={{ selected: props.focused }}
+      onPress={() => {
+        props.onFocus();
+        openItem(props.c, it());
+      }}
+      class={`h-10 flex-row items-center gap-2.5 rounded-[8px] border-[1.5px] bg-surface px-3.5 ${props.focused ? "border-tone-blue" : "border-transparent"}`}
+    >
+      <Text class="font-sans text-[13px] text-tone-green">✓</Text>
+      <If when={it().task}>
+        <Mono text={it().task!.id} tone="muted" />
+        <Label class="flex-1" tone="strong" truncate>{it().task!.title}</Label>
+      </If>
+      <If when={!it().task}>
+        <Label class="flex-1" tone="strong" truncate>{`${it().agent ?? "agent"} finished`}</Label>
+      </If>
+      <HarnessIcon harness={harness()} name={it().agent ?? "?"} size={16} />
+      <Label size="sm" tone="muted">{it().agent ?? ""}</Label>
+      <Label size="xs" tone="faint">{ageLabel(it().since, props.now)}</Label>
+    </View>
+  );
+}
+
+// ---------------------------------------------------------------- screen
+
+function SegmentTabs(props: { value: Segment; counts: ReturnType<typeof countsOf>; onChange: (s: Segment) => void }) {
+  return (
+    <View testID="inbox-segments" class="h-8 flex-row items-center rounded-[8px] bg-raised p-0.5">
+      <Each of={SEGMENTS} key={(s) => s.id}>
+        {(s) => (
+          <View
+            testID={`inbox-seg-${s().id}`}
+            role="tab"
+            accessibilityLabel={`${s().label} ${segmentCount(props.counts, s().id)}`}
+            accessibilityState={{ selected: props.value === s().id }}
+            onPress={() => props.onChange(s().id)}
+            class={`h-7 flex-row items-center gap-1.5 rounded-[6px] px-2.5 ${props.value === s().id ? "bg-surface1" : ""}`}
+          >
+            <Label size="sm" tone={props.value === s().id ? "strong" : "muted"}>{s().label}</Label>
+            <Label testID={`inbox-seg-${s().id}-count`} size="xs" tone="faint">{String(segmentCount(props.counts, s().id))}</Label>
+          </View>
+        )}
+      </Each>
+    </View>
+  );
+}
+
+const HINTS: [string, string][] = [
+  ["J K", "move"],
+  ["⏎", "open"],
+  ["E", "mark done"],
+  ["1 2 3", "approve the focused prompt"],
+];
+
+function HintBar() {
+  return (
+    <View testID="inbox-hints" class="hidden h-9 flex-row items-center gap-4 border-t border-hairline px-6 md:flex">
+      <Each of={HINTS}>
+        {(h) => (
+          <View class="flex-row items-center gap-1.5">
+            <View class="h-[18px] items-center justify-center rounded-[4px] bg-raised px-1.5">
+              <Mono text={h()[0]} tone="muted" />
+            </View>
+            <Label size="sm" tone="muted">{h()[1]}</Label>
+          </View>
+        )}
+      </Each>
+      <View class="flex-1" />
+      <Label size="sm" tone="muted">Next needs-you item from anywhere</Label>
+      <View class="h-[18px] items-center justify-center rounded-[4px] bg-raised px-1.5">
+        <Mono text="⌥⌘A" tone="muted" />
+      </View>
+    </View>
+  );
+}
+
+/** The v4 attention inbox. */
+export function InboxScreen(props: ScreenProps) {
+  const store = props.store;
+  const segment = signal<Segment>("all");
+  const picked = signal<string | null>(null);
+  const dismissed = signal<string[]>([]);
+  const error = signal<string | null>(null);
+  const now = signal(Date.now());
+  const timer = setInterval(() => now.set(Date.now()), 30000);
+  cleanup(() => clearInterval(timer));
+  const c: Ctx = { store, shell: props.shell, fail: (e) => error.set(e instanceof Error ? e.message : String(e)) };
+
+  // An item that left (its cause ended) is forgotten: if it comes back, it shows again.
+  effect(() => {
+    const items = store.attention();
+    const d = untracked(dismissed);
+    const next = pruneDismissed(d, items);
+    if (next.length !== d.length) dismissed.set(next);
+  });
+
+  const all = () => visibleItems(store.attention(), dismissed());
+  const counts = () => countsOf(all());
+  const shown = () => inSegment(all(), segment());
+  const ids = () => shown().map((x) => x.id);
+  const focused = () => focusedId(ids(), picked());
+  const focusedItem = () => shown().find((x) => x.id === focused()) ?? null;
+  const sections = () =>
+    (["needs-you", "reviews", "failed", "done"] as const)
+      .map((s) => ({ section: s, items: shown().filter((x) => x.section === s) }))
+      .filter((g) => g.items.length > 0);
+
+  const dismiss = (it: AttentionItem) => {
+    if (it.kind === "done" && it.pane) store.markSeen(it.pane);
+    else dismissed.set([...dismissed(), it.id]);
+  };
+  const markAll = () => {
+    for (const it of all()) if (it.kind === "done" && it.pane) store.markSeen(it.pane);
+  };
+
+  const onKey = (a: InboxKeyAction) => {
+    const it = focusedItem();
+    switch (a.type) {
+      case "move":
+        picked.set(moveFocus(ids(), focused(), a.by));
+        return;
+      case "open":
+        if (it) openItem(c, it);
+        return;
+      case "approve-review":
+        if (it?.kind === "review" && it.task && store.canAct()) run(c, store.reviewApprove(it.task.id));
+        return;
+      case "dismiss":
+        if (it) dismiss(it);
+        return;
+      case "answer": {
+        const key = digitAnswer(it, a.digit);
+        if (it?.agent && key && store.canAct()) run(c, store.approve(it.agent, key));
+        return;
+      }
+      case "deny":
+        if (it?.agent && it.kind === "permission" && store.canAct()) run(c, store.approve(it.agent, "Escape"));
+        return;
+      case "retry":
+        if (it?.kind === "failed" && it.task?.status === "review" && store.canAct()) run(c, store.taskRetry(it.task.id));
+        return;
+      case "next-needs-you": {
+        const next = nextNeedsYou(all(), focused());
+        if (next) {
+          if (segment() !== "all" && segment() !== "needs-you") segment.set("all");
+          picked.set(next);
+        }
+        return;
+      }
+    }
+  };
+
+  return (
+    <View
+      testID="screen-inbox"
+      class="flex-1 flex-col bg-background"
+      focusable
+      onKeyDown={(e) => {
+        // The reply field takes its own keys (typing J or E there is text, not a command).
+        if (typing() || e.defaultPrevented || e.isComposing) return;
+        const a = inboxKey(e);
+        if (a) onKey(a);
+      }}
+    >
+      <View testID="inbox-header" class="min-h-[52px] flex-row flex-wrap items-center gap-3 border-b border-hairline px-5 py-2">
+        <Label testID="inbox-title" size="lg" tone="strong">Inbox</Label>
+        <Label testID="inbox-subtitle" class="flex-1" size="sm" tone="muted" truncate>{headerLine(counts())}</Label>
+        <SegmentTabs value={segment()} counts={counts()} onChange={(s) => segment.set(s)} />
+        <ActionButton testID="inbox-mark-all" label="✓ Mark all read" kind="ghost" size="md" disabled={counts().done === 0} onPress={markAll} />
+      </View>
+      <If when={error()}>
+        <View class="px-5 pt-3">
+          <Banner testID="inbox-error" tone="red" title="Action failed" message={error()!} />
+        </View>
+      </If>
+      <If
+        when={shown().length > 0}
+        else={
+          <View testID="inbox-empty" class="flex-1 items-center justify-center gap-1">
+            <Label tone="strong" medium>{segment() === "all" ? "Nothing needs you" : "Nothing here"}</Label>
+            <Label size="sm" tone="muted">{store.online() ? "Prompts, reviews and failed gates show up here." : "Not connected to a machine."}</Label>
+          </View>
+        }
+      >
+        <Scroll testID="inbox-list" class="flex-1">
+          <View class="w-full max-w-[1200px] flex-col gap-2.5 self-center px-5 pb-8 pt-4">
+            <Each of={sections()} key={(g) => g.section}>
+              {(g) => (
+                <View testID={`inbox-section-${g().section}`} class="flex-col gap-2">
+                  <View class="mt-2 h-5 flex-row items-center gap-2">
+                    <Label size="xs" tone={g().section === "needs-you" ? "amber" : g().section === "failed" ? "red" : "muted"} medium>{SECTION_LABEL[g().section]}</Label>
+                    <Label testID={`inbox-section-${g().section}-count`} size="xs" tone="faint">{String(g().items.length)}</Label>
+                  </View>
+                  <Each of={g().items} key={(x) => x.id}>
+                    {(x) => (
+                      <If
+                        when={x().section === "done"}
+                        else={<ItemCard c={c} it={x()} focused={focused() === x().id} now={now()} onFocus={() => picked.set(x().id)} />}
+                      >
+                        <DoneRow c={c} it={x()} focused={focused() === x().id} now={now()} onFocus={() => picked.set(x().id)} />
+                      </If>
+                    )}
+                  </Each>
+                </View>
+              )}
+            </Each>
+          </View>
+        </Scroll>
+      </If>
+      <HintBar />
+    </View>
+  );
+}
