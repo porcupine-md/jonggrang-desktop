@@ -13,6 +13,7 @@ import type { OverlayController, Prefix } from "./controller";
 import { formatShortcut, keyOf, menuCommands, type KeymapRow } from "./keymap";
 import { canNewShell, newShellLabel, openNewShell } from "./menus";
 import { projectName, shellPanes } from "./status";
+import { requestComposerFocus } from "../../shell/menu";
 
 /** A command the shell adds to the palette (toggle sidebar, split…). */
 export interface PaletteCommand {
@@ -54,6 +55,8 @@ export interface PaletteRow extends PaletteItem {
 }
 
 export interface PaletteEntry extends PaletteRow {
+  /** Listed only once the query has words (one row per agent: Message / Stop <agent>). */
+  searchOnly?: boolean;
   /** Opens / runs it. `mode` is how to open an item (Return: tab, the split row: split). */
   run: (mode: OpenMode) => void;
 }
@@ -132,11 +135,20 @@ const AGENT_PILL: Record<AgentState, { label: string; tone: PillTone } | undefin
   done: { label: "Done", tone: "green" },
 };
 
-/** Agents in sidebar order (needs-you and failed first, then by name): ⌘4…⌘9 jump to the first six. */
+/** Where a role sits in the sidebar: the lead, then workers (and any other role), reviewers last. */
+const roleRank = (role: string | null | undefined) => (role === "lead" ? 0 : role === "reviewer" ? 2 : 1);
+
+/**
+ * Sidebar order (v6 F5): the lead, then workers by name, reviewers last. Stable: an agent's state
+ * is its badge, never a sort key. The sidebar (`sortAgentViews`) and ⌘1…⌘9 use this same order,
+ * so the palette's keycaps, the sidebar's and the keys agree (v6 F13: agents numbered from 1).
+ */
 export function agentOrder(views: AgentView[]): AgentView[] {
-  const rank = (v: AgentView) => (v.state === "needs-you" || v.state === "failed" ? 0 : 1);
-  return [...views].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  return [...views].sort((a, b) => roleRank(a.role) - roleRank(b.role) || a.name.localeCompare(b.name, undefined, { numeric: true }) || a.id.localeCompare(b.id));
 }
+
+/** Agent rows with a digit key (⌘1…⌘9): the menu's SHORTCUTS.agentKeys. */
+export const AGENT_KEYS = 9;
 
 /** Paths the board has seen: leases and the open task's paths (no file listing in the API). */
 export function seenPaths(store: Store): string[] {
@@ -145,6 +157,12 @@ export function seenPaths(store: Store): string[] {
   for (const p of store.taskDetail()?.paths ?? []) set.add(p);
   return [...set].sort();
 }
+
+/**
+ * ⌘L after the screen it opens has mounted: the Board's lead composer and the agent's Composer
+ * ignore the request value they mount with, so the bump waits a turn.
+ */
+const focusComposerSoon = () => setTimeout(requestComposerFocus, 0);
 
 const isBinding = (s: string) => s.includes("+") && /^[a-z0-9+,./\\[\]-]+$/.test(s);
 
@@ -163,7 +181,7 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
     id: string,
     label: string,
     run: () => void,
-    o: { shortcut?: string; hint?: string; disabled?: boolean; keywords?: string[]; icon?: IconName; tone?: V3Tone } = {},
+    o: { shortcut?: string; hint?: string; disabled?: boolean; keywords?: string[]; icon?: IconName; tone?: V3Tone; searchOnly?: boolean } = {},
   ) => {
     if (labels.has(label)) return;
     labels.add(label);
@@ -179,6 +197,7 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       // Raw bindings (`mod+d`, from the menu) are formatted; keymap keys already are.
       shortcut: sc ? (isBinding(sc) ? formatShortcut(sc) : sc) : undefined,
       disabled: o.disabled ?? false,
+      searchOnly: o.searchOnly,
       run: () => run(),
     });
   };
@@ -204,6 +223,16 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       { hint: t.title, shortcut: keyOf(km, "reject"), disabled: !store.canAct(), keywords: [t.title, "review"], icon: "circle-x", tone: "red" },
     );
   }
+  // v6 F15: the board's rule: a task in approval (a reviewer lane waits) can be approved by the
+  // user too; a task that went straight to done has nothing to approve.
+  for (const t of store.tasks().filter((x) => x.status === "approval"))
+    command(`approve:${t.id}`, `Approve ${t.id}`, () => void store.reviewApprove(t.id).catch(() => {}), {
+      hint: `Waiting for a reviewer lane · ${t.title}`,
+      disabled: !store.canAct(),
+      keywords: [t.title, "review"],
+      icon: "circle-check",
+      tone: "green",
+    });
   if (reviews.length > 0)
     command("review-queue", "Open review queue", () => shell.open({ kind: "view", view: "inbox" }, "pin"), {
       hint: `${reviews.length} waiting for you`,
@@ -230,11 +259,52 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       icon: "circle-alert",
       tone: "amber",
     });
+  const agents = agentOrder(store.liveAgentViews());
   // Views: no context line (v5 §9: the old muted "view" said nothing).
   for (const [v, label, key, icon] of VIEWS)
     command(`view:${v}`, label, () => shell.open({ kind: "view", view: v, project }, "pin"), { shortcut: key === null ? undefined : keyOf(km, "views", key), icon });
   command("shortcuts", "Keyboard Shortcuts", controller.openShortcuts, { shortcut: keyOf(km, "shortcuts"), icon: "keyboard" });
   command("sessions", "Switch Session or Project…", controller.openSessions, { icon: "chevrons-up-down" });
+  // v6 F13 actions (after the views: the idle list keeps its first rows): talk to the lead or an
+  // agent, stop one, add work.
+  if (machine) {
+    const lead = agents.find((a) => a.role === "lead");
+    command(
+      "new-task",
+      "New task (to the lead)",
+      () => {
+        shell.open({ kind: "view", view: "board", project }, "pin");
+        focusComposerSoon();
+      },
+      {
+        hint: lead ? `${lead.name} plans it` : "No lead agent: the Board's New task form",
+        shortcut: keyOf(km, "new-task"),
+        disabled: !store.canAct(),
+        keywords: ["add", "task", "plan", "goal"],
+        icon: "plus",
+      },
+    );
+    for (const a of agents) {
+      command(
+        `message:${a.name}`,
+        `Message ${a.name}`,
+        () => {
+          shell.open({ kind: "agent", name: a.name, pane: a.pane, project, machine }, "pin");
+          focusComposerSoon();
+        },
+        { hint: a.role ?? undefined, shortcut: a.role === "lead" ? keyOf(km, "message-lead") : undefined, disabled: !store.canAct(), keywords: ["prompt", "send", "talk"], icon: "message-square", searchOnly: a.role !== "lead" },
+      );
+    }
+    for (const a of agents.filter((x) => x.state === "working" || x.state === "needs-you"))
+      command(`stop:${a.name}`, `Stop ${a.name}`, () => void store.agentInterrupt(a.name, a.pane ?? undefined).catch(() => {}), {
+        hint: [a.task?.id, a.activity].filter(Boolean).join(" · ") || "Interrupts its turn",
+        disabled: !store.canAct(),
+        keywords: ["interrupt", "esc", "cancel"],
+        icon: "square",
+        searchOnly: true,
+        tone: "red",
+      });
+  }
   for (const p of store.projects())
     command(`project:${p.name}`, `Switch to ${p.name}`, () => shell.open({ kind: "project", name: p.name, machine }, "pin"), {
       hint: p.path ? shortPath(p.path) : undefined,
@@ -250,7 +320,7 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
     command("new-shell", newShellLabel(store), () => void openNewShell({ store, shell }), {
       hint: "A plain shell in the project's root",
       disabled: !canNewShell(store),
-      keywords: ["terminal", "shell", "pane_split"],
+      keywords: ["terminal", "shell", "open shell", "pane_split"],
       icon: "square-terminal",
     });
   if (machine) {
@@ -260,8 +330,8 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
   for (const c of ctx.commands ?? []) command(c.id, c.label, c.run, { shortcut: c.shortcut });
   for (const c of menuCommands(ctx.menu ?? [])) command(`menu:${c.id}`, c.label, c.run, { shortcut: c.shortcut, disabled: c.disabled });
 
-  // ---- Agents: sidebar order, ⌘4…⌘9 on the first six; then plain shells.
-  agentOrder(store.liveAgentViews()).forEach((a, i) => {
+  // ---- Agents: sidebar order, ⌘1…⌘9 on the first nine; then plain shells.
+  agents.forEach((a, i) => {
     out.push({
       id: `agent:${a.name}`,
       label: a.name,
@@ -270,7 +340,7 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
       // v5 §9: task · what it is doing; a task-less agent shows its role.
       hint: [a.task?.id, a.activity].filter(Boolean).join(" · ") || [a.role, a.activity].filter(Boolean).join(" · ") || undefined,
       pill: AGENT_PILL[a.state],
-      shortcut: i < 6 ? formatShortcut(`mod+${i + 4}`) : undefined,
+      shortcut: i < AGENT_KEYS ? formatShortcut(`mod+${i + 1}`) : undefined,
       keywords: [a.role ?? "", a.harness, a.task?.title ?? ""],
       run: open({ kind: "agent", name: a.name, pane: a.pane, project, machine }),
     });
@@ -322,10 +392,24 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
   return out;
 }
 
+/**
+ * The lower-case text the query matches, per entry, built once per snapshot (v6 F13: the
+ * palette filters on every keystroke in JS over this index, with no host call).
+ */
+const HAY = new WeakMap<PaletteEntry, string>();
+function hayOf(e: PaletteEntry): string {
+  let h = HAY.get(e);
+  if (h === undefined) {
+    h = [e.code ?? "", e.label, e.hint ?? "", e.pill?.label ?? "", ...(e.keywords ?? [])].join(" ").toLowerCase();
+    HAY.set(e, h);
+  }
+  return h;
+}
+
 /** Whether every word of `q` (lower case) is in the entry's text. */
 export function matches(e: PaletteEntry, q: string): boolean {
   if (!q) return true;
-  const hay = [e.code ?? "", e.label, e.hint ?? "", e.pill?.label ?? "", ...(e.keywords ?? [])].join(" ").toLowerCase();
+  const hay = hayOf(e);
   return q.split(/\s+/).every((w) => hay.includes(w));
 }
 
@@ -343,7 +427,7 @@ export function visibleEntries(all: PaletteEntry[], query: string, recent: strin
   const pre = query[0] as Prefix | undefined;
   const scopedTo = pre && ">@#/".includes(pre) ? pre : null;
   const q = (scopedTo ? query.slice(1) : query).trim().toLowerCase();
-  const shown = all.filter((e) => (!scopedTo || SECTION_PREFIX[e.section ?? ""] === scopedTo) && matches(e, q));
+  const shown = all.filter((e) => (!scopedTo || SECTION_PREFIX[e.section ?? ""] === scopedTo) && (q ? matches(e, q) : !e.searchOnly));
   const ordered = SECTIONS.flatMap((s) => {
     const rows = shown.filter((e) => e.section === s);
     return s === "Commands" && !scopedTo && !q ? rows.slice(0, IDLE_COMMANDS) : rows;

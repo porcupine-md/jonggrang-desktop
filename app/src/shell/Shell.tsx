@@ -238,7 +238,7 @@ export function Shell(props: ShellProps) {
   /** Agent rows in sidebar order. */
   const agentList = () => sortAgentViews(store.liveAgentViews());
   const agentItem = (name: string, pane: string | null): NavItem => ({ kind: "agent", name, pane, project: currentProjectName(store), machine: store.conn().machine });
-  /** The last agent the user looked at (⌘2). */
+  /** The last agent the user looked at (⌘⇧A). */
   let lastAgent: string | null = null;
   effect(() => {
     const sel = nav.selection();
@@ -311,7 +311,7 @@ export function Shell(props: ShellProps) {
       canGoForward: nav.canGoForward,
       showAgents,
       selectAgent: openAgentAt,
-      agentCount: () => Math.min(6, agentList().length),
+      agentCount: () => Math.min(SHORTCUTS.agentKeys, agentList().length),
       cycleAgent,
       tabCount: () => (single() ? 1 : nav.tabs().length),
       nextSplit: () => nav.focusSplit(1),

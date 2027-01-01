@@ -62,7 +62,7 @@ test("palette: contextual review commands first, with keymap shortcuts; the firs
   // v5 §9: commands lead with drawn icons (approve, reject, review queue, views).
   for (const i of ["circle-check", "circle-x", "eye", "kanban", "tray"]) expect(app.shows(`id:mark-icon-${i}`)).toBe(true);
   const texts = app.texts();
-  for (const k of ["Ctrl+⏎", "Ctrl+Shift+R", "Ctrl+3", "Ctrl+1"]) expect(texts).toContain(k);
+  for (const k of ["Ctrl+⏎", "Ctrl+Shift+R", "Ctrl+Shift+I", "Ctrl+Shift+B"]) expect(texts).toContain(k);
   // Approve is the topmost row and is selected: Return approves.
   const y = (s: string) => app.layout(`id:goto >> text:${s}`)!.y;
   expect(y("Approve api-auth")).toBeLessThan(y("Reject api-auth with comments"));
@@ -97,6 +97,9 @@ test("palette: prefixes > @ # scope the groups; words filter; agents show pills 
   await app.press("id:goto >> text:Toggle Inspector");
   expect(log(app)).toContain("cmd inspector");
   await palette(app, "id:btn-commands");
+  // Below the fold of the commands (v6 F13 actions sit above the menu's): a word brings it up.
+  await app.type("id:goto", "devbox");
+  await app.waitUntil(() => !paletteText(app).includes("Toggle Inspector"));
   await app.press("id:goto >> text:Machines › devbox");
   expect(log(app)).toContain("menu machine devbox");
 
@@ -107,8 +110,9 @@ test("palette: prefixes > @ # scope the groups; words filter; agents show pills 
   expect(t).toContain("Needs you");
   expect(t).not.toContain("TASKS");
   expect(t).not.toContain("Toggle Inspector");
-  // The first six agents in sidebar order jump with Ctrl+4…Ctrl+9.
-  expect(app.texts()).toContain("Ctrl+4");
+  // v6 F13: agents in sidebar order are numbered from 1 (Ctrl+1…Ctrl+9), the lead first.
+  expect(app.texts()).toContain("Ctrl+1");
+  expect(app.texts()).not.toContain("Ctrl+Shift+B");
 
   await app.type("id:goto", "worker-3");
   await app.waitUntil(() => !paletteText(app).includes("worker-1"));
@@ -125,6 +129,35 @@ test("palette: prefixes > @ # scope the groups; words filter; agents show pills 
   expect(t).not.toContain("worker-1 ");
   await app.press("id:goto >> text:Invoice totals");
   expect(log(app)).toContain("open view:board:app pin");
+});
+
+test("palette: v6 F13 actions: Message <agent>, New task, Stop <agent>, Open shell", async () => {
+  const app = await connected();
+  await palette(app, "id:btn-commands");
+  await app.type("id:goto", "message worker-1");
+  await app.waitUntil(() => paletteText(app).includes("Message worker-1"));
+  await app.press("id:goto >> text:Message worker-1");
+  await app.waitFor("id:goto", { state: "gone" });
+  expect(log(app)).toContain("open agent:devbox:app:worker-1 pin");
+
+  await palette(app, "id:btn-commands");
+  await app.type("id:goto", "new task");
+  await app.waitUntil(() => paletteText(app).includes("New task (to the lead)"));
+  await app.press("id:goto >> text:New task (to the lead)");
+  await app.waitFor("id:goto", { state: "gone" });
+  expect(log(app)).toContain("open view:board:app pin");
+
+  // Stop is offered for a working agent and interrupts its turn (agent_interrupt).
+  await palette(app, "id:btn-commands");
+  await app.type("id:goto", "stop worker-3");
+  await app.waitUntil(() => paletteText(app).includes("Stop worker-3"));
+  await app.press("id:goto >> text:Stop worker-3");
+  await app.waitUntil(() => app.texts("id:calls").join("").includes("agentInterrupt"));
+  expect(app.texts("id:calls").join("")).toContain('"worker-3"');
+
+  await palette(app, "id:btn-commands");
+  await app.type("id:goto", "open shell");
+  await app.waitUntil(() => paletteText(app).includes("New shell on devbox"));
 });
 
 test("palette: mod+enter opens the selection in a split", async () => {
@@ -176,7 +209,8 @@ test("shortcut sheet: three columns listing the §4 keymap; esc closes", async (
   expect(app.layout("id:shortcuts-col-1")!.x).toBeLessThan(app.layout("id:shortcuts-col-2")!.x);
   expect(app.layout("id:shortcuts-col-2")!.x).toBeLessThan(app.layout("id:shortcuts-col-3")!.x);
   for (const r of ROWS) expect(app.shows(`id:shortcut-${r}`)).toBe(true);
-  expect(app.texts("id:shortcut-views").join(" ")).toContain("Ctrl+2");
+  expect(app.texts("id:shortcut-views").join(" ")).toContain("Ctrl+Shift+A");
+  expect(app.texts("id:shortcut-agent").join(" ")).toContain("Ctrl+9");
   // v5 §10: the label wraps rather than truncating beside the wide Linux chips.
   expect(app.layout("id:shortcut-views-label")!.clipped).toBe(false);
   expect(app.texts("id:shortcut-agent").join(" ")).toContain("…");

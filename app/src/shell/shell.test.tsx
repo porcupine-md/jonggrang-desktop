@@ -79,8 +79,8 @@ test("desktop: first run until a project is entered, then the v4 sidebar; no top
   // Inspector (docked at >= 1280).
   await app.keyboard.press("ctrl+alt+i");
   expect(app.texts("id:inspector").join(" ")).toContain("worker-1");
-  // Sidebar toggle (Linux: Ctrl+Shift+B); a small button in the main area brings it back.
-  await app.keyboard.press("ctrl+shift+b");
+  // Sidebar toggle (Linux: Ctrl+Alt+B; Ctrl+Shift+B is the Board); a small button in the main area brings it back.
+  await app.keyboard.press("ctrl+alt+b");
   expect(app.shows("id:sidebar")).toBe(false);
   await app.press("id:show-sidebar");
   expect(app.shows("id:sidebar")).toBe(true);
@@ -99,16 +99,16 @@ test("desktop: dropping the connection goes back to First run; offline keeps the
   expect(app.shows("id:sidebar")).toBe(false);
 });
 
-test("desktop: §4 keys: ⌘1/2/3 views, ⌘4… agents, Ctrl+Tab cycles agents", async () => {
+test("desktop: v6 F13 keys: ⌘⇧B/A/I views, ⌘1… agents, Ctrl+Tab cycles agents", async () => {
   const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
   await app.press("id:hook-connect");
   await app.waitFor("id:side-agent-worker-1");
-  await app.keyboard.press("mod+1");
+  await app.keyboard.press("mod+shift+b");
   expect(app.shows("id:screen-board")).toBe(true);
-  await app.keyboard.press("mod+3");
+  await app.keyboard.press("mod+shift+i");
   expect(app.shows("id:screen-inbox")).toBe(true);
-  // ⌘2: the first agent (no agent looked at yet).
-  await app.keyboard.press("mod+2");
+  // ⌘⇧A: the first agent (no agent looked at yet).
+  await app.keyboard.press("mod+shift+a");
   expect(app.shows("id:screen-panes")).toBe(true);
   const rows = () =>
     ["lead", "worker-1", "worker-2", "worker-3", "worker-4", "reviewer"]
@@ -116,8 +116,8 @@ test("desktop: §4 keys: ⌘1/2/3 views, ⌘4… agents, Ctrl+Tab cycles agents"
       .sort((a, b) => app.layout(`id:side-agent-${a}`)!.y - app.layout(`id:side-agent-${b}`)!.y);
   const order = rows();
   expect(order.length).toBeGreaterThan(1);
-  // ⌘5: the second agent row.
-  await app.keyboard.press("mod+5");
+  // ⌘2: the second agent row (agents are numbered from 1, like the sidebar's rows).
+  await app.keyboard.press("mod+2");
   await app.keyboard.press("ctrl+alt+i");
   await app.waitUntil(() => app.texts("id:inspector").join(" ").includes(order[1]));
   // Ctrl+Tab: the next one.
@@ -175,7 +175,8 @@ test("desktop: keyboard shortcuts sheet from the shortcut and the palette", asyn
   await app.keyboard.press("ctrl+shift+/");
   await app.waitFor("id:shortcuts-list");
   // The §4 keymap (menu.ts keymap()), in three columns.
-  expect(app.texts("id:shortcut-views").join(" ")).toContain("Ctrl+1");
+  expect(app.texts("id:shortcut-views").join(" ")).toContain("Ctrl+Shift+B");
+  expect(app.texts("id:shortcut-agent").join(" ")).toContain("Ctrl+1");
   expect(app.texts("id:shortcut-palette").join(" ")).toContain("Ctrl+K");
   expect(app.shows("id:shortcuts-col-3")).toBe(true);
   expect(app.texts("id:shortcuts-toggle").join(" ")).toContain("Ctrl+Shift+/");
@@ -262,7 +263,7 @@ test("desktop: needs-you and done toasts on any screen", async () => {
   await app.press("id:hook-connect");
   await app.waitFor("id:side-agent-worker-1");
   // Away from the Inbox: the Board.
-  await app.keyboard.press("mod+1");
+  await app.keyboard.press("mod+shift+b");
   expect(app.shows("id:screen-board")).toBe(true);
   expect(app.shows("id:screen-inbox")).toBe(false);
 
@@ -333,7 +334,7 @@ test("desktop: a failed action shows an error toast on any screen; dedupes; dism
   // Cleared, so the same error raises a toast again. The board no longer shows its own copy.
   await app.press("id:hook-fail-2");
   await app.waitUntil(() => text().includes("Not found"));
-  await app.keyboard.press("mod+1");
+  await app.keyboard.press("mod+shift+b");
   expect(app.shows("id:screen-board")).toBe(true);
   expect(app.shows("id:board-error")).toBe(false);
   expect(app.texts("id:screen-board").join(" ")).not.toContain("Not found");
@@ -652,6 +653,7 @@ test("v5 open items 4 and 7: idle worker line, toasts never overlap, the quiet b
     expect(m.collapsedScaleStep).toBe(0);
   }
   const now = 10_000_000;
-  expect(backgroundLine({ text: "candi is not running", at: now, count: 1 }, now)).toBe("Background: candi is not running · now");
-  expect(backgroundLine({ text: "candi is not running", at: now - 180_000, count: 3 }, now)).toBe("Background: candi is not running · 3× · 3m");
+  // A plain message (not one errors.ts rewrites, as it does "candi is not running" since v6-session-scope).
+  expect(backgroundLine({ text: "pane stream lagged", at: now, count: 1 }, now)).toBe("Background: pane stream lagged · now");
+  expect(backgroundLine({ text: "pane stream lagged", at: now - 180_000, count: 3 }, now)).toBe("Background: pane stream lagged · 3× · 3m");
 });

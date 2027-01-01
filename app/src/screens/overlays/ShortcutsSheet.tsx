@@ -58,9 +58,10 @@ function SheetPanel(props: { keymap: readonly KeymapRow[]; onClose: () => void }
                       </View>
                       <Each of={g().rows}>
                         {(r) => (
-                          <View testID={`shortcut-${r().id}`} class="min-h-7 flex-row items-center gap-2 border-b border-hairline py-1">
-                            {/* v5 §10: the label wraps instead of truncating (Linux Ctrl chips are wide). */}
-                            <Label testID={`shortcut-${r().id}-label`} class="flex-1">{r().action}</Label>
+                          <View testID={`shortcut-${r().id}`} class="min-h-7 flex-row flex-wrap items-center gap-x-2 gap-y-1 border-b border-hairline py-1">
+                            {/* v5 §10: the label wraps instead of truncating (Linux Ctrl chips are wide); v6 F13:
+                                three wide chips (Ctrl+Shift+B/A/I) drop below the label rather than squeeze it. */}
+                            <Label testID={`shortcut-${r().id}-label`} class="min-w-[120px] flex-1">{r().action}</Label>
                             <View class="shrink-0 flex-row items-center gap-1">
                               <Each of={[...r().keys]}>
                                 {(k) => (

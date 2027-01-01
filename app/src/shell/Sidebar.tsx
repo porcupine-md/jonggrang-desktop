@@ -3,8 +3,8 @@
 //   1. top row: search (palette) and the sidebar toggle (room for the macOS window controls);
 //   2. project switcher: letter avatar, project, `machine › path · branch`. It opens the list
 //      of machines › projects (projects with no agents fold under "More");
-//   3. nav: Board ⌘1, Agents ⌘2, Inbox ⌘3 with the amber attention count;
-//   4. "Agents" with + (agent_add), then agent rows (⌘4…⌘9): harness, name, task id (`role ·
+//   3. nav: Board ⌘⇧B, Agents ⌘⇧A, Inbox ⌘⇧I with the amber attention count;
+//   4. "Agents" with + (agent_add), then agent rows (⌘1…⌘9): harness, name, task id (`role ·
 //      task` for non-workers), the §2 status mark, then the last activity line (last tool call,
 //      "Waiting on <dep>"; amber when it needs you, red when it failed) and the red count of
 //      what needs you, else the blue new-output dot, else the age;
@@ -15,7 +15,7 @@ import { effect, Scroll, signal, Storage, Text, untracked, View, type JSX } from
 import { Button as BaseButton } from "nsh/base";
 import { liveAgents, type AgentState, type AgentView, type Machine, type Store } from "../store";
 import { itemKey, type NavItem, type OpenMode, type ShellApi } from "../screens";
-import { canNewShell, ItemContextMenu, newShellLabel, openNewShell } from "../screens/overlays";
+import { agentOrder, canNewShell, ItemContextMenu, newShellLabel, openNewShell } from "../screens/overlays";
 import { ConfirmDialog, type ConfirmSpec, HarnessIcon, Icon, type IconName, IconButton, Label, LetterAvatar, Pill, ProjectRow, SidebarRow, V3_RADIUS, type V3Tone } from "../ui";
 import { CountBadge } from "./CountBadge";
 import { SHORTCUTS, shortcutLabel } from "./menu";
@@ -40,7 +40,7 @@ export interface SidebarProps {
   /** Key of the selected item (highlights its row). */
   selected: string | null;
   open: (item: NavItem, mode?: OpenMode) => void;
-  /** Agents nav (⌘2): opens the last selected agent, else the first. */
+  /** Agents nav (⌘⇧A): opens the last selected agent, else the first. */
   openAgents?: () => void;
   /** Top row: hide the sidebar. Omitted: no toggle (tablet overlay). */
   onToggleSidebar?: () => void;
@@ -125,14 +125,10 @@ export function shortPath(path: string | null | undefined): string | null {
 
 // ---------------------------------------------------------------- agent rows
 
-/** Where a role sits in the sidebar: the lead, then workers (and any other role), reviewers last. */
-const roleRank = (role: string | null) => (role === "lead" ? 0 : role === "reviewer" ? 2 : 1);
-
 /** Sidebar order (v6 F5): the lead, then workers by name, reviewers last. Stable: an agent's state
- * is its badge, never a sort key, so a row never moves between a look and a click. */
-export function sortAgentViews(views: AgentView[]): AgentView[] {
-  return [...views].sort((a, b) => roleRank(a.role) - roleRank(b.role) || a.name.localeCompare(b.name, undefined, { numeric: true }) || a.id.localeCompare(b.id));
-}
+ * is its badge, never a sort key, so a row never moves between a look and a click. One source with
+ * the palette (overlays agentOrder), so ⌘1…⌘9 and the keycaps agree. */
+export const sortAgentViews = (views: AgentView[]): AgentView[] => agentOrder(views);
 
 /** The §2 label of a state (accessibility, tests). */
 export const STATE_LABEL: Record<AgentState, string> = {
@@ -199,7 +195,7 @@ function SideAgentRow(props: { store: Store; view: AgentView; index: number; sel
   const activity = () => v().activity ?? fallbackActivity(v());
   const lastSeen = () => (props.store.agents().find((a) => a.name === v().name) as { last_seen?: unknown } | undefined)?.last_seen;
   const age = () => ageOf(v(), lastSeen());
-  const key = () => (props.index < 6 ? shortcutLabel(SHORTCUTS.agent(props.index + 1)) : null);
+  const key = () => (props.index < SHORTCUTS.agentKeys ? shortcutLabel(SHORTCUTS.agent(props.index + 1)) : null);
   return (
     <BaseButton
       testID={props.testID}
@@ -549,7 +545,7 @@ export function Sidebar(props: SidebarProps) {
 
         <View testID="side-nav" class="flex-col gap-0.5 px-2 py-2">
           <NavRow testID="side-board" label="Board" icon="kanban" hint={shortcutLabel(SHORTCUTS.board())} selected={sel(board)} onPress={() => props.open(board)} />
-          <NavRow testID="side-agents" label="Agents" icon="grid" count={agents().length} selected={agentSelected()} onPress={openAgents} />
+          <NavRow testID="side-agents" label="Agents" icon="grid" count={agents().length} hint={shortcutLabel(SHORTCUTS.agents())} selected={agentSelected()} onPress={openAgents} />
           <NavRow testID="side-inbox" label="Inbox" icon="tray" amber count={store.attentionCount()} hint={shortcutLabel(SHORTCUTS.inbox())} selected={sel(inbox)} onPress={() => props.open(inbox)} />
         </View>
 

@@ -16,7 +16,7 @@ const mock = new MockBackend(v4Data());
 const store = setStore(mock, FAST);
 void store.connect("devbox", "app").catch(() => {});
 const calls = signal("");
-const RECORDED = ["reviewApprove", "paneSplit", "tabCreate", "paneClose"];
+const RECORDED = ["reviewApprove", "paneSplit", "tabCreate", "paneClose", "agentInterrupt"];
 setInterval(() => calls.set(mock.calls.filter(([m]) => RECORDED.includes(m)).map(([m, a]) => `${m}(${JSON.stringify(a)})`).join("\n")), 20);
 
 const log = signal<string[]>([]);

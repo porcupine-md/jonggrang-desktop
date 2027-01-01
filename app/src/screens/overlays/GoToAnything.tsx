@@ -7,6 +7,9 @@
 // Performance (design/v6-PERF.md C1): the entries are a snapshot taken on open
 // and refreshed at most once a second, not rebuilt on every store change; the
 // list renders at most MAX_ROWS rows, and keeps its rows when nothing changed.
+// v6 F13: typing filters in JS over an index built once per snapshot (entries.ts
+// matches), the field keeps its own text (no query echoed back to the host), and
+// the snapshot does not refresh while the user is typing.
 import { cleanup, computed, keymap as keys, signal, untracked, View } from "nsh";
 import { Label } from "../../ui";
 import type { OpenMode } from "../types";
@@ -29,7 +32,11 @@ export function GoToAnything(props: GoToAnythingProps) {
   const highlighted = signal<string | null>(null);
   /** Ticks once a second while open: the only thing that rebuilds the entries. */
   const tick = signal(0);
-  const timer = setInterval(() => tick.update((n) => n + 1), REFRESH_MS);
+  /** When the user last typed: the snapshot holds still while they type (v6 F13). */
+  let typedAt = 0;
+  const timer = setInterval(() => {
+    if (Date.now() - typedAt >= REFRESH_MS) tick.update((n) => n + 1);
+  }, REFRESH_MS);
   cleanup(() => clearInterval(timer));
   // Untracked: the store's changes (views ~9/s, task.added, team_status) must not rebuild every entry.
   const all = computed<PaletteEntry[]>(
@@ -77,8 +84,11 @@ export function GoToAnything(props: GoToAnythingProps) {
           fill={phone()}
           filterable={false}
           items={shown()}
-          query={query()}
-          onQueryChange={(q) => query.set(q)}
+          defaultQuery={untracked(query)}
+          onQueryChange={(q) => {
+            typedAt = Date.now();
+            query.set(q);
+          }}
           onHighlight={(id) => highlighted.set(id)}
           onSelect={(id) => select(id)}
           onCancel={props.onClose}

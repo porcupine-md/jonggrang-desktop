@@ -25,6 +25,8 @@ export interface V3PaletteProps {
   hints?: PaletteHint[];
   emptyText?: string;
   query?: string;
+  /** The query it opens with, the field keeping its own after that (no echo to the host per keystroke). */
+  defaultQuery?: string;
   onQueryChange?: (q: string) => void;
   /** Full height (phones): the list grows instead of capping at 360pt. */
   fill?: boolean;
@@ -116,6 +118,7 @@ export function V3Palette(props: V3PaletteProps) {
         class={props.fill ? "flex-1 flex-col" : "flex-col"}
         items={items()}
         query={props.query}
+        defaultQuery={props.defaultQuery}
         onQueryChange={props.onQueryChange ? (e) => props.onQueryChange!(e.query) : undefined}
         placeholder={props.placeholder ?? "Search"}
         accessibilityLabel={props.title ?? "Jump to"}

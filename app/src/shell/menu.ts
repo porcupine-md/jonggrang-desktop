@@ -19,18 +19,22 @@ export const SHORTCUTS = {
   closeTab: () => "mod+w",
   closeSplit: () => k("mod+alt+w", "ctrl+alt+w"),
   settings: () => "mod+,",
-  toggleSidebar: () => k("ctrl+mod+s", "ctrl+shift+b"),
+  toggleSidebar: () => k("ctrl+mod+s", "ctrl+alt+b"),
   toggleInspector: () => k("mod+alt+i", "ctrl+alt+i"),
   splitRight: () => k("mod+d", "ctrl+shift+d"),
   splitDown: () => k("mod+shift+d", "ctrl+shift+e"),
   back: () => k("mod+[", "alt+left"),
   forward: () => k("mod+]", "alt+right"),
-  // v4 §4: views, agents, attention, composer.
-  board: () => "mod+1",
-  agents: () => "mod+2",
-  inbox: () => "mod+3",
-  /** Jump to agent row `n` (1-6): ⌘4…⌘9. */
-  agent: (n: number) => `mod+${n + 3}`,
+  // v4 §4, v6 F13: agents on the digits (⌘1…⌘9, the sidebar's rows), views on ⇧ letters.
+  board: () => "mod+shift+b",
+  agents: () => "mod+shift+a",
+  inbox: () => "mod+shift+i",
+  /** Jump to agent row `n` (1-9): ⌘1…⌘9. */
+  agent: (n: number) => `mod+${n}`,
+  /** How many agent rows have a digit. */
+  agentKeys: 9,
+  /** Agent ▸ Approve Task (⌘⇧A is the Agents view since F13). */
+  approveTask: () => "mod+shift+enter",
   cycleAgents: () => "ctrl+tab",
   cycleAgentsBack: () => "ctrl+shift+tab",
   nextNeedsYou: () => "mod+alt+a",
@@ -112,7 +116,7 @@ export function keymap(): KeymapEntry[] {
   const S = SHORTCUTS;
   return [
     { id: "views", group: "Navigate", action: "Board, Agents, Inbox", keys: [L(S.board()), L(S.agents()), L(S.inbox())], bound: true },
-    { id: "agent", group: "Navigate", action: "Jump to agent n", keys: [L(S.agent(1)), "…", L(S.agent(6))], bound: true },
+    { id: "agent", group: "Navigate", action: "Jump to agent n", keys: [L(S.agent(1)), "…", L(S.agent(S.agentKeys))], bound: true },
     { id: "cycle", group: "Navigate", action: "Cycle agents", keys: [L(S.cycleAgents())], bound: true },
     { id: "next-needs-you", group: "Navigate", action: "Next needs-you item", keys: [L(S.nextNeedsYou())], bound: true },
     { id: "palette", group: "Navigate", action: "Palette", keys: [L(S.palette())], bound: true },
@@ -186,9 +190,9 @@ export interface MenuCommands {
   forward(): void;
   canGoBack(): boolean;
   canGoForward(): boolean;
-  /** ⌘2: the last selected agent, else the first. */
+  /** ⌘⇧A: the last selected agent, else the first. */
   showAgents(): void;
-  /** ⌘4…⌘9: agent row `index` (0-based). */
+  /** ⌘1…⌘9: agent row `index` (0-based). */
   selectAgent(index: number): void;
   agentCount(): number;
   cycleAgent(delta: number): void;
@@ -207,7 +211,7 @@ export interface MenuCommands {
   interrupt: (() => void) | null;
 }
 
-/** Views without a §4 key (Board, Agents and Inbox have ⌘1-3). */
+/** Views without a §4 key (Board, Agents and Inbox have ⌘⇧B / A / I). */
 const VIEWS: [ViewId, string][] = [
   ["activity", "Activity"],
   ["files", "Files"],
@@ -268,7 +272,7 @@ export function buildMenu(c: MenuCommands): MenuItem[] {
         { type: "separator" },
         { label: "Next Agent", shortcut: S.cycleAgents(), disabled: c.agentCount() < 1, onSelect: () => c.cycleAgent(1) },
         { label: "Previous Agent", shortcut: S.cycleAgentsBack(), disabled: c.agentCount() < 1, onSelect: () => c.cycleAgent(-1) },
-        ...[1, 2, 3, 4, 5, 6].map(
+        ...Array.from({ length: S.agentKeys }, (_, i) => i + 1).map(
           (n): MenuItem => ({ label: `Agent ${n}`, shortcut: S.agent(n), disabled: n > c.agentCount(), onSelect: () => c.selectAgent(n - 1) }),
         ),
         { label: "Next Split", shortcut: S.nextSplit(), disabled: !c.hasSplit(), onSelect: c.nextSplit },
@@ -283,7 +287,7 @@ export function buildMenu(c: MenuCommands): MenuItem[] {
       label: "Agent",
       submenu: [
         c.interrupt && { label: "Send Esc (Interrupt)", shortcut: "mod+.", onSelect: c.interrupt },
-        c.approve && { label: "Approve Task", shortcut: "mod+shift+a", onSelect: c.approve },
+        c.approve && { label: "Approve Task", shortcut: S.approveTask(), onSelect: c.approve },
       ],
     },
     { label: "Window", submenu: [{ role: "minimize" }, { role: "zoom" }] },
