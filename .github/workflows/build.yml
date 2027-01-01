@@ -127,19 +127,35 @@ jobs:
           nsh check
           GDK_BACKEND=x11 xvfb-run -a nsh test
 
+      # `nsh package --format appimage` needs appimagetool, which setup-nsh
+      # does not install: nsh looks for it on PATH or in NSH_APPIMAGETOOL.
+      # Pinned to the 1.9.1 release asset and checked against its sha256 (the
+      # asset was re-uploaded once, on 2025-12-04; if upstream replaces it
+      # again the check fails loudly rather than running an unknown binary).
+      # APPIMAGE_EXTRACT_AND_RUN=1 lets it (and the AppImage runtime it
+      # embeds) run without FUSE; libfuse2t64 above is the fallback.
+      - name: Install appimagetool
+        env:
+          APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+        run: |
+          TOOL="$RUNNER_TEMP/appimagetool-x86_64.AppImage"
+          curl -fsSL --retry 5 -o "$TOOL" "$APPIMAGETOOL_URL"
+          echo "$APPIMAGETOOL_SHA256  $TOOL" | sha256sum -c -
+          chmod +x "$TOOL"
+          echo "NSH_APPIMAGETOOL=$TOOL" >> "$GITHUB_ENV"
+          echo "APPIMAGE_EXTRACT_AND_RUN=1" >> "$GITHUB_ENV"
+          APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --version
+
       - name: Package (.tar.gz, .deb, .AppImage)
         working-directory: app
         run: |
           # Each run writes .nsh/out/Jonggrang/ and .nsh/out/Jonggrang.tar.gz,
           # plus the requested format (jonggrang_<version>_amd64.deb, …).
           nsh package --target linux --format deb --build ${{ github.run_number }}
-          # An AppImage needs an app icon (`icon` in app/nsh.json); until the
-          # app has one, skip it with a warning rather than fail the build.
-          if jq -e '.icon // empty' nsh.json >/dev/null; then
-            nsh package --target linux --format appimage --build ${{ github.run_number }}
-          else
-            echo "::warning::app/nsh.json has no icon: skipping the AppImage"
-          fi
+          # The AppImage uses the app icon (`icon` in app/nsh.json) and the
+          # appimagetool installed above.
+          nsh package --target linux --format appimage --build ${{ github.run_number }}
           ls -la .nsh/out
 
       - name: Upload Linux bundles
@@ -302,8 +318,8 @@ jobs:
           body: 'macOS (universal, signed and notarized .dmg/.zip) and Linux (.deb, .AppImage, .tar.gz) bundles built by CI.'
           draft: false
           prerelease: false
-          # false: the AppImage is skipped while the app has no icon.
-          fail_on_unmatched_files: false
+          # Every pattern must match: both jobs always produce all five.
+          fail_on_unmatched_files: true
           files: |
             dist/*.dmg
             dist/*.zip
