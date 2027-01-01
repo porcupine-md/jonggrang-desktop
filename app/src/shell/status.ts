@@ -154,3 +154,59 @@ export function currentBranch(store: Store): string | null {
   if (!g || g.detached) return null;
   return g.branch ?? null;
 }
+
+// ---------------------------------------------------------------- sidebar (v5 §12)
+
+/**
+ * Shortens a path in the middle so it fits `max` characters: `~/code/very/long/app` →
+ * `~/code/…/app`. The first segment and the last one stay; the branch after it stays visible.
+ */
+export function middleTruncate(path: string, max = 28): string {
+  if (path.length <= max) return path;
+  const parts = path.split("/");
+  const last = parts[parts.length - 1] ?? "";
+  if (parts.length < 3) return `…${path.slice(path.length - (max - 1))}`;
+  let head = parts[0];
+  for (let i = 1; i < parts.length - 1; i++) {
+    const next = `${head}/${parts[i]}`;
+    if (next.length + last.length + 3 > max) break;
+    head = next;
+  }
+  const out = `${head}/…/${last}`;
+  return out.length <= max ? out : `…/${last.slice(Math.max(0, last.length - (max - 2)))}`;
+}
+
+/** The task a non-worker row names after its role: a reviewer's task under review (review_list),
+ * else the agent's own task. */
+export function roleTask(store: Pick<Store, "reviewQueue">, name: string, role: string | null, own: string | null): string | null {
+  if (own || role !== "reviewer") return own;
+  const q = store.reviewQueue();
+  const r = q?.reviewers.find((x) => x.name === name);
+  if (r?.task) return r.task;
+  return q?.approvals.find((a) => a.lanes.some((l) => l.reviewer === name && !l.approved))?.task ?? null;
+}
+
+/** What an agent row says when there is no activity line: by state, then by role. */
+export function idleActivity(state: string, role: string | null, task: { id: string } | null): string {
+  if (state === "blocked") return task ? `Blocked · ${task.id}` : "Blocked";
+  if (state === "done") return task ? `${task.id} done` : "Done";
+  if (state === "working") return "Working";
+  if (state === "failed") return task ? `Failed · ${task.id}` : "Failed";
+  if (state === "needs-you") return "Needs you";
+  if (task) return "Idle";
+  if (role === "reviewer") return "Waiting for a review";
+  if (role === "lead") return "Waiting for you";
+  return "Waiting for a task";
+}
+
+/** Attention items of one agent that need the user (the row's red count; done items excluded). */
+export function agentAttention(items: readonly { agent: string | null; section: string }[], name: string): number {
+  return items.filter((x) => x.agent === name && x.section !== "done").length;
+}
+
+/** The footer's transport and latency: `local socket · 2 ms`, `iroh · 24 ms`, `ssh`. */
+export function transportDetail(kind: string | null | undefined, latencyMs: number | null): string | null {
+  const name = kind === "local" ? "local socket" : kind === "iroh" ? "iroh" : kind === "ssh" ? "ssh" : kind === "lite" ? "LAN" : null;
+  const ms = latencyMs != null ? `${Math.max(1, Math.round(latencyMs))} ms` : null;
+  return [name, ms].filter(Boolean).join(" · ") || null;
+}

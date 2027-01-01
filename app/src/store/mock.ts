@@ -36,6 +36,7 @@ import type {
   Machine,
   Pane,
   PendingConfirm,
+  TaskLedger,
   SavedSshMachine,
   ProjectList,
   Tab,
@@ -81,6 +82,8 @@ export interface MockData {
   /** Host confirms already pending when the app connects (`pendingConfirms`); kept
    * current by emitted host.confirm_pending / host.confirm_resolved events. */
   confirms?: PendingConfirm[];
+  /** task_ledger entries (claim time, commit) as events_history would give them. */
+  taskLedger?: TaskLedger[];
   /** gate_log text by task id (0.49). */
   gateLogs?: Record<string, string>;
   /** review_list as the host answers it; derived from the board when absent. */
@@ -1318,6 +1321,13 @@ export class MockBackend implements Backend {
       this.needs("host_info");
       const h = v48.hostInfoOf(this.state.machine ?? "devbox", this.state.mode);
       return this.tools.includes("harness_status") ? { ...h, version: "0.50.0", path: "/usr/local/bin/jonggrang", harnesses: this.harnesses.map((x) => x.harness) } : h;
+    });
+  }
+  taskLedger() {
+    return this.call("taskLedger", [], () => {
+      this.online();
+      this.needs("events_history");
+      return (this.data.taskLedger ?? []).map((t) => ({ ...t }));
     });
   }
   pendingConfirms() {

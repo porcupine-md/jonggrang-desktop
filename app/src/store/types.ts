@@ -749,6 +749,18 @@ export interface ReviewQueue {
   reviewers: ReviewerInfo[];
 }
 
+/** One task as its ledger events tell it (`task_ledger`, from events_history): when it was
+ * last claimed and by whom, when its gate last passed and the commit it made. Unix seconds. */
+export interface TaskLedger {
+  task: string;
+  claimed_at?: number | null;
+  /** Agent id. */
+  claimed_by?: string | null;
+  done_at?: number | null;
+  /** Short hash. */
+  commit?: string | null;
+}
+
 /** A host confirm pending now (`pending_confirms`: from `events_history`, so it
  * includes confirms that started before this app connected). */
 export interface PendingConfirm {

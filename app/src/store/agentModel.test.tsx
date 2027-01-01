@@ -3,7 +3,13 @@
 // queue, notifications / badge hooks and the v4 actions, over MockBackend.v4().
 import { expect, test } from "nsh/test";
 import {
+  activityOf,
   agentStatesOf,
+  countDiffFiles,
+  lastToolLine,
+  ledgerSeconds,
+  pendingDep,
+  toolVerb,
   attentionItemsOf,
   createStore,
   MockBackend,
@@ -153,7 +159,7 @@ test("every fixture agent shows its §2 state; the inbox has every section", asy
   const w1 = store.agentView("worker-1")!;
   expect(w1.needsInput?.kind).toBe("permission");
   expect(w1.confirm?.id).toBe("c1");
-  expect(w1.activity).toBe("wants to run rm -rf target/ node_modules/.cache");
+  expect(w1.activity).toBe("Wants to run rm -rf target/ node_modules/.cache");
   expect(store.agentView("worker-4")?.task?.id).toBe("billing");
   expect(store.agentView("worker-4")?.harness).toBe("pi");
   const kinds = store.attention().map((x) => `${x.section}/${x.kind}/${x.agent}`);
@@ -394,7 +400,7 @@ test("0.50: the transcript comes from agent_transcript and follows agent.transcr
   expect([edit.name, edit.target, edit.ok, edit.output]).toEqual(["Edit", "src/api/routes.ts", true, ["Updated src/api/routes.ts with 12 additions"]]);
   mock.appendTranscript("worker-3", { id: "e5", kind: "tool_use", text: "", name: "Bash", input_summary: "npm test" }, { id: "e6", kind: "tool_result", text: "", ok: false, summary: "Error: Exit code 1" });
   await until(() => store.transcript("worker-3").length === 4);
-  expect(mock.callsOf("agentTranscript").at(-1)).toEqual(["a4", "4", undefined]);
+  expect(mock.callsOf("agentTranscript").filter((c) => c[0] === "a4").at(-1)).toEqual(["a4", "4", undefined]);
   expect((store.transcript("worker-3")[3] as Extract<TranscriptItem, { type: "tool" }>).ok).toBe(false);
   expect(mock.callsOf("paneRead").filter((a) => a[2] !== true).length).toBe(0);
   stop();
@@ -462,4 +468,76 @@ test("0.49 host: no 0.50 calls; the app queue, pane parsing and Escape stay", as
   expect(mock.callsOf("paneKeys").at(-1)).toEqual(["w1:p4", ["Escape"]]);
   for (const m of ["agentTranscript", "agentPromptList", "agentInterrupt", "harnessStatus"]) expect(mock.callsOf(m).length).toBe(0);
   store.stop();
+});
+
+// ---------------------------------------------------------------- sidebar activity line (§12)
+
+test("activity line: needs you, failed gate, waiting on a dep, last tool while working, else the program's message", () => {
+  const view = (extra: Partial<AgentView>): Omit<AgentView, "activity"> => ({
+    id: "a2", name: "worker-1", role: "worker", harness: "claude", pane: "p", task: null, state: "working", states: ["working"],
+    needsInput: null, confirm: null, unseen: false, lastOutputAt: null, busy: true, ...extra,
+  });
+  const pane = { id: "p", focused: false, program_status: { state: "working", seen: true, source: "agent", msg: "Working" } } as Pane;
+  expect(toolVerb("mcp__jonggrang__link_send")).toBe("link_send");
+  expect(toolVerb("mcp__my_srv__task_next")).toBe("task_next");
+  expect(toolVerb("Bash")).toBe("Bash");
+  expect(lastToolLine([
+    { type: "tool", name: "Edit", target: "src/login/Form.tsx", output: [], added: 9, removed: 1 },
+    { type: "assistant", text: "done" },
+  ])).toBe("Edit src/login/Form.tsx +9 −1");
+  expect(lastToolLine([{ type: "tool", name: "Bash", target: "cargo  test\n-p gateway", output: [] }])).toBe("Bash cargo test -p gateway");
+  expect(lastToolLine([{ type: "user", text: "hi" }])).toBe(null);
+  const tasks = [
+    { id: "api", title: "API", status: "done" as const },
+    { id: "login-form", title: "Login", status: "running" as const },
+    { id: "ui", title: "UI", status: "waiting" as const, deps: ["api", "login-form"] },
+  ];
+  expect(pendingDep(tasks[2], tasks)).toBe("login-form");
+  expect(activityOf(view({}), pane, "Bash npm test")).toBe("Bash npm test");
+  expect(activityOf(view({}), pane, null)).toBe("Working");
+  // An idle agent's old tool call is not news: the row's own fallback says it.
+  expect(activityOf(view({ state: "idle", states: ["idle"], busy: false }), null, "Edit x")).toBe(null);
+  expect(activityOf(view({ state: "blocked", states: ["blocked"], task: tasks[2] }), pane, "Edit x", tasks)).toBe("Waiting on login-form");
+  expect(activityOf(view({ state: "failed", states: ["failed"], task: { id: "t9", title: "t", status: "review" } }), pane, "Edit x")).toBe("Gate failed · t9");
+  const perm = { kind: "permission" as const, title: "Bash", question: "?", command: "rm -rf target/", options: [], raw_box: "" };
+  expect(activityOf(view({ state: "needs-you", needsInput: perm }), pane, "Edit x")).toBe("Wants to run rm -rf target/");
+});
+
+test("0.50: a working agent nobody watches gets its last tool call as its activity line", async () => {
+  const { store, mock } = await v50();
+  await until(() => store.agentView("worker-3")?.activity === "Edit src/api/routes.ts");
+  // Idle and needs-you agents are not read for it.
+  expect(mock.callsOf("agentTranscript").every((c) => c[0] === "a4")).toBe(true);
+  mock.appendTranscript("worker-3", { id: "e5", kind: "tool_use", text: "", name: "Bash", input_summary: "npm test" }, { id: "e6", kind: "tool_result", text: "", ok: false, summary: "Error: Exit code 1" });
+  await until(() => store.agentView("worker-3")?.activity === "Bash npm test", 8000);
+  // Only the new page was read (from the cursor), not the whole log again.
+  expect(mock.callsOf("agentTranscript").at(-1)).toEqual(["a4", "4", undefined]);
+  store.stop();
+});
+
+test("task ledger: claim time and commit from events_history, then live task events; file count from the task's diff", async () => {
+  const { store, mock } = await v4();
+  expect(store.taskMeta("login-form")).toEqual({ claimedAt: null, claimedBy: null, doneAt: null, commit: null, files: null });
+  mock.data.taskLedger = [{ task: "login-form", claimed_at: 1798786100, claimed_by: "a2", done_at: 1798786900, commit: "9f2c3e1" }];
+  await store.refreshTaskLedger();
+  await until(() => store.taskMeta("login-form").commit === "9f2c3e1");
+  expect(store.taskMeta("login-form").claimedAt).toBe(1798786100 * 1000);
+  mock.emit({ type: "ledger", family: "task", action: "claimed", kind: "task.claimed", task: "billing", agent: "a6", at: "2026-12-29T06:49:32Z" });
+  await until(() => store.taskMeta("billing").claimedAt !== null);
+  expect(store.taskMeta("billing")).toMatchObject({ claimedAt: 1798526972000, claimedBy: "a6", commit: null });
+  mock.emit({ type: "ledger", family: "task", action: "done", kind: "task.done", task: "billing", agent: "a6", at: "2026-12-29T06:50:00Z", data: { commit: "abc1234" } });
+  await until(() => store.taskMeta("billing").commit === "abc1234");
+  expect(store.taskMeta("billing").doneAt).toBe(1798527000 * 1000);
+  expect(await store.loadTaskFiles("billing")).toBe(countDiffFiles((await mock.diff("billing")) as string));
+  expect(store.taskMeta("billing").files).not.toBe(null);
+  store.stop();
+});
+
+test("countDiffFiles and ledgerSeconds", () => {
+  expect(countDiffFiles("diff --git a/x b/x\n+1\ndiff --git a/y b/y\n-2\n")).toBe(2);
+  expect(countDiffFiles("--- a/x\n+++ b/x\n@@\n")).toBe(1);
+  expect(countDiffFiles("")).toBe(0);
+  expect(ledgerSeconds(12)).toBe(12);
+  expect(ledgerSeconds("1970-01-01T00:00:10Z")).toBe(10);
+  expect(ledgerSeconds(null)).toBe(null);
 });

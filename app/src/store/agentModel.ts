@@ -488,7 +488,7 @@ export function transcriptItemsOf(events: HostTranscriptEvent[], into: Transcrip
         break;
       case "tool_result": {
         const last = into[into.length - 1];
-        const output = (e.summary || e.text || "").split("\n").filter((l) => l !== "");
+        const output = (e.text || e.summary || "").split("\n").filter((l) => l !== "");
         if (last && last.type === "tool" && last.ok == null) {
           into[into.length - 1] = { ...last, output, ok: e.ok ?? null };
         } else {
@@ -581,12 +581,58 @@ export function paneOfAgent(a: { name: string; pane?: unknown; status?: string |
   return panes.find((p) => p.agent?.name === a.name && inRoot(p)) ?? null;
 }
 
-function activityOf(v: Omit<AgentView, "activity">, pane: Pane | null): string | null {
-  if (v.needsInput) return v.needsInput.kind === "permission" ? `wants to run ${v.needsInput.command ?? v.needsInput.title}` : v.needsInput.question || v.needsInput.title;
-  if (v.confirm) return `waits for your confirm: ${v.confirm.tool}`;
-  if (v.state === "failed" && v.task?.status === "review") return `gate failed · ${v.task.id}`;
+/** A tool's name as the activity line says it: `Bash`, `Edit`; MCP tools by their own name
+ * (`mcp__jonggrang__link_send` → `link_send`). */
+export function toolVerb(name: string): string {
+  const mcp = /^mcp__[^_]+(?:_[^_]+)*?__(.+)$/.exec(name);
+  return mcp ? mcp[1] : name;
+}
+
+/** One tool item as a sidebar line: verb, target, then `+9 −1` when it changed lines. */
+export function toolLine(t: Extract<TranscriptItem, { type: "tool" }>): string {
+  const target = (t.target ?? "").replace(/\s+/g, " ").trim();
+  const diff = t.added || t.removed ? `+${t.added ?? 0} −${t.removed ?? 0}` : "";
+  return [toolVerb(t.name), target, diff].filter(Boolean).join(" ");
+}
+
+/** The last tool item of a transcript as a sidebar line (null when it has none). */
+export function lastToolLine(items: readonly TranscriptItem[]): string | null {
+  for (let i = items.length - 1; i >= 0; i--) {
+    const it = items[i];
+    if (it.type === "tool") return toolLine(it);
+  }
+  return null;
+}
+
+/** The first dep of `task` that is not done yet (what a waiting task waits on). */
+export function pendingDep(task: TaskSummary | null, tasks: TaskSummary[]): string | null {
+  for (const d of task?.deps ?? []) {
+    const t = tasks.find((x) => x.id === d);
+    if (!t || (t.status !== "done" && t.status !== "cancelled")) return d;
+  }
+  return null;
+}
+
+/**
+ * The sidebar's second line (§12): what it waits for from you, a failed gate, what it waits on,
+ * else its last tool call (verb + target + ±) while it works, else the program's status message.
+ * Null: the row says something from its state and role (an idle agent's old tool call is not news).
+ */
+export function activityOf(v: Omit<AgentView, "activity">, pane: Pane | null, lastTool: string | null = null, tasks: TaskSummary[] = []): string | null {
+  if (v.needsInput) return v.needsInput.kind === "permission" ? `Wants to run ${v.needsInput.command ?? v.needsInput.title}` : v.needsInput.question || v.needsInput.title;
+  if (v.confirm) return `Waits for your confirm: ${v.confirm.tool}`;
+  if (v.state === "failed" && v.task?.status === "review") return `Gate failed · ${v.task.id}`;
+  if (v.task?.status === "waiting" || v.task?.status === "blocked") {
+    const dep = pendingDep(v.task, tasks);
+    if (dep) return `Waiting on ${dep}`;
+  }
+  if (lastTool && (v.state === "working" || v.busy)) return lastTool;
   return pane?.program_status?.msg ?? null;
 }
+
+/** How often a working agent the user is not looking at has its transcript read for its
+ * activity line (ms). */
+export const ACTIVITY_POLL_MS = 5000;
 
 export type AgentModel = ReturnType<typeof createAgentModel>;
 
@@ -619,6 +665,9 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   /** 0.50: agents answered from the app, by name → the state_since of the prompt answered, so the
    * card leaves at once instead of waiting for the host's next agent.state. */
   const answered = signal<Record<string, number | null>>({});
+  /** 0.50: the last tool line of agents whose transcript nobody watches, by agent id (read at most
+   * every ACTIVITY_POLL_MS while they work; only the line and the cursor are kept). */
+  const lastTool = signal<Record<string, string>>({});
   const features = () => host.features?.() ?? null;
   const hostQueueOn = () => !!features()?.prompt_queue && !!host.agentPromptList;
 
@@ -635,6 +684,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     const lanes = userLanes();
     const f = features();
     const done = answered();
+    const tools = lastTool();
     return (host.agents() as AgentSummary[]).map((a) => {
       const pane = paneOfAgent(a, panes, host.projectRoot?.());
       const task = taskOfAgent(a, tasks);
@@ -687,7 +737,9 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         contextTokens: a.context_tokens ?? null,
         contextBudget: a.context_budget ?? null,
       };
-      return { ...base, activity: activityOf(base, pane) };
+      const tx = hostTx()[a.id];
+      const last = tx?.supported ? lastToolLine(tx.items) : (tools[a.id] ?? null);
+      return { ...base, activity: activityOf(base, pane, last, tasks) };
     });
   });
 
@@ -798,6 +850,9 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         if (id && (txWatchers.has(id) || hostTx()[id])) {
           if (e.reset) resetTx(id);
           void fetchTranscript(id);
+        } else if (id) {
+          if (e.reset) actCursor.delete(id);
+          actDirty.add(id);
         }
       } else if (e.type === "agent_prompt") {
         if (hostQueueOn()) void refreshHostQueue();
@@ -829,6 +884,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     // Keep the clock moving only while recency matters (working → idle after the window).
     const out = lastOutput();
     if (Object.values(out).some((t) => now - t < windowMs + tickMs)) clock.set(now);
+    pollActivity(now);
     if (host.online() && now - lastRecheck >= recheckMs) {
       lastRecheck = now;
       for (const pane of Object.keys(needsInput())) void checkPane(pane);
@@ -1049,6 +1105,55 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     } finally {
       txFetching.delete(id);
       if (txAgain.delete(id)) void fetchTranscript(id);
+    }
+  }
+
+  // --- 0.50 activity line of unwatched agents ---
+  /** Cursor after the last page read, per agent id. */
+  const actCursor = new Map<string, string>();
+  /** When each agent's transcript was last read for its line (epoch ms). */
+  const actAt = new Map<string, number>();
+  /** Agents with new transcript since the last read (agent.transcript events). */
+  const actDirty = new Set<string>();
+  const actFetching = new Set<string>();
+
+  /** Reads the new transcript of working agents nobody watches (their first read, or after an
+   * agent.transcript event), each at most every ACTIVITY_POLL_MS. */
+  function pollActivity(now: number): void {
+    if (!features()?.transcript || !host.agentTranscript || !host.online()) return;
+    for (const v of views()) {
+      if (txWatchers.has(v.id) || hostTx()[v.id] || actFetching.has(v.id)) continue;
+      if (!(v.busy || v.state === "working")) continue;
+      if (actCursor.has(v.id) && !actDirty.has(v.id)) continue;
+      if (now - (actAt.get(v.id) ?? 0) < ACTIVITY_POLL_MS) continue;
+      actAt.set(v.id, now);
+      actDirty.delete(v.id);
+      void fetchActivity(v.id);
+    }
+  }
+
+  async function fetchActivity(id: string): Promise<void> {
+    if (!host.agentTranscript) return;
+    actFetching.add(id);
+    try {
+      let line: string | null = null;
+      for (let page = 0; page < 50; page++) {
+        const r = await host.agentTranscript(id, actCursor.get(id) ?? null);
+        if (r.supported === false) {
+          actCursor.set(id, "");
+          break;
+        }
+        const l = lastToolLine(transcriptItemsOf(r.events ?? []));
+        if (l) line = l;
+        if (r.cursor) actCursor.set(id, r.cursor);
+        if (!r.more) break;
+      }
+      if (line && lastTool()[id] !== line) lastTool.set({ ...lastTool(), [id]: line });
+    } catch (e) {
+      // A quiet line, not an error toast: the row falls back to the program's status.
+      if (!/unsupported|no agent/.test(message(e))) host.fail(e);
+    } finally {
+      actFetching.delete(id);
     }
   }
 
@@ -1275,11 +1380,15 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         firstSeen.set({});
         leaseRequests.set([]);
         hostTx.set({});
+        lastTool.set({});
         answered.set({});
         // The host's queue is the host's: only app-held prompts survive a disconnect.
         queue.set(Object.fromEntries(Object.entries(queue()).filter(([, q]) => q.hostId == null)));
       });
       transcripts.clear();
+      actCursor.clear();
+      actAt.clear();
+      actDirty.clear();
       prevStates = {};
       prevItems = new Set();
       primed = false;

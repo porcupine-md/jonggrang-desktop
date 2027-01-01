@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use jonggrang_sdk::api::{
     AgentAddArgs, AgentLaunch, AgentRestartArgs, AgentStopped, MemoryHit, MemoryView, PromptResult, AgentStopArgs, AgentSummary, AgentPromptArgs, BoardStatus,
-    DiffArgs, FilesReadArgs, MemoryGetArgs, MemorySearchArgs, PaneKeysArgs, PaneList,
+    DiffArgs, EventsHistoryArgs, FilesReadArgs, MemoryGetArgs, MemorySearchArgs, PaneKeysArgs, PaneList,
     PaneListArgs, PaneReadArgs, PaneSendArgs, ProjectList, ProjectsListArgs, ReviewApproveArgs,
     ReviewRejectArgs, SessionList, SessionListArgs, TabList, TabListArgs, TaskAddArgs,
     TaskCancelArgs, TaskDetail, TaskGetArgs, TaskListArgs, TaskRetryArgs, TaskSummary,
@@ -431,5 +431,129 @@ impl Remote {
     /// `pane_keys`: named keys (`ctrl+c`, `enter`, `up`, ...).
     pub async fn pane_keys(&self, pane: &str, keys: &[&str]) -> Result<String> {
         self.run(PaneKeysArgs::new(keys.iter().copied(), pane)).await
+    }
+
+    /// When each recent task was claimed and finished, and its commit, from
+    /// the project's `events_history` (API_GAPS 36, 40): team_status and
+    /// task_get carry none of these. Newest [`TASK_LEDGER_HISTORY`] events only.
+    pub async fn task_ledger(&self) -> Result<Vec<TaskLedger>> {
+        let args = EventsHistoryArgs::new().kinds(TASK_LEDGER_KINDS).n(TASK_LEDGER_HISTORY);
+        let v = self.run(args).await?;
+        Ok(task_ledger(&v))
+    }
+}
+
+/// The event kinds [`Remote::task_ledger`] reads (exact kinds, see
+/// `confirms::CONFIRM_KINDS`).
+pub const TASK_LEDGER_KINDS: [&str; 4] = ["task.claimed", "task.done", "task.approval", "task.review"];
+
+/// How many recent task events [`Remote::task_ledger`] reads (the host's maximum).
+pub const TASK_LEDGER_HISTORY: u64 = 500;
+
+/// One task as its ledger events tell it. Times are Unix seconds.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub struct TaskLedger {
+    pub task: String,
+    /// Its latest `task.claimed`.
+    pub claimed_at: Option<f64>,
+    /// Who claimed it then (agent id).
+    pub claimed_by: Option<String>,
+    /// Its latest passed gate (`task.done` / `task.approval`).
+    pub done_at: Option<f64>,
+    /// The short hash of the commit that gate made (`data.commit`).
+    pub commit: Option<String>,
+}
+
+/// Unix seconds from a ledger `at`: a number, or an RFC 3339 UTC time
+/// (`2026-12-29T06:49:32Z`, fractions and `+00:00` allowed).
+pub fn ledger_time(v: &Value) -> Option<f64> {
+    if let Some(n) = v.as_f64() {
+        return Some(n);
+    }
+    let s = v.as_str()?;
+    let num = |a: usize, b: usize| s.get(a..b)?.parse::<i64>().ok();
+    let (y, mo, d, h, mi, sec) = (num(0, 4)?, num(5, 7)?, num(8, 10)?, num(11, 13)?, num(14, 16)?, num(17, 19)?);
+    let frac = s
+        .get(19..)
+        .filter(|r| r.starts_with('.'))
+        .map(|r| r[1..].chars().take_while(char::is_ascii_digit).collect::<String>())
+        .and_then(|f| format!("0.{f}").parse::<f64>().ok())
+        .unwrap_or(0.0);
+    // Days from the civil date (Howard Hinnant's algorithm).
+    let y2 = if mo <= 2 { y - 1 } else { y };
+    let era = y2.div_euclid(400);
+    let yoe = y2 - era * 400;
+    let mp = (mo + 9) % 12;
+    let doy = (153 * mp + 2) / 5 + d - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some((days * 86_400 + h * 3600 + mi * 60 + sec) as f64 + frac)
+}
+
+/// Reduces `events_history` (oldest first) to one [`TaskLedger`] per task,
+/// in the order tasks first appear. A later claim clears the earlier finish.
+pub fn task_ledger(events: &Value) -> Vec<TaskLedger> {
+    let list = events.get("events").and_then(Value::as_array).or_else(|| events.as_array());
+    let mut out: Vec<TaskLedger> = vec![];
+    for e in list.into_iter().flatten() {
+        let Some(task) = e.get("task").and_then(Value::as_str).filter(|t| !t.is_empty()) else { continue };
+        let at = e.get("at").and_then(ledger_time);
+        let i = match out.iter().position(|t| t.task == task) {
+            Some(i) => i,
+            None => {
+                out.push(TaskLedger { task: task.to_string(), ..Default::default() });
+                out.len() - 1
+            }
+        };
+        let t = &mut out[i];
+        match e.get("kind").and_then(Value::as_str) {
+            Some("task.claimed") => {
+                t.claimed_at = at;
+                t.claimed_by = e.get("agent").and_then(Value::as_str).map(str::to_string);
+                t.done_at = None;
+                t.commit = None;
+            }
+            Some("task.done") | Some("task.approval") => {
+                t.done_at = at;
+                if let Some(c) = e.pointer("/data/commit").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+                    t.commit = Some(c.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod task_ledger_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn parses_numbers_and_rfc3339() {
+        assert_eq!(ledger_time(&json!(1798786100)), Some(1798786100.0));
+        assert_eq!(ledger_time(&json!("1970-01-01T00:00:00Z")), Some(0.0));
+        assert_eq!(ledger_time(&json!("2026-12-29T06:49:32Z")), Some(1798526972.0));
+        assert_eq!(ledger_time(&json!("2026-12-29T06:49:32.5+00:00")), Some(1798526972.5));
+        assert_eq!(ledger_time(&json!("soon")), None);
+    }
+
+    #[test]
+    fn keeps_latest_claim_and_commit_per_task() {
+        let v = json!({"events": [
+            {"kind": "task.claimed", "task": "a", "agent": "a2", "at": 100},
+            {"kind": "task.review", "task": "a", "at": 150},
+            {"kind": "task.claimed", "task": "a", "agent": "a3", "at": 200},
+            {"kind": "task.claimed", "task": "b", "agent": "a4", "at": 210},
+            {"kind": "task.approval", "task": "a", "at": 300, "data": {"commit": "9f2c3e1", "gate_run": "here"}},
+            {"kind": "task.done", "task": "a", "at": 400, "data": {"commit": "9f2c3e1", "approved_by": "a5"}},
+            {"kind": "task.done", "agent": "a2", "at": 500}
+        ]});
+        let l = task_ledger(&v);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0], TaskLedger { task: "a".into(), claimed_at: Some(200.0), claimed_by: Some("a3".into()), done_at: Some(400.0), commit: Some("9f2c3e1".into()) });
+        assert_eq!(l[1].claimed_at, Some(210.0));
+        assert_eq!(l[1].commit, None);
     }
 }

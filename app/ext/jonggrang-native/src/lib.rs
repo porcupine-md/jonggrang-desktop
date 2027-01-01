@@ -950,6 +950,14 @@ impl Jg {
         tool_call(move |r| async move { r.pending_confirms().await }).await
     }
 
+    /// When each recent task was claimed and finished, and its commit, from
+    /// `events_history`: JSON `[{task, claimed_at, claimed_by, done_at,
+    /// commit}]` (Unix seconds; commit a short hash). Rejects with
+    /// `unsupported: …` before 0.48.
+    pub async fn task_ledger() -> Result<String, String> {
+        tool_call(move |r| async move { r.task_ledger().await }).await
+    }
+
     /// `gate_log` (0.49): the end of a task's newest gate log, JSON `{task,
     /// path, bytes, truncated, text}`. Rejects with `no gate log for task …`
     /// when its gate never ran, `unsupported: …` before 0.49.

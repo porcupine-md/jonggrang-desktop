@@ -52,6 +52,7 @@ import type {
   Tab,
   TaskAddInput,
   TaskDetail,
+  TaskLedger,
   TaskSummary,
   Workspace,
   ZoomMode,
@@ -198,6 +199,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   const tools = signal<string[]>([]);
   const grant = signal<Grant | null>(null);
   const hostInfo = signal<HostInfo | null>(null);
+  /** How long the last host_info took (ms): the sidebar footer's latency; null until measured. */
+  const latencyMs = signal<number | null>(null);
   /** 0.50: which agent tools the host offers, read once per connection (null until known). */
   const agentFeatures = signal<AgentFeatures | null>(null);
   /** 0.50: harness_status (installed, version, logged in); null on an older host or until read. */
@@ -208,6 +211,15 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   const gitStatus = signal<GitStatus | null>(null);
   /** Actions waiting for the user's confirm on the host, oldest first (seeded, then live). */
   const confirms = signal<HostConfirm[]>([]);
+  /** Claim time, finish time and commit per task id (task_ledger once per project, then live
+   * task.claimed / task.done / task.approval events). Empty on a host without events_history. */
+  const taskLedger = signal<Record<string, TaskLedger>>({});
+  /** Files each task touched (`diff {task}`), read on demand by `loadTaskFiles`. */
+  const taskFiles = signal<Record<string, number>>({});
+  /** The project whose task_ledger was read (null: none yet on this connection). */
+  let ledgerFor: string | null = null;
+  /** A snapshot is due: read task_ledger again (events may have been missed). */
+  let ledgerStale = true;
   /** Each running project's team (team_status {project}) by project name, for counts before it is opened. */
   const projectTeams = signal<Record<string, ProjectTeam>>({});
   /** Projects ("" = the unscoped one) whose team_status has answered since connect: until then the
@@ -507,6 +519,10 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       markLoaded(project);
       learnFromBoard(project, b);
     });
+    if (ledgerFor !== project || ledgerStale) {
+      ledgerStale = false;
+      void refreshTaskLedger(project);
+    }
     if (supports("review_list")) backend.reviewList().then((q) => reviewQueue.set(q), quiet);
     const open = taskDetail();
     if (open) taskDetail.set(await backend.task(open.id));
@@ -533,7 +549,15 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     } catch (e) {
       quiet(e);
     }
-    if (supports("host_info")) backend.hostInfo().then((h) => hostInfo.set(h), quiet);
+    if (supports("host_info")) {
+      const t0 = Date.now();
+      backend.hostInfo().then((h) => {
+        batch(() => {
+          hostInfo.set(h);
+          latencyMs.set(Date.now() - t0);
+        });
+      }, quiet);
+    }
     await Promise.all([refreshConfirms(), refreshFeatures()]);
   }
 
@@ -713,6 +737,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   /** Every snapshot (on connect and on reset). A failing slice keeps its old value. */
   async function refreshAll(): Promise<void> {
     loading.set(true);
+    ledgerStale = true;
     const results = await Promise.allSettled([
       refreshProjects().then(() => refreshProjectTeams(true)),
       refreshTeam(),
@@ -741,6 +766,67 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       queueTimer = undefined;
       backend.reviewList().then((q) => reviewQueue.set(q), quiet);
     }, opt.teamDebounceMs);
+  }
+
+  /** Seeds `taskLedger` for `project` (once per project and connection). */
+  async function refreshTaskLedger(project: string): Promise<void> {
+    if (ledgerFor !== project) {
+      ledgerFor = project;
+      batch(() => {
+        taskLedger.set({});
+        taskFiles.set({});
+      });
+    }
+    if (!supports("events_history")) return;
+    try {
+      const list = await backend.taskLedger();
+      if (ledgerFor !== project) return;
+      // Live events that came while the request was out win over the (older) history.
+      const next: Record<string, TaskLedger> = {};
+      for (const t of list) if (t?.task) next[t.task] = t;
+      taskLedger.set({ ...next, ...taskLedger() });
+    } catch (e) {
+      quiet(e);
+    }
+  }
+
+  /** Keeps `taskLedger` current from a live task event. */
+  function noteTaskEvent(e: Extract<JgEvent, { type: "ledger" }>): void {
+    if (e.family !== "task" || !e.task) return;
+    const claimed = e.kind === "task.claimed";
+    const passed = e.kind === "task.done" || e.kind === "task.approval";
+    if (!claimed && !passed) return;
+    const at = ledgerSeconds(e.at);
+    const prev = taskLedger()[e.task] ?? { task: e.task };
+    const commit = (e.data as { commit?: unknown } | null | undefined)?.commit;
+    const next: TaskLedger = claimed
+      ? { task: e.task, claimed_at: at, claimed_by: e.agent ?? null, done_at: null, commit: null }
+      : { ...prev, done_at: at, commit: typeof commit === "string" && commit ? commit : (prev.commit ?? null) };
+    taskLedger.set({ ...taskLedger(), [e.task]: next });
+    if (e.task in taskFiles()) {
+      const f = { ...taskFiles() };
+      delete f[e.task];
+      taskFiles.set(f);
+    }
+  }
+
+  const filesLoading = new Set<string>();
+  /** Reads how many files `task` touched (its `diff {task}`) into `taskFiles`; cached until the
+   * task is claimed or passes again. */
+  async function loadTaskFiles(task: string): Promise<number | null> {
+    if (task in taskFiles()) return taskFiles()[task];
+    if (filesLoading.has(task) || !supports("diff")) return null;
+    filesLoading.add(task);
+    try {
+      const n = countDiffFiles(await backend.diff(task, 400_000));
+      taskFiles.set({ ...taskFiles(), [task]: n });
+      return n;
+    } catch (e) {
+      quiet(e);
+      return null;
+    } finally {
+      filesLoading.delete(task);
+    }
   }
 
   /** A task/review/agent/lease event: patch from its delta, else re-fetch the board. */
@@ -791,7 +877,10 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     for (const e of events) {
       switch (e.type) {
         case "ledger":
-          if (e.family !== "operator") applyLedger(e);
+          if (e.family !== "operator") {
+            noteTaskEvent(e);
+            applyLedger(e);
+          }
           break;
         case "workspace":
           ws = true;
@@ -1008,6 +1097,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     tools,
     grant,
     hostInfo,
+    /** The last host_info round trip (ms), null until measured: the sidebar footer. */
+    latencyMs,
     /** 0.50: which agent tools the host offers (null until read; all false on 0.49). */
     agentFeatures,
     /** 0.50: harness_status (null on an older host or until read). */
@@ -1016,6 +1107,27 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     reviewQueue,
     gitStatus,
     confirms,
+    /** Claim time, finish time and commit per task id (API gap 40); see `taskMeta`. */
+    taskLedger,
+    /** Files touched per task id, filled by `loadTaskFiles`. */
+    taskFiles,
+    /** What the board, drawer and rail show of a task beyond team_status: claimed (ms), who
+     * claimed it (agent id), finished (ms), commit (short hash), files (after loadTaskFiles).
+     * Each null when unknown. Reactive. */
+    taskMeta: (task: string): TaskMeta => {
+      const t = taskLedger()[task];
+      const f = taskFiles()[task];
+      return {
+        claimedAt: t?.claimed_at != null ? t.claimed_at * 1000 : null,
+        claimedBy: t?.claimed_by ?? null,
+        doneAt: t?.done_at != null ? t.done_at * 1000 : null,
+        commit: t?.commit ?? null,
+        files: f ?? null,
+      };
+    },
+    loadTaskFiles,
+    /** Reads task_ledger again for the open project (done with every snapshot). */
+    refreshTaskLedger: () => refreshTaskLedger(projectKey(currentProject())),
     projectTeams,
     /** Whether `project`'s team_status has answered since connect (default: the current project).
      * Until it has, the board and the sidebar's agents show a loading state, not an empty team. */
@@ -1154,6 +1266,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     },
     disconnect(): void {
       backend.disconnect();
+      ledgerFor = null;
       recent = [];
       tried.clear();
       batch(() => {
@@ -1167,12 +1280,15 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         tools.set([]);
         grant.set(null);
         hostInfo.set(null);
+        latencyMs.set(null);
         agentFeatures.set(null);
         harnesses.set(null);
         layouts.set({});
         reviewQueue.set(null);
         gitStatus.set(null);
         confirms.set([]);
+        taskLedger.set({});
+        taskFiles.set({});
         projectTeams.set({});
         loadedStatus.set({});
       });
@@ -1388,4 +1504,30 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       clearModel();
     },
   };
+}
+
+/** A task's data beyond team_status (`store.taskMeta`). Times in epoch ms; null when unknown. */
+export interface TaskMeta {
+  claimedAt: number | null;
+  claimedBy: string | null;
+  doneAt: number | null;
+  commit: string | null;
+  files: number | null;
+}
+
+/** Unix seconds from a ledger event's `at` (seconds, or an RFC 3339 string); null when absent. */
+export function ledgerSeconds(at: unknown): number | null {
+  if (typeof at === "number" && Number.isFinite(at)) return at;
+  if (typeof at === "string" && at) {
+    const ms = Date.parse(at);
+    return Number.isFinite(ms) ? ms / 1000 : null;
+  }
+  return null;
+}
+
+/** Files in a unified diff (`diff --git` headers; `+++ ` lines when there are none). */
+export function countDiffFiles(diff: string): number {
+  const git = diff.match(/^diff --git /gm)?.length ?? 0;
+  if (git > 0) return git;
+  return diff.match(/^\+\+\+ /gm)?.length ?? 0;
 }

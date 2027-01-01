@@ -24,6 +24,7 @@ import type {
   HostInfo,
   KeyNames,
   PendingConfirm,
+  TaskLedger,
   LayoutInfo,
   MarkSeenInput,
   PairHandle,
@@ -158,6 +159,8 @@ export interface Backend {
   hostInfo(): Promise<HostInfo>;
   /** Host confirms pending now, including those from before connect (events_history). */
   pendingConfirms(): Promise<PendingConfirm[]>;
+  /** Claim time, finish time and commit of recent tasks (events_history; API gap 40). */
+  taskLedger(): Promise<TaskLedger[]>;
   /** `gate_log` (0.49): the end of a task's newest gate log. Rejects `no gate log for task …`
    * when its gate never ran here, `unsupported:` before 0.49. */
   gateLog(task: string, maxBytes?: number): Promise<GateLog>;
@@ -399,6 +402,7 @@ export function nativeBackend(): Backend {
     reviewList: async () => parse<ReviewQueue>(await Jg.reviewList()),
     hostInfo: async () => parse<HostInfo>(await Jg.hostInfo()),
     pendingConfirms: async () => parse<PendingConfirm[]>(await Jg.pendingConfirms()),
+    taskLedger: async () => parse<TaskLedger[]>(await Jg.taskLedger()),
     gateLog: async (t, n) => parse<GateLog>(await Jg.gateLog(t, opt(n))),
     sessionCreate: async (n) => reply(await Jg.sessionCreate(n)),
     sessionRename: async (s, n) => reply(await Jg.sessionRename(s, n)),

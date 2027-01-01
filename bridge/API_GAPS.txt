@@ -202,3 +202,18 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     pane_keys / pane_stream taking {project} or a session-qualified id)
     across every session the host runs, so one operator connection serves
     every project.
+40. No claim time, commit or file count on tasks (team_status, task_list,
+    task_get). OPEN. Meanwhile Remote::task_ledger reads events_history
+    (task.claimed / task.done / task.approval, newest 500) into
+    [{task, claimed_at, claimed_by, done_at, commit}] (commit = data.commit,
+    the short hash the gate made), kept current by live task events
+    (store.taskLedger / taskMeta); older tasks have none. File count: the
+    task's `diff {task}` counted on demand (store.loadTaskFiles). Closing
+    it: `claimed_at`, `commit` and `files` on team_status tasks.
+41. No per-agent latest action on team_status. OPEN. The sidebar's
+    activity line reads agent_transcript for working agents nobody watches
+    (at most every 5 s, only after agent.transcript events, from its
+    cursor); 0.49 hosts and pi/opencode fall back to program_status msg.
+    Closing it: `last_tool {name, input_summary, added, removed}` on
+    team_status agents / agent.state. Also no latency call: the footer
+    times host_info once per connection.

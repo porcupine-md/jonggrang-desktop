@@ -38,6 +38,12 @@ export {
   paneOfAgent,
   taskOfAgent,
   userLanesPending,
+  activityOf,
+  lastToolLine,
+  pendingDep,
+  toolLine,
+  toolVerb,
+  ACTIVITY_POLL_MS,
   ATTENTION_SECTIONS,
   QUEUE_IS_VOLATILE,
   QUEUE_RETRY_MS,
@@ -61,6 +67,9 @@ export {
 } from "./agentModel";
 export {
   createStore,
+  countDiffFiles,
+  ledgerSeconds,
+  type TaskMeta,
   EVENT_KINDS,
   agentNamesIn,
   hostConfirmOf,
