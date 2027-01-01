@@ -8,39 +8,90 @@
 # failure or Ctrl+C: the app and Xvfb (by saved PID only), the team (jonggrang down), the project
 # record, and ~/.config/jonggrang-desktop is restored from a backup and sha256-verified.
 #
-# Usage: scripts/e2e-real/run.sh [--keep] [--only 1,2,5]
+# Usage: scripts/e2e-real/run.sh [--keep] [--only 1,2,5] [--frozen]
+#        scripts/e2e-real/run.sh --robust [--minutes N] [--idle] [--keep]
 #   --keep       leave the throwaway project folder (the team is still stopped)
 #   --only LIST  run only these flows (flow 1 always runs: the others need the app open)
+#   --frozen     run a frozen copy of HEAD's app/ + bridge/ (default with --robust)
+#   --robust     robustness run (robust.py): operator-kill and sleep/wake recovery, team restart,
+#                then a soak sampled every minute; report in design/stable/soak/<stamp>/
+#   --minutes N  soak length (default 60)
+#   --idle       soak with no prompts and skip the recovery checks (an idle control run)
 # Env: E2E_BASE (where the throwaway project goes, default $TMPDIR or /tmp),
-#      E2E_APP_DIR (the app to run, default <repo>/app), E2E_OUT (output folder).
+#      E2E_APP_DIR (the app to run, default <repo>/app, or the frozen copy), E2E_OUT (output
+#      folder), E2E_FROZEN_DIR (where the frozen copy lives, default ~/.cache/jg-e2e/frozen),
+#      ROBUST_RSS_FAIL_PCT_H / ROBUST_RSS_WARN_PCT_H / ROBUST_RECOVERY_S / ROBUST_SLEEP_S.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
-APP_DIR="${E2E_APP_DIR:-$REPO/app}"
 STAMP="$(date +%Y%m%d-%H%M%S)"
-NAME="jge2e-${STAMP#20}-$RANDOM"
 BASE="${E2E_BASE:-${TMPDIR:-/tmp}}"
-WORK="$(mktemp -d "$BASE/jg-e2e-work.XXXXXX")"
-PROJ="$BASE/$NAME"
-OUT="${E2E_OUT:-$REPO/design/stable/e2e-$STAMP}"
 CFG="$HOME/.config/jonggrang-desktop"
 KEEP=0
 ONLY=""
+ROBUST=0
+MINUTES=60
+IDLE=0
+FROZEN=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
     --keep) KEEP=1 ;;
     --only) ONLY="$2"; shift ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
+    --frozen) FROZEN=1 ;;
+    --robust) ROBUST=1; FROZEN=1 ;;
+    --minutes) MINUTES="$2"; shift
+      case "$MINUTES" in ''|*[!0-9]*) echo "--minutes needs a whole number" >&2; exit 2 ;; esac ;;
+    --idle) IDLE=1 ;;
+    -h|--help) sed -n '2,28p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
 done
+if [ "$ROBUST" = 0 ] && { [ "$IDLE" = 1 ] || [ "$MINUTES" != 60 ]; }; then
+  echo "--minutes and --idle go with --robust" >&2; exit 2
+fi
+
+if [ "$ROBUST" = 1 ]; then
+  NAME="jgrob-${STAMP#20}-$RANDOM"
+  OUT="${E2E_OUT:-$REPO/design/stable/soak/$STAMP}"
+else
+  NAME="jge2e-${STAMP#20}-$RANDOM"
+  OUT="${E2E_OUT:-$REPO/design/stable/e2e-$STAMP}"
+fi
+WORK="$(mktemp -d "$BASE/jg-e2e-work.XXXXXX")"
+PROJ="$BASE/$NAME"
 
 say() { printf '[e2e %s] %s\n' "$(date +%H:%M:%S)" "$*"; }
 need() { command -v "$1" >/dev/null 2>&1 || { echo "missing: $1" >&2; exit 2; }; }
-for t in jonggrang nsh Xvfb xdotool import python3 git sha256sum claude; do need "$t"; done
+for t in jonggrang nsh Xvfb xdotool import python3 git sha256sum claude tar; do need "$t"; done
+
+# ---- the app to run: the live checkout, or a frozen copy of HEAD ----------------------------
+# nsh's dev server rebuilds (and the app reloads) when any file under app/ changes, including
+# other agents' edits in this shared checkout. A frozen copy is `git archive HEAD app bridge`
+# (the native extension builds bridge/ by relative path). It is kept between runs with its
+# target/ folder, so only the first run after a commit rebuilds from scratch.
+if [ -n "${E2E_APP_DIR:-}" ]; then
+  APP_DIR="$E2E_APP_DIR"; APP_FROM="E2E_APP_DIR"
+elif [ "$FROZEN" = 1 ]; then
+  FROZEN_DIR="${E2E_FROZEN_DIR:-$HOME/.cache/jg-e2e/frozen}"
+  HEAD_SHA="$(git -C "$REPO" rev-parse HEAD)"
+  if [ "$(cat "$FROZEN_DIR/COMMIT" 2>/dev/null)" != "$HEAD_SHA" ]; then
+    printf '[e2e %s] freezing app/ + bridge/ at %s into %s\n' "$(date +%H:%M:%S)" "${HEAD_SHA:0:7}" "$FROZEN_DIR"
+    mkdir -p "$FROZEN_DIR"
+    # Drop the old sources, keep the build folders (target/) so the rebuild is incremental.
+    find "$FROZEN_DIR" -mindepth 1 -maxdepth 1 ! -name app ! -name bridge -exec rm -rf {} +
+    for d in app bridge; do
+      [ -d "$FROZEN_DIR/$d" ] && find "$FROZEN_DIR/$d" -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
+    done
+    git -C "$REPO" archive HEAD app bridge | tar -x -C "$FROZEN_DIR" || { echo "git archive failed" >&2; exit 2; }
+    echo "$HEAD_SHA" >"$FROZEN_DIR/COMMIT"
+  fi
+  APP_DIR="$FROZEN_DIR/app"; APP_FROM="frozen copy of ${HEAD_SHA:0:7}"
+else
+  APP_DIR="$REPO/app"; APP_FROM="live checkout"
+fi
 
 mkdir -p "$OUT"
 TEARDOWN_LOG="$WORK/teardown.txt"
@@ -100,7 +151,10 @@ if [ -d "$CFG" ]; then
   mkdir -p "$WORK/cfg-backup"
   cp -a "$CFG" "$WORK/cfg-backup/" && (cd "$CFG" && sha256sum -- * >"$WORK/cfg.sha256") && CFG_SAVED=1
 fi
-mkdir -p "$WORK/data"
+mkdir -p "$WORK/data/dev.jonggrang.app"
+# --robust: the app prints a [jg-diag] line a minute (app/src/store/diag.ts) when this Storage key
+# is set before launch.
+[ "$ROBUST" = 1 ] && echo '{"jonggrang.diag":"60"}' >"$WORK/data/dev.jonggrang.app/storage.json"
 
 # ---- the throwaway project ------------------------------------------------------------------
 
@@ -176,13 +230,18 @@ echo "$APP_PID" >"$WORK/app.pid"
 # ---- flows ----------------------------------------------------------------------------------
 
 HOSTV="$(jonggrang --version 2>/dev/null | head -1)"
-APPV="$(git -C "$REPO" rev-parse --short HEAD) ($(git -C "$REPO" status --porcelain -- app | wc -l) uncommitted file(s) under app/ in the checkout)"
-ARGS="$(python3 -I - "$NAME" "$PROJ" "$OUT" "$DNUM" "$WORK" "$RELAUNCH" "$STAMP" "$HOSTV" "$APPV" "$ONLY" <<'PY'
+if [ "$APP_FROM" = "live checkout" ]; then
+  APPV="$(git -C "$REPO" rev-parse --short HEAD) ($(git -C "$REPO" status --porcelain -- app | wc -l) uncommitted file(s) under app/ in the checkout)"
+else
+  APPV="$APP_FROM ($APP_DIR)"
+fi
+ARGS="$(python3 -I - "$NAME" "$PROJ" "$OUT" "$DNUM" "$WORK" "$RELAUNCH" "$STAMP" "$HOSTV" "$APPV" "$ONLY" "$MINUTES" "$IDLE" <<'PY'
 import json, sys
-name, proj, out, dnum, work, relaunch, stamp, hostv, appv, only = sys.argv[1:11]
+name, proj, out, dnum, work, relaunch, stamp, hostv, appv, only, minutes, idle = sys.argv[1:13]
 print(json.dumps({
     "name": name, "session": name, "project": proj, "out": out, "display": f":{dnum}",
-    "data": f"{work}/data", "relaunch": relaunch,
+    "data": f"{work}/data", "relaunch": relaunch, "work": work,
+    "minutes": int(minutes), "idle": idle == "1",
     "only": [1] + [int(x) for x in only.split(",") if x.strip()] if only else [],
     "meta": {"stamp": stamp, "table": [
         ("Host", hostv), ("App", appv), ("Project", f"`{name}` (throwaway, {proj})"),
@@ -192,7 +251,12 @@ print(json.dumps({
 }))
 PY
 )"
-python3 -I "$HERE/e2e.py" "$ARGS"
+if [ "$ROBUST" = 1 ]; then
+  say "robust run: ${MINUTES}-minute soak$([ "$IDLE" = 1 ] && echo ' (idle, no recovery checks)')"
+  python3 -I "$HERE/robust.py" "$ARGS"
+else
+  python3 -I "$HERE/e2e.py" "$ARGS"
+fi
 RC=$?
 cp "$WORK/app.log" "$OUT/app.log" 2>/dev/null
 exit "$RC"

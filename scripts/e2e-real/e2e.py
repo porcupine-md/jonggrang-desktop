@@ -387,9 +387,23 @@ class Run:
         self.results.append((num, title, ok, dt, detail, shot))
         log(f"flow {num}: {'PASS' if ok else 'FAIL'} in {dt:.1f}s · {detail}")
 
+    def pick_first_run_project(self):
+        """First run preselects the most recently used running project, and busy real projects on
+        the host outrank the fresh throwaway one. So: "Show all", filter by the throwaway name and
+        click the one row left (window at its default size)."""
+        self.scr.click(440, 599, settle=1.5)   # Show all
+        self.scr.click(600, 438, settle=0.5)   # the filter field
+        self.scr.type(self.name)
+        time.sleep(1.5)
+        self.scr.click(560, 472, settle=1.5)   # the first (only) row
+        self.scr.shot("first-run-picked")
+
     def f1_connect(self):
         wait_for(self.scr.app_window, 600, "the app window", interval=2)
-        btn = wait_for(self.first_run_button, 90, "First run's Open app button", interval=1.5)
+        wait_for(self.first_run_button, 90, "First run's Open app button", interval=1.5)
+        time.sleep(3)
+        self.pick_first_run_project()
+        btn = wait_for(self.first_run_button, 30, "First run's Open app button", interval=1.0)
         s1 = self.scr.shot("first-run")
         self.scr.click(btn[0], btn[1], settle=2)
         wait_for(lambda: self.last_opened() == self.name, 30, f"lastOpened = {self.name}")
@@ -549,12 +563,24 @@ class Run:
         self.send_in_composer(f"Use the Bash tool to run exactly this command in the foreground: {BUSY.format(120)}")
         self.busy_on(BUSY.format(120))
         time.sleep(2)
-        t0 = time.time()
+        before = self.stop_button()
+        s0 = self.scr.shot("stop-before")
+        if before != "stop":
+            raise FlowFail(f"the composer's Stop button is not shown while worker-1 works (probe: {before}; {s0})")
         self.scr.key("ctrl+k", settle=0.8)
         # "Stop <agent>" is listed only while the agent works (search only, so type it).
         self.scr.type("Stop worker-1", settle=1.0)
         s1 = self.scr.shot("palette-stop")
-        self.scr.key("Return", settle=1.0)
+        t0 = time.time()
+        self.scr.key("Return", settle=0.2)
+        # App side: within ~3 s the composer's Stop reads "Stopping…" (its esc chip goes) or is gone.
+        try:
+            ack = wait_for(lambda: (p := self.stop_button()) != "stop" and p, 3, "Stop to read Stopping… or go",
+                           interval=0.2)
+        except FlowFail:
+            raise FlowFail(f"the composer still shows Stop (not Stopping…) 3 s after Return ({self.scr.shot('stop-not-acked')})")
+        t_ack = time.time() - t0
+        s_ack = self.scr.shot("stopping")
         # Claude writes "[Request interrupted by user …]" to the transcript (and "Interrupted" in
         # the pane). The host's state can stay `working` for a while after that: report it.
         def interrupted():
@@ -562,6 +588,15 @@ class Run:
                     or "nterrupt" in json.dumps(self.pane("worker-1")))
         wait_for(interrupted, 30, "worker-1 to be interrupted (the command runs 120s)", interval=1)
         dt = time.time() - t0
+        # The Stop button goes within ~5 s of the interrupt, even while the host still says working.
+        t_int = time.time()
+        try:
+            wait_for(lambda: self.stop_button() == "gone", 5, "the Stop button to go", interval=0.3)
+        except FlowFail:
+            raise FlowFail(f"worker-1 was interrupted {dt:.1f}s after Return, but the composer still shows "
+                           f"{self.stop_button()} 5 s later (host: {self.st(self.agent('worker-1'))}; "
+                           f"{self.scr.shot('stop-stuck')})")
+        t_gone = time.time() - t_int
         try:
             wait_for(lambda: self.st(self.agent("worker-1")) in ("idle", "waiting"), 20, "idle", interval=1)
             state = f"idle {time.time() - t0:.1f}s after Return"
@@ -570,7 +605,41 @@ class Run:
             self.notes.append("After Stop interrupted worker-1, the host kept reporting it `working` "
                               "(the app shows Working and a Stop button).")
         s2 = self.scr.shot("stopped")
-        return f"Stop worker-1 from the palette: interrupted {dt:.1f}s after Return, {state} ({s1})", s2
+        return (f"Stop worker-1 from the palette: composer showed {ack} {t_ack:.1f}s after Return ({s_ack}); "
+                f"interrupted {dt:.1f}s after Return; Stop button gone {t_gone:.1f}s after the interrupt; {state} "
+                f"({s0}, {s1})"), s2
+
+    def stop_button(self):
+        """Probe the composer's Stop button (agent view, right of the token meter, left of Send):
+        "stop" when its square icon and esc chip show, "stopping" when only the icon shows (the
+        chip is hidden while it reads Stopping…), "gone" when there is no icon."""
+        x0, y0, w, h = 730, 745, 170, 28
+        px = self.scr.pixels(x0, y0, w, h)
+        lit = [[sum(px[y * w + x]) > 240 for x in range(w)] for y in range(h)]
+
+        def hrun(y, x, n):
+            return all(lit[y][x + i] for i in range(n))
+        icon = False
+        for y in range(h - 9):
+            for x in range(w - 12):
+                if not (lit[y][x] and hrun(y, x, 8)):
+                    continue
+                for d in (8, 9, 10, 11):
+                    if y + d < h and hrun(y + d, x, 8) and all(lit[y + k][x] for k in range(d + 1)):
+                        icon = True
+                        break
+                if icon:
+                    break
+            if icon:
+                break
+        # The esc chip: a raised block (~#252629) at least 10 px wide on 10+ rows.
+        chip_rows = 0
+        for y in range(h):
+            n = sum(1 for x in range(w) if all(abs(c - t) <= 5 for c, t in zip(px[y * w + x], (37, 38, 41))))
+            chip_rows += n >= 10
+        if not icon:
+            return "gone"
+        return "stop" if chip_rows >= 10 else "stopping"
 
     def f9_drawer(self):
         tid = self.task_id or "hello"
@@ -619,19 +688,19 @@ class Run:
                 return n
         for p in items:
             n = p.get("name")
-            if n != self.name and p.get("running") and names.count(n) == 1 and not n.startswith("jge2e-"):
+            if (n != self.name and p.get("running") and names.count(n) == 1
+                    and not n.startswith(("jge2e-", "jgrob-"))):
                 return n
         return None
 
     def switch(self, name):
-        """Palette "Switch to <name>" opens that project's page but keeps the app scoped to the
-        current project (the sidebar does not change). Its "Board" link (top right, left of Files
-        and Memory) opens the Board for that project, which scopes the app to it."""
+        """Palette "Switch to <name>" scopes the app to that project by itself (stable-fix-2): no
+        extra click. The caller waits for lastOpened to change before anything else, so a
+        regression where it only opens the project page fails the flow."""
         self.scr.key("Escape")
         self.scr.key("ctrl+k", settle=0.8)
         self.scr.type(f"Switch to {name}", settle=1.2)
-        self.scr.key("Return", settle=2.0)
-        self.scr.click(1118, 24, settle=2.0)
+        self.scr.key("Return", settle=0.5)
 
     def f11_switch(self):
         other = self.other_project()
