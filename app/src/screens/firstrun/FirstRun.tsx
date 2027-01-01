@@ -9,7 +9,7 @@
 // (no sidebar); the full Machines screen stays reachable from settings. The
 // SSH form and pairing are the machines screen's own (SshSetup, Pairing).
 import { cleanup, Clipboard, computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
-import { Button as BaseButton } from "nsh/base";
+import { Button as BaseButton, Input } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
 import type { Machine, Store } from "../../store";
 import { ActionButton, HarnessIcon, Icon, type IconName, Label, LetterAvatar, Mono, V3_RADIUS, type V3Tone } from "../../ui";
@@ -18,7 +18,7 @@ import { SshSetup } from "../machines/AddMachine";
 import { machineConn, machineKind, machineSlug, machineTarget, sortMachines, transportTag } from "../machines/model";
 import { Pairing } from "../machines/Pairing";
 import { ServerIcon } from "../machines/parts";
-import { canOpen, checklist, defaultProject, hostLabel, lastUsed, partialFailures, stepGlyph, teamHarnesses, type CheckInput, type Choice, type HarnessLogin, type Step, type StepState } from "./model";
+import { canOpen, checklist, defaultProject, hostLabel, lastUsed, partialFailures, pickerProjects, PICKER_CAP, stepGlyph, teamHarnesses, type CheckInput, type Choice, type HarnessLogin, type Step, type StepState } from "./model";
 
 export interface FirstRunProps {
   store: Store;
@@ -29,6 +29,12 @@ export interface FirstRunProps {
   runInTerminal?: (command: string, machine: Machine | null) => Promise<void> | void;
   /** Projects per recent machine, as the shell remembers them (the host lists only the connected one's). */
   recentProjects?: (machine: string) => string[];
+  /** Check this saved machine first (the one a relaunch failed on, or the connected one for "Connect another machine"); no redial. */
+  initialMachine?: string | null;
+  /** Why the app did not open the last project by itself, over the checks. */
+  notice?: string | null;
+  /** Where that machine's jonggrang binary is, when known. */
+  jonggrangPath?: (machine: Machine) => string | null;
 }
 
 const TILES: { id: Choice; title: string; sub: string; icon: IconName }[] = [
@@ -58,6 +64,20 @@ export function FirstRun(props: FirstRunProps) {
 
   effect(() => {
     if (!desktopBuild() && choice() !== "pair") choice.set("pair");
+  });
+  // Start on the given machine (once it is in the saved list): its checks, no second dial.
+  let initialDone = !props.initialMachine;
+  effect(() => {
+    if (initialDone) return;
+    const m = store.machines().find((x) => x.name === props.initialMachine);
+    if (!m) return;
+    initialDone = true;
+    untracked(() => {
+      const k = machineKind(m);
+      dialled = m.name;
+      choice.set(k === "local" ? "local" : k === "ssh" ? "ssh" : "pair");
+      picked.set(m);
+    });
   });
 
   const localMachine = computed(() => store.machines().find((m) => machineKind(m) === "local") ?? null);
@@ -161,7 +181,14 @@ export function FirstRun(props: FirstRunProps) {
     logins: logins(),
     skipped: skipped(),
     localMissing: choice() === "local" && desktopBuild() && !localMachine(),
+    jonggrangPath: target() && props.jonggrangPath ? props.jonggrangPath(target()!) : null,
   }));
+  // The picker: the 5 most relevant projects, then "Show all N" with a filter field.
+  const showAll = signal(false);
+  const filter = signal("");
+  const picker = computed(() =>
+    pickerProjects(store.projects(), (n) => store.projectAgentCount(n), chosen(), { expanded: showAll(), filter: filter() }),
+  );
   const steps = computed(() => checklist(input()));
   const partial = computed(() => partialFailures(input()));
   const ready = () => canOpen(steps());
@@ -248,6 +275,12 @@ export function FirstRun(props: FirstRunProps) {
               />
             </If>
 
+            <If when={props.notice && !showSshForm() && !showPairing()}>
+              <View testID="firstrun-notice" class={`flex-row items-center gap-2 bg-tone-amber-bg px-3 py-2 ${V3_RADIUS.row}`}>
+                <Text class="font-sans text-[13px] leading-[16px] text-tone-amber">⚠</Text>
+                <Label size="sm" tone="amber" class="flex-1">{`Couldn't reopen your last project. ${props.notice ?? ""}`}</Label>
+              </View>
+            </If>
             <If when={!showSshForm() && !showPairing()}>
               <View class="flex-col">
                 <View class="h-8 flex-row items-center gap-2">
@@ -272,9 +305,46 @@ export function FirstRun(props: FirstRunProps) {
                     >
                       <If when={s().id === "project" && online() && projectsRead() && store.projects().length > 0}>
                         <View testID="firstrun-projects" class="flex-col gap-0.5 pl-7">
-                          <Each of={store.projects()} key={(p) => p.path || p.name}>
+                          <If when={showAll()}>
+                            <Input
+                              testID="firstrun-project-filter"
+                              value={filter()}
+                              placeholder={`Filter ${picker().total} projects`}
+                              accessibilityLabel="Filter projects"
+                              onChange={(e) => filter.set(e.value)}
+                              class={`mb-1 h-7 bg-background px-2 font-sans text-[13px] text-foreground ${V3_RADIUS.row}`}
+                            />
+                          </If>
+                          <Each of={picker().shown} key={(p) => p.path || p.name}>
                             {(p) => <ProjectRow store={store} name={p().name} path={p().path} active={chosen() === p().name} onPress={() => picks.set(p().name)} />}
                           </Each>
+                          <If when={showAll() && picker().shown.length === 0}>
+                            <Label testID="firstrun-project-none" size="sm" tone="faint" class="px-2 py-1">{`No project matches "${filter()}"`}</Label>
+                          </If>
+                          <If when={picker().more}>
+                            <BaseButton
+                              testID="firstrun-project-more"
+                              accessibilityLabel={`Show all ${picker().total} projects`}
+                              onPress={() => showAll.set(true)}
+                              class={`h-7 flex-row items-center gap-2 px-2 ${V3_RADIUS.row} hover:bg-raised`}
+                            >
+                              <Label size="sm" tone="blue">{`Show all ${picker().total}`}</Label>
+                              <Icon name="chevron-down" size={12} tone="blue" />
+                            </BaseButton>
+                          </If>
+                          <If when={showAll() && picker().total > PICKER_CAP}>
+                            <BaseButton
+                              testID="firstrun-project-less"
+                              accessibilityLabel="Show fewer projects"
+                              onPress={() => {
+                                showAll.set(false);
+                                filter.set("");
+                              }}
+                              class={`h-7 flex-row items-center gap-2 px-2 ${V3_RADIUS.row} hover:bg-raised`}
+                            >
+                              <Label size="sm" tone="muted">Show fewer</Label>
+                            </BaseButton>
+                          </If>
                         </View>
                       </If>
                     </StepRow>

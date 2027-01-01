@@ -51,6 +51,8 @@ export interface CheckInput {
   skipped: string[];
   /** "Use this computer" but no jonggrang was found on this computer. */
   localMissing?: boolean;
+  /** Where the host's jonggrang binary is, when something reports it. */
+  jonggrangPath?: string | null;
 }
 
 /** The ssh target, or "this computer". */
@@ -141,9 +143,10 @@ export function checklist(i: CheckInput): Step[] {
     };
   } else if (stopped) {
     jg = { id: "jonggrang", title: "jonggrang found", state: "error", detail: null, line: "jonggrang is installed but not running there.", fix: ssh ? `jonggrang attach --remote ${host}` : "jonggrang up" };
-  } else if (i.host) jg = { id: "jonggrang", title: "jonggrang found", state: "ok", detail: i.host.version, line: null, fix: null };
-  else if (i.hostUnsupported) jg = { id: "jonggrang", title: "jonggrang found", state: "ok", detail: "version not reported (older host)", line: null, fix: null };
-  else jg = { id: "jonggrang", title: "jonggrang found", state: i.hostLoading ? "running" : "ok", detail: null, line: null, fix: null };
+  } else if (i.host) jg = { id: "jonggrang", title: "jonggrang found", state: "ok", detail: jonggrangDetail(i.host.version, i.jonggrangPath ?? hostPath(i.host)), line: null, fix: null };
+  else if (i.hostUnsupported)
+    jg = { id: "jonggrang", title: "jonggrang found", state: "ok", detail: jonggrangDetail("version not reported (older host)", i.jonggrangPath), line: null, fix: null };
+  else jg = { id: "jonggrang", title: "jonggrang found", state: i.hostLoading ? "running" : "ok", detail: i.jonggrangPath ? shortHome(i.jonggrangPath) : null, line: null, fix: null };
 
   // 3. project chosen
   let project: Step;
@@ -219,4 +222,106 @@ export function lastUsed(secs: number | null | undefined, now = Date.now()): str
   if (d < 86400) return `${Math.round(d / 3600)}h ago`;
   if (d < 2 * 86400) return "yesterday";
   return `${Math.round(d / 86400)}d ago`;
+}
+
+/** `/home/me/.local/bin/jonggrang` → `~/.local/bin/jonggrang`. */
+export function shortHome(path: string): string {
+  return path.replace(/^\/(home|Users)\/[^/]+(?=\/|$)/, "~");
+}
+
+/**
+ * The binary's path if host_info carries one. 0.49 sends none (API gap: see the lead's
+ * notes); a later host may add `path`, `exe` or `bin_path`, read here without a type change.
+ */
+export function hostPath(host: HostInfo | null): string | null {
+  if (!host) return null;
+  const h = host as unknown as Record<string, unknown>;
+  for (const k of ["path", "exe", "bin_path", "binary"]) if (typeof h[k] === "string" && h[k]) return h[k] as string;
+  return null;
+}
+
+/** "jonggrang found" detail: the version, then the path when known (`0.49.0 · ~/.local/bin/jonggrang`). */
+export function jonggrangDetail(version: string | null, path: string | null | undefined): string | null {
+  return [version, path ? shortHome(path) : null].filter(Boolean).join(" · ") || null;
+}
+
+// ---------------------------------------------------------------- project picker
+
+/** Projects shown before "Show all N": hosts can have 20+, and Agent logins / Open app must stay above the fold. */
+export const PICKER_CAP = 5;
+
+export interface PickerView {
+  /** The rows to draw, in order. */
+  shown: Project[];
+  /** Every project on the machine. */
+  total: number;
+  /** Whether a "Show all N" row is drawn (collapsed and more than the cap). */
+  more: boolean;
+}
+
+/**
+ * The picker's rows: the most relevant first (most agents, then most recently used, then
+ * name). Collapsed, the first PICKER_CAP, plus the chosen one if it falls outside them.
+ * Expanded, every project whose name or path contains `filter` (case ignored).
+ */
+export function pickerProjects(
+  projects: Project[],
+  agentsOf: (name: string) => number | null,
+  chosen: string | null,
+  opts: { expanded: boolean; filter?: string },
+): PickerView {
+  const sorted = [...projects].sort(
+    (a, b) => (agentsOf(b.name) ?? -1) - (agentsOf(a.name) ?? -1) || (b.last_used ?? 0) - (a.last_used ?? 0) || a.name.localeCompare(b.name),
+  );
+  const total = sorted.length;
+  if (opts.expanded) {
+    const q = (opts.filter ?? "").trim().toLowerCase();
+    const shown = q ? sorted.filter((p) => p.name.toLowerCase().includes(q) || (p.path ?? "").toLowerCase().includes(q)) : sorted;
+    return { shown, total, more: false };
+  }
+  if (total <= PICKER_CAP) return { shown: sorted, total, more: false };
+  const shown = sorted.slice(0, PICKER_CAP);
+  const pick = chosen ? sorted.find((p) => p.name === chosen) : undefined;
+  if (pick && !shown.includes(pick)) shown.push(pick);
+  return { shown, total, more: true };
+}
+
+// ---------------------------------------------------------------- relaunch
+
+/** The machine and project the app last had open (kept across launches). */
+export interface LastOpened {
+  machine: string;
+  project: string | null;
+}
+
+export interface RelaunchInput {
+  last: LastOpened;
+  conn: ConnState;
+  /** Whether the last machine is among the saved machines (null: the list is not read yet). */
+  machineKnown: boolean | null;
+  /** Projects on the machine once listed (null: not listed yet). */
+  projects: Project[] | null;
+  /** The silent checks ran out of time. */
+  timedOut?: boolean;
+}
+
+export type RelaunchVerdict = { verdict: "wait" } | { verdict: "open" } | { verdict: "fail"; reason: string };
+
+/**
+ * On launch, the silent checks for the last project: reachable, jonggrang found (it answered)
+ * and the project still there. "open" goes straight in; "fail" shows First run with the reason.
+ */
+export function relaunchCheck(i: RelaunchInput): RelaunchVerdict {
+  const { machine, project } = i.last;
+  if (i.machineKnown === false) return { verdict: "fail", reason: `${machine} is no longer a saved machine.` };
+  const mine = i.conn.machine === machine;
+  const st = mine ? i.conn.state : "idle";
+  if (st === "online") {
+    if (project === null) return { verdict: "open" };
+    if (i.projects === null) return i.timedOut ? { verdict: "fail", reason: `${machine} did not list its projects in time.` } : { verdict: "wait" };
+    return i.projects.some((p) => p.name === project) ? { verdict: "open" } : { verdict: "fail", reason: `${project} is not on ${machine} anymore.` };
+  }
+  const waiting = st === "connecting" || (st === "idle" && !(mine && i.conn.reason));
+  if (waiting) return i.timedOut ? { verdict: "fail", reason: `${machine} did not answer in time.` } : { verdict: "wait" };
+  return { verdict: "fail", reason: mine && i.conn.reason ? i.conn.reason : `${machine}: ${st.replace(/_/g, " ")}.` };
 }

@@ -9,7 +9,9 @@ import { activityFeed } from "../screens/activity";
 import { overlays, type PaletteCommand } from "../screens/overlays";
 import { openTaskDrawer, TaskDrawerHost, type DrawerTab } from "../screens/drawer";
 import type { PaneHostApi } from "../screens/panes";
-import { FirstRun } from "../screens/firstrun";
+import { FirstRun, relaunchCheck, type LastOpened } from "../screens/firstrun";
+import { ActionButton, Label, Logo } from "../ui";
+import { loadLastOpened, saveLastOpened } from "./lastOpened";
 import { setInboxTaskOpener } from "../screens/inbox";
 import { DesktopBody, MainArea, OverlayPanel, selectedKey, ShellToolbar, StatusBar } from "./Desktop";
 import { InspectorPanel } from "./InspectorPanel";
@@ -68,6 +70,92 @@ export function Shell(props: ShellProps) {
   // Dropping the connection (no machine at all) routes the desktop back to First run.
   effect(() => {
     if (store.conn().machine === null && untracked(shellEntered)) shellEntered.set(false);
+  });
+
+  // ------------------------------------------------ relaunch (skip First run when the last project is fine)
+  /** The last project being reopened silently (the "Connecting to…" splash shows meanwhile). */
+  const relaunching = signal<LastOpened | null>(null);
+  /** Why the relaunch gave up: First run shows it over that machine's checks. */
+  const relaunchFailed = signal<{ machine: string; reason: string } | null>(null);
+  /** First run asked for from the app ("Connect another machine"): starts on the connected machine. */
+  const firstRunMachine = signal<string | null>(null);
+  const machinesSettled = signal(false);
+  const relaunchTimedOut = signal(false);
+  const timers: ReturnType<typeof setTimeout>[] = [];
+  let relaunchDialled = false;
+  const startRelaunch = (last: LastOpened) => {
+    if (shellEntered() || store.conn().machine !== null) return;
+    relaunchDialled = false;
+    relaunching.set(last);
+    timers.push(setTimeout(() => machinesSettled.set(true), 3000));
+    timers.push(setTimeout(() => relaunchTimedOut.set(true), 15000));
+  };
+  const endRelaunch = () => {
+    for (const t of timers.splice(0)) clearTimeout(t);
+    relaunching.set(null);
+  };
+  /** Give up: First run, with the reason, on that machine's checks (the failing step visible). */
+  const failRelaunch = (last: LastOpened, reason: string) => {
+    relaunchFailed.set({ machine: last.machine, reason });
+    endRelaunch();
+  };
+  /** Storage is being read: neither First run (it would dial This computer) nor the splash yet. */
+  const booting = signal(!shellEntered());
+  if (booting())
+    void loadLastOpened().then((last) => {
+      if (last) startRelaunch(last);
+      booting.set(false);
+    });
+  // Dial the last machine as soon as it is in the saved list.
+  effect(() => {
+    const last = relaunching();
+    if (!last || relaunchDialled) return;
+    const m = store.machines().find((x) => x.name === last.machine);
+    if (!m) return;
+    relaunchDialled = true;
+    untracked(() => {
+      Promise.resolve(store.connectMachine(m, last.project)).catch((e) => failRelaunch(last, String(e instanceof Error ? e.message : e)));
+    });
+  });
+  // The silent checks: reachable, jonggrang answered, the project is still there.
+  effect(() => {
+    const last = relaunching();
+    if (!last) return;
+    const known = store.machines().some((x) => x.name === last.machine);
+    const online = store.online() && store.conn().machine === last.machine;
+    const v = relaunchCheck({
+      last,
+      conn: store.conn(),
+      machineKnown: known ? true : machinesSettled() ? false : null,
+      // An empty list right after connecting is "not listed yet" (a host with no projects times out, then First run explains).
+      projects: online && store.projects().length > 0 ? store.projects() : null,
+      timedOut: relaunchTimedOut(),
+    });
+    if (v.verdict === "open") untracked(() => {
+      endRelaunch();
+      enter(last.project, last.machine);
+    });
+    else if (v.verdict === "fail") untracked(() => failRelaunch(last, v.reason));
+  });
+  /** Cancel on the splash: First run now, on that machine. */
+  const cancelRelaunch = () => {
+    const last = relaunching();
+    if (last) firstRunMachine.set(last.machine);
+    endRelaunch();
+  };
+  /** "Connect another machine" (switcher, palette): First run over the connected machine's checks. */
+  const connectAnother = () => {
+    endRelaunch();
+    relaunchFailed.set(null);
+    firstRunMachine.set(store.conn().machine);
+    shellEntered.set(false);
+  };
+  // Remember what is open for the next launch.
+  effect(() => {
+    if (!shellEntered() || !store.online()) return;
+    const machine = store.conn().machine;
+    const project = currentProjectName(store);
+    if (machine && project) untracked(() => saveLastOpened({ machine, project }));
   });
   const mobile = createMobileNav(startOnMachines ? "machines" : "inbox");
   /** Tablet: the sidebar is an overlay, closed by default. */
@@ -248,6 +336,7 @@ export function Shell(props: ShellProps) {
   const popupMenu = () => void Menu.popup(buildMenu(cmds())).catch(() => {});
 
   const paletteCommands = (): PaletteCommand[] => [
+    { id: "connect-another", label: "Connect Another Machine…", run: connectAnother },
     { id: "sidebar", label: "Toggle Sidebar", shortcut: SHORTCUTS.toggleSidebar(), run: toggleSidebar },
     { id: "inspector", label: "Toggle Inspector", shortcut: SHORTCUTS.toggleInspector(), run: nav.toggleInspector },
   ];
@@ -263,16 +352,19 @@ export function Shell(props: ShellProps) {
       openAgents={showAgents}
       onToggleSidebar={docked ? toggleSidebar : undefined}
       onMenu={docked && !isMac() ? popupMenu : undefined}
+      onConnectAnother={connectAnother}
       windowControls={docked && isMac()}
       class="flex-1"
     />
   );
   /** First run's Open app: scope the store to the project, enter the app on the Board. */
-  const enter = (project: string | null, _machine: string) => {
+  function enter(project: string | null, _machine: string) {
     if (project && currentProjectName(store) !== project) void store.setProject(project).catch(() => {});
+    relaunchFailed.set(null);
+    firstRunMachine.set(null);
     shellEntered.set(true);
     nav.open({ kind: "view", view: "board" }, "replace");
-  };
+  }
   /** Projects per recent machine for First run's Recent list (what the sidebar saw before). */
   const recentProjects = (machine: string) => (knownSpaces()[machine] ?? []).map((p) => p.name);
   const toolbar = (tablet: boolean) => (
@@ -292,9 +384,24 @@ export function Shell(props: ShellProps) {
 
   return (
     <View testID="shell" class="flex-1 flex-col bg-background">
-      <If when={layout() === "desktop" && !shellEntered()}>
+      <If when={layout() === "desktop" && !shellEntered() && relaunching()}>
+        <View testID="desktop-connecting" class="flex-1 flex-col items-center justify-center gap-3 bg-background">
+          <Logo size={32} />
+          <Label testID="desktop-connecting-label" tone="strong" medium>{`Connecting to ${relaunching()?.machine ?? ""}…`}</Label>
+          <Label size="sm" tone="muted">{relaunching()?.project ? `Reopening ${relaunching()!.project}` : "Checking the machine"}</Label>
+          <ActionButton testID="desktop-connecting-cancel" label="Show the checks" kind="ghost" size="sm" onPress={cancelRelaunch} />
+        </View>
+      </If>
+      <If when={layout() === "desktop" && !shellEntered() && !relaunching() && !booting()}>
         <View testID="desktop-firstrun" class="flex-1 flex-col">
-          <FirstRun store={store} shell={shell} onOpen={enter} recentProjects={recentProjects} />
+          <FirstRun
+            store={store}
+            shell={shell}
+            onOpen={enter}
+            recentProjects={recentProjects}
+            initialMachine={relaunchFailed()?.machine ?? firstRunMachine()}
+            notice={relaunchFailed()?.reason ?? null}
+          />
         </View>
       </If>
 

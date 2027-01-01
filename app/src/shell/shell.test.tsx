@@ -6,6 +6,7 @@ import { agentStatusOf } from "../screens/machines/model";
 import { paneStatus as paneHeaderStatus } from "../screens/panes/model";
 import { agentAge, agentEntries } from "./status";
 import { activityTone, KNOWN_SPACES_KEY, shortPath, SIDEBAR_WIDTH, sortAgentViews } from "./Sidebar";
+import { LAST_OPENED_KEY, parseLastOpened } from "./lastOpened";
 
 const ENTRY = "./shell.entry.tsx";
 
@@ -532,4 +533,43 @@ test("desktop: a host split keeps the one-line v3 agent view", async () => {
   await app.waitFor("id:hpane-w1-p2");
   expect(app.shows("id:host-tab-view >> id:agent-workspace")).toBe(false);
   await app.waitFor("id:hpane-w1-p2 >> id:agent-view");
+});
+
+test("desktop relaunch: the last project's checks pass → straight into the app, no First run", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux", storage: { [LAST_OPENED_KEY]: JSON.stringify({ machine: "devbox", project: "app" }) } });
+  await app.waitFor("id:side-agent-worker-1");
+  expect(app.shows("id:desktop")).toBe(true);
+  expect(app.shows("id:desktop-firstrun")).toBe(false);
+  expect(app.shows("id:screen-board")).toBe(true);
+});
+
+test("desktop relaunch: a failing check falls back to First run with the reason; Connect another machine reaches it too", async () => {
+  // The project is gone from the machine.
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux", storage: { [LAST_OPENED_KEY]: JSON.stringify({ machine: "devbox", project: "gone" }) } });
+  await app.waitFor("id:firstrun-notice");
+  expect(app.shows("id:desktop-firstrun")).toBe(true);
+  expect(app.texts("id:firstrun-notice").join(" ")).toContain("gone is not on devbox anymore");
+  // The checks are devbox's (no second dial of This computer); the project step waits for a pick.
+  expect(app.texts("id:firstrun-checks-host").join(" ")).toContain("devbox");
+  await app.waitFor("id:firstrun-project-app");
+  // Open app enters, remembers devbox/app, and the switcher's Connect another machine goes back.
+  await app.press("id:firstrun-open");
+  await app.waitFor("id:side-agent-worker-1");
+  await app.waitUntil(() => parseLastOpened(app.storage()[LAST_OPENED_KEY])?.project === "app");
+  expect(parseLastOpened(app.storage()[LAST_OPENED_KEY])!.machine).toBe("devbox");
+  await app.press("id:side-switcher");
+  await app.press("id:side-connect-another");
+  await app.waitFor("id:desktop-firstrun");
+  expect(app.shows("id:firstrun-notice")).toBe(false);
+  expect(app.texts("id:firstrun-checks-host").join(" ")).toContain("devbox");
+});
+
+test("desktop relaunch: a machine that is no longer saved falls back to First run; first launch shows First run", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux", storage: { [LAST_OPENED_KEY]: JSON.stringify({ machine: "old-box", project: "app" }) } });
+  await app.waitFor("id:firstrun-notice", { timeout: 8000 });
+  expect(app.texts("id:firstrun-notice").join(" ")).toContain("old-box is no longer a saved machine");
+  const fresh = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await fresh.waitFor("id:desktop-firstrun");
+  expect(fresh.shows("id:firstrun-notice")).toBe(false);
+  expect(parseLastOpened("{bad")).toBe(null);
 });

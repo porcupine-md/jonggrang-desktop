@@ -25,6 +25,10 @@ const shell: ShellApi = {
   inspect: () => {},
   openPalette: () => {},
 };
+/** A host with 20 more projects (the picker caps at 5, then "Show all N"). */
+const manyProjects = () => {
+  for (let i = 1; i <= 20; i++) backend.data.projects.projects.push({ name: `svc-${String(i).padStart(2, "0")}`, path: `/home/me/code/svc-${i}`, running: false, last_used: i });
+};
 const localFound = () => {
   backend.localFound = true;
   void store.refreshMachines();
@@ -36,6 +40,9 @@ function Harness() {
       <View class="min-h-6 flex-row flex-wrap gap-2">
         <Text testID="harness-current" class="text-foreground">{current()}</Text>
         <Text testID="harness-ran" class="text-foreground">{ran()}</Text>
+        <View testID="harness-many" role="button" onPress={manyProjects}>
+          <Text class="text-foreground">many</Text>
+        </View>
         <View testID="harness-local" role="button" onPress={localFound}>
           <Text class="text-foreground">local</Text>
         </View>

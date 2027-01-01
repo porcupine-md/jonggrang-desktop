@@ -1,7 +1,7 @@
 // First run / connect (v4 §3.6): the checklist model, and the screen over the mock store (firstrun.entry.tsx).
 import { expect, open, test } from "nsh/test";
 import type { ConnState, Machine, Project } from "../../store";
-import { canOpen, checklist, defaultProject, lastUsed, loginFix, partialFailures, teamHarnesses, type CheckInput } from "../firstrun";
+import { canOpen, checklist, defaultProject, jonggrangDetail, lastUsed, loginFix, partialFailures, pickerProjects, relaunchCheck, teamHarnesses, type CheckInput, type LastOpened } from "../firstrun";
 
 const ENTRY = "./firstrun.entry.tsx";
 const joined = (app: { texts(s?: string | null): string[] }, sel: string) => app.texts(sel).join(" ");
@@ -144,4 +144,78 @@ test("desktop first run: SSH tile shows the ssh form; a missing jonggrang on the
   // Another host brings the form back.
   await app.press("id:firstrun-ssh-change");
   expect(app.shows("id:ssh-setup")).toBe(true);
+});
+
+test("model: jonggrang found shows the version and the path when known", () => {
+  expect(checklist(base({ jonggrangPath: "/home/me/.local/bin/jonggrang" }))[1].detail).toBe("0.49.0 · ~/.local/bin/jonggrang");
+  expect(checklist(base())[1].detail).toBe("0.49.0");
+  // A later host_info with a path field is read too.
+  const host = { host: "t", version: "0.50.0", os: "linux", arch: "x86_64", paired_devices: [], path: "/usr/local/bin/jonggrang" };
+  expect(checklist(base({ host }))[1].detail).toBe("0.50.0 · /usr/local/bin/jonggrang");
+  expect(jonggrangDetail(null, null)).toBe(null);
+});
+
+test("model: picker caps at 5 (most agents, then recently used), keeps the chosen one, expands with a filter", () => {
+  const ps = Array.from({ length: 22 }, (_, i) => P(`p${i}`, false, i));
+  const agents: Record<string, number> = { p3: 4, p7: 2 };
+  const of = (n: string) => agents[n] ?? 0;
+  const v = pickerProjects(ps, of, "p3", { expanded: false });
+  expect(v.shown.map((p) => p.name)).toEqual(["p3", "p7", "p21", "p20", "p19"]);
+  expect(v.more).toBe(true);
+  expect(v.total).toBe(22);
+  // The chosen one outside the top 5 is added after them.
+  expect(pickerProjects(ps, of, "p0", { expanded: false }).shown.map((p) => p.name)).toEqual(["p3", "p7", "p21", "p20", "p19", "p0"]);
+  // Expanded: all, or the filter's matches.
+  expect(pickerProjects(ps, of, null, { expanded: true }).shown.length).toBe(22);
+  expect(pickerProjects(ps, of, null, { expanded: true, filter: "P1" }).shown.map((p) => p.name).sort()).toEqual(
+    ["p1", "p10", "p11", "p12", "p13", "p14", "p15", "p16", "p17", "p18", "p19"].sort(),
+  );
+  // Few projects: no "Show all".
+  expect(pickerProjects(ps.slice(0, 5), of, null, { expanded: false }).more).toBe(false);
+});
+
+test("model: relaunch opens when the last project is reachable and there, else fails with the reason", () => {
+  const last: LastOpened = { machine: "box", project: "app" };
+  const on = conn({ state: "online", machine: "box" });
+  expect(relaunchCheck({ last, conn: on, machineKnown: true, projects: [P("app")] }).verdict).toBe("open");
+  expect(relaunchCheck({ last, conn: on, machineKnown: true, projects: null }).verdict).toBe("wait");
+  expect(relaunchCheck({ last, conn: conn({ state: "connecting" }), machineKnown: true, projects: null }).verdict).toBe("wait");
+  expect(relaunchCheck({ last, conn: conn({ state: "idle", machine: null }), machineKnown: null, projects: null }).verdict).toBe("wait");
+  const gone = relaunchCheck({ last, conn: on, machineKnown: true, projects: [P("api")] });
+  expect(gone.verdict === "fail" && gone.reason).toBe("app is not on box anymore.");
+  const down = relaunchCheck({ last, conn: conn({ reason: "host unreachable: [unreachable] no route" }), machineKnown: true, projects: null });
+  expect(down.verdict === "fail" && down.reason).toContain("unreachable");
+  const unsaved = relaunchCheck({ last, conn: conn({ state: "idle", machine: null }), machineKnown: false, projects: null });
+  expect(unsaved.verdict === "fail" && unsaved.reason).toContain("no longer a saved machine");
+  expect(relaunchCheck({ last, conn: conn({ state: "connecting" }), machineKnown: true, projects: null, timedOut: true }).verdict).toBe("fail");
+});
+
+test("desktop first run: a host with 22 projects shows 5, then Show all 22 with a filter; Open app stays above the fold", async () => {
+  const app = await open(ENTRY, { width: 1440, height: 900, platform: "linux" });
+  await app.press("id:harness-many");
+  await app.press("id:harness-local");
+  await app.press("id:firstrun-recheck");
+  await app.waitFor("id:firstrun-project-more");
+  expect(joined(app, "id:firstrun-project-more")).toContain("Show all 22");
+  // app has agents: first; the svc-* projects are capped.
+  expect(app.shows("id:firstrun-project-app")).toBe(true);
+  const rows = Array.from({ length: 20 }, (_, i) => `svc-${String(i + 1).padStart(2, "0")}`).filter((n) => app.shows(`id:firstrun-project-${n}`));
+  expect(rows.length).toBeLessThan(5);
+  // Agent logins and Open app are within 900pt.
+  const openBtn = app.layout("id:firstrun-open")!;
+  expect(openBtn.y + openBtn.height).toBeLessThan(900);
+  expect(app.layout("id:firstrun-step-logins")!.y).toBeLessThan(900);
+  // Show all: every project, and a filter field.
+  await app.press("id:firstrun-project-more");
+  await app.waitFor("id:firstrun-project-filter");
+  expect(app.shows("id:firstrun-project-svc-01")).toBe(true);
+  await app.type("id:firstrun-project-filter", "svc-07");
+  await app.waitUntil(() => !app.shows("id:firstrun-project-svc-01"));
+  expect(app.shows("id:firstrun-project-svc-07")).toBe(true);
+  await app.press("id:firstrun-project-svc-07");
+  expect(joined(app, "id:firstrun-step-project-detail")).toBe("svc-07");
+  // Show fewer collapses; the chosen one stays listed.
+  await app.press("id:firstrun-project-less");
+  expect(app.shows("id:firstrun-project-more")).toBe(true);
+  expect(app.shows("id:firstrun-project-svc-07")).toBe(true);
 });

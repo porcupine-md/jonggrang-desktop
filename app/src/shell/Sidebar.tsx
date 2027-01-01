@@ -32,6 +32,8 @@ export interface SidebarProps {
   onToggleSidebar?: () => void;
   /** Linux: the ☰ application menu (there is no toolbar on desktop). */
   onMenu?: () => void;
+  /** "Connect another machine" in the project switcher: back to First run. */
+  onConnectAnother?: () => void;
   /** macOS: leave room for the native window controls. */
   windowControls?: boolean;
   testID?: string;
@@ -486,6 +488,17 @@ export function Sidebar(props: SidebarProps) {
               )}
             </Each>
             <SidebarRow testID="side-pair" label="Pair a machine…" leading={<NavIcon icon="plus" />} onPress={() => props.open(machinesView)} />
+            <If when={props.onConnectAnother}>
+              <SidebarRow
+                testID="side-connect-another"
+                label="Connect another machine…"
+                leading={<NavIcon icon="home" />}
+                onPress={() => {
+                  switcherOpen.set(false);
+                  props.onConnectAnother?.();
+                }}
+              />
+            </If>
           </View>
         </If>
 
