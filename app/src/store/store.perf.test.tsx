@@ -6,13 +6,17 @@
 //
 // - Open app → board usable: from the Open press (setProject) on the first-run screen, or from a
 //   reopening connect(machine, project), until the open project's board and tasks are set.
-// - Event → board move: a delta-less task.claimed at a random phase of the events_wait grid,
-//   until store.tasks() shows it running; split into the wait for events_wait (the host's
-//   cadence, 0.52's part) and the app's part after delivery.
+// - Event → board move: a delta-less task.claimed (0.51: at a random phase of the events_wait grid;
+//   0.52-push: delivered as soon as it is emitted),
+//   until store.tasks() shows it claimed; split into the wait for delivery (the host's
+//   cadence) and the app's part after delivery. On 0.52 the real host part (event → bridge,
+//   v6-PERF §4: p90 139 ms) is added to the app part for the <150 ms total.
 import { expect, test } from "nsh/test";
 import { createStore, MockBackend, mockData, type Board, type JgEvent, type TaskDetail } from "./index";
 
 const EVENTS_WAIT_MS = 575;
+/** 0.52 push, host event → bridge p90 on a real host (v6-PERF §4, t8). */
+const HOST_P90_052_MS = 139;
 /** Host time of each call on the stdio server (ms), from the v6 profile; others 15 ms. */
 const COST: Record<string, number> = {
   teamStatusOf: 470,
@@ -67,8 +71,12 @@ function boardOf(i: number): { board: Board; tasks: Record<string, TaskDetail> }
   };
 }
 
+/** How events reach the app: "0.51" events_wait on the 575 ms grid; "0.52-push" the moment the
+ * host emits them (events/subscribe, v6-PERF §4: the host part is then measured separately). */
+type EventProfile = "0.51" | "0.52-push";
+
 /** A 14-project machine whose calls are served one at a time with the profile's costs. */
-function serialHost() {
+function serialHost(profile: EventProfile = "0.51") {
   const data = mockData();
   data.projects = {
     session: "main",
@@ -98,11 +106,17 @@ function serialHost() {
     const v = fn();
     return (v === undefined ? v : JSON.parse(JSON.stringify(v))) as T;
   };
-  // events_wait answers on a 575 ms grid, with whatever came since (often nothing).
+  // 0.51: events_wait answers on a 575 ms grid, with whatever came since (often nothing).
+  // 0.52 push: the batch arrives as soon as the host emits it (the mock's own long-poll).
   const origin = Date.now();
   const delivered: { at: number; events: JgEvent[] }[] = [];
   const next = m.nextEvents.bind(m);
-  m.nextEvents = async (cursor, kinds) => {
+  m.nextEvents = async (cursor, kinds, timeoutSec) => {
+    if (profile === "0.52-push") {
+      const b = await next(cursor, kinds, timeoutSec);
+      if (b.events.length) delivered.push({ at: Date.now(), events: b.events });
+      return b;
+    }
     await sleep(EVENTS_WAIT_MS - ((Date.now() - origin) % EVENTS_WAIT_MS));
     const b = await next(cursor, kinds, 0);
     if (b.events.length) delivered.push({ at: Date.now(), events: b.events });
@@ -111,8 +125,8 @@ function serialHost() {
   return { m, delivered };
 }
 
-async function started() {
-  const { m, delivered } = serialHost();
+async function started(profile: EventProfile = "0.51") {
+  const { m, delivered } = serialHost(profile);
   const store = createStore(m);
   store.start();
   await until(() => store.machines().length === 1);
@@ -153,8 +167,9 @@ test("v6-PERF C5: Open app shows the open project's board within 1 s on a 14-pro
   expect(reopenMs).toBeLessThan(1000);
 });
 
-test("v6-PERF C2: a delta-less task.claimed moves the card within the events_wait cadence plus <150 ms", async () => {
-  const { m, store, delivered } = await started();
+/** Times 16 delta-less task.claimed events on project 3 until store.tasks() shows them claimed. */
+async function measureClaims(profile: EventProfile) {
+  const { m, store, delivered } = await started(profile);
   await store.connect("devbox", pathOf(3));
   await until(() => boardReady(store, 3));
   // Steady state: the project sweep is over (the serial line is quiet).
@@ -167,21 +182,38 @@ test("v6-PERF C2: a delta-less task.claimed moves the card within the events_wai
     await sleep(Math.floor(Math.random() * EVENTS_WAIT_MS) + 100);
     const id = `${nameOf(3)}-t${k}`;
     const t = m.data.board.tasks.find((x) => x.id === id)!;
-    t.status = "running";
+    t.status = "claimed";
     t.assignee = "worker-1";
     const at = Date.now();
     m.ledger("task", "claimed", id, "a2");
-    await until(() => store.tasks().some((x) => x.id === id && x.status === "running"), 5000, 1);
+    await until(() => store.tasks().some((x) => x.id === id && x.status === "claimed"), 5000, 1);
     const moved = Date.now();
     const got = delivered.find((d) => d.events.some((e) => (e as { task?: string }).task === id))!.at;
     total.push(moved - at);
     host.push(got - at);
     app.push(moved - got);
   }
+  // The card also names its assignee and the agent its task (from the event, before team_status).
+  const last = store.tasks().find((x) => x.id === `${nameOf(3)}-t15`)!;
+  expect(last.assignee).toBe("worker-1");
   const f = (xs: number[]) => `p50 ${pct(xs, 50)} p90 ${pct(xs, 90)} max ${Math.max(...xs)}`;
-  console.log(`PERF C2 event → move ${f(total)}; events_wait ${f(host)}; app ${f(app)} (ms, n=${total.length})`);
+  console.log(`PERF C2 [${profile}] event → move ${f(total)}; delivery ${f(host)}; app ${f(app)} (ms, n=${total.length})`);
+  store.stop();
+  return { total, host, app };
+}
+
+test("v6-PERF C2: a delta-less task.claimed moves the card within the events_wait cadence plus <150 ms (0.51)", async () => {
+  const { total, app } = await measureClaims("0.51");
   expect(pct(app, 90)).toBeLessThan(150);
   // The host part is the random phase of the 575 ms grid (0.52 push removes it): bound the total by one poll.
   expect(Math.max(...total)).toBeLessThan(EVENTS_WAIT_MS + 150);
-  store.stop();
+});
+
+test("v6-PERF C2: on a 0.52 pushing host a delta-less task.claimed moves the card in <150 ms", async () => {
+  const { total, app } = await measureClaims("0.52-push");
+  // Patched from the event itself: no teamDebounceMs and no team_status in the timed path, so
+  // the real host's p90 plus the app's p90 stays under 150 ms.
+  console.log(`PERF C2 [0.52-push] total on a real host ≈ p90 ${HOST_P90_052_MS} + ${pct(app, 90)} ms`);
+  expect(HOST_P90_052_MS + pct(app, 90)).toBeLessThan(150);
+  expect(pct(total, 90)).toBeLessThan(150);
 });

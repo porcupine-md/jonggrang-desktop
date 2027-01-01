@@ -355,3 +355,37 @@ slow `task_add` answers (2 of 40 here) will be more common.
 - Give the C2 perf test's mock a 0.52 push profile (events delivered at once), so its total asserts <150 ms.
 - On a pushing host, delta-less `task.*` events are the only ones waiting for the debounce. Patching them from the event,
   or a shorter debounce, would bring their p90 under 150 ms.
+  Both done in §5.
+
+## 5. Delta-less task events patched from the event (latency-052, 2027-01-01)
+
+**Change.** `applyTaskEvent` (`app/src/store/delta.ts`) moves a card from a delta-less `task.*` event's own fields:
+the kind gives the status (jg-core's `tx_set` before each `tx_emit`: claimed, running, resumed → running, waiting,
+approval, done, review, blocked, rejected → queued, queued, cancelled, added → queued), the event's agent gives the
+assignee for claimed/running/resumed/waiting (mapped from its id to the name team_status uses), and `task.added`'s
+`data.title` adds a new card. The agent's current `task` follows. `team_status` is still re-read after the 50 ms debounce,
+now only to fill in what the event lacks (deps, leases, agent rows). Kinds that change no status (note, split, handed,
+reverted, commit_*) and unknown tasks still wait for `team_status`. This applies on every host, not only pushing ones:
+the event is the newest state either way.
+
+**App part, headless** (`store.perf.test.tsx` C2, same method as §4, n=16): delivery → card moved **p50 1 / p90 1 ms**
+(was 55 / 56). The test now has two profiles: `0.51` (events_wait on the 575 ms grid: total p50 362 / p90 482 ms, all of it
+the grid) and `0.52-push` (batches delivered when emitted), which asserts 139 ms (§4's real-host p90) + the app's p90
+< 150 ms.
+
+**Total on 0.52** (§4 host part + new app part):
+
+| event | p50 | p90 | target <150 ms |
+|---|---|---|---|
+| with `data.delta` | ≈24 | ≈140 | ✅ (unchanged) |
+| delta-less `task.*` of a status-changing kind | ≈24 | ≈140 | ✅ (was ≈78 / ≈195) |
+
+**Not re-run:** the real-host probe (host event → bridge). This task changed only the app, so the host part is still
+§4's. The 2 of 40 samples where the host itself took over 350 ms to answer `task_add` stay over the target whatever the
+app does.
+
+**Saved machine.** Opening a project never writes `stdio-machines.json`: in the bridge only the Machine page's
+`set_machine_session`, rename, forget and adding a machine write it. Session follows use `follow_session`, held in
+memory. The 18:32 write came before v6-session-scope landed (18:43). On 2027-01-01 23:12 the real file had no
+`session`. `store.test.tsx` "opening projects never writes the saved machine" checks a relaunch into another session's
+project, two switches and the next launch.

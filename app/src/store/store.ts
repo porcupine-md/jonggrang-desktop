@@ -5,7 +5,8 @@
 // Rules (AGENTS.md, screens.md section 0):
 // - Snapshots on connect and on `reset: true`.
 // - Ledger events with data.delta (0.48) patch the board (tasks, leases,
-//   agents) and the approval list; without one, re-fetch team_status (debounced).
+//   agents) and the approval list; without one, re-fetch team_status (debounced),
+//   and a delta-less task.* event first moves its card from its kind and agent.
 // - candi events re-fetch their own slice (workspaces / tabs / panes).
 // - `pane.agent_status_changed` patches the pane in place and may mark it unread.
 // - Host confirms: seeded from `pending_confirms` with every snapshot (the event
@@ -14,7 +15,7 @@
 import { batch, computed, signal, Storage } from "nsh";
 import type { Backend } from "./backend";
 import { createAgentModel, type AgentModelOptions, type LeaseRequest } from "./agentModel";
-import { applyDelta, deltaOf } from "./delta";
+import { applyDelta, applyTaskEvent, deltaOf } from "./delta";
 import { handled } from "./promise";
 import { findProject, isProjectAmbiguous, liveAgents, projectOfPane, qualifyPane, type ProjectTeam } from "./scope";
 import type {
@@ -95,7 +96,7 @@ export interface StoreOptions {
 }
 
 const DEFAULTS: Required<StoreOptions> = {
-  teamDebounceMs: 50, // the host's events_wait already adds ≈0–600 ms (v6-PERF C2)
+  teamDebounceMs: 50, // delta-less task.* events patch the card first (latency-052), so this only batches
   paneTickMs: 250, // 4 Hz for visible panes
   hiddenEvery: 4, // 1 Hz otherwise
   eventTimeoutSec: 25,
@@ -1083,6 +1084,13 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     const b = board();
     const next = b ? applyDelta(b, e) : null;
     if (!next) {
+      // Delta-less task event (latency-052): move the card from the event's kind/agent now and
+      // re-read team_status in the background for the rest, instead of after the debounce.
+      const patched = b ? applyTaskEvent(b, e) : null;
+      if (patched && patched !== b) {
+        board.set(patched);
+        afterTaskPatch(e, e.task!, patched);
+      }
       scheduleTeam();
       return;
     }
@@ -1091,6 +1099,11 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     if (d.agent) learnNames(projectKey(currentProject()), [[d.agent.id, d.agent.name]]);
     const id = d.task ? d.task.id : (e.task ?? null);
     if (!id || d.task === undefined) return;
+    afterTaskPatch(e, id, next);
+  }
+
+  /** Reviews, the review queue and the open task detail after task `id` was patched in place. */
+  function afterTaskPatch(e: Extract<JgEvent, { type: "ledger" }>, id: string, next: Board): void {
     const t = next.tasks.find((x) => x.id === id);
     const rest = reviews().filter((x) => x.id !== id);
     reviews.set(t && t.status === "approval" ? [...rest, t] : rest);

@@ -5,7 +5,7 @@
 import { Jg } from "jonggrang-native";
 import { expect, test } from "nsh/test";
 import { diffText, nativePaneStream, nativePair, type PaneWatchApi, type PairApi } from "./backend";
-import { applyDelta } from "./delta";
+import { applyDelta, applyTaskEvent } from "./delta";
 import { TwoSessionHost } from "./realHost";
 import { shortReason } from "./store";
 import { errorText, isTeamNotRunning, TEAM_NOT_RUNNING } from "../ui/errors";
@@ -66,6 +66,61 @@ test("ledger events without a delta (pre-0.48 host) re-fetch the board; actions 
   await store.taskAdd({ id: "new-one", title: "New one" });
   await until(() => store.tasks().some((t) => t.id === "new-one"));
   store.stop();
+});
+
+test("delta-less task events move the card from the event itself, before team_status (latency-052)", async () => {
+  const mock = new MockBackend();
+  // A debounce far past the test's waits: the move must not come from a team_status re-read.
+  const store = createStore(mock, { ...FAST, teamDebounceMs: 60_000 });
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", "app");
+  await until(() => store.online() && store.board() !== null);
+  mock.deltas = false;
+  const reads = mock.callsOf("teamStatus").length;
+  // The host's board is not changed: only the event can move the card.
+  mock.ledger("task", "claimed", "docs", "a2");
+  await until(() => store.tasks().find((t) => t.id === "docs")?.status === "claimed");
+  const docs = store.tasks().find((t) => t.id === "docs")!;
+  // team_status names the assignee; the event carries the agent id.
+  expect(docs.assignee).toBe("worker-1");
+  expect(docs.deps).toEqual(["api-auth"]);
+  expect(store.board()!.agents.find((a) => a.id === "a2")!.task).toBe("docs");
+  mock.ledger("task", "approval", "docs", "a2");
+  await until(() => store.reviews().some((t) => t.id === "docs"));
+  expect(store.board()!.agents.find((a) => a.id === "a2")!.task).toBe(null);
+  expect(mock.callsOf("teamStatus").length).toBe(reads);
+  store.stop();
+});
+
+test("applyTaskEvent: statuses by kind, assignee rules, new cards, and kinds it leaves to team_status", () => {
+  const board = mockData().board;
+  const ev = (kind: string, task: string, agent?: string, data?: unknown): Extract<JgEvent, { type: "ledger" }> => ({
+    type: "ledger",
+    family: "task",
+    action: kind.slice(5),
+    kind,
+    task,
+    agent,
+    data,
+  });
+  const st = (b: Board | null, id: string) => b?.tasks.find((t) => t.id === id);
+  expect(st(applyTaskEvent(board, ev("task.claimed", "docs", "a2")), "docs")).toMatchObject({ status: "claimed", assignee: "worker-1" });
+  // task.blocked / task.cancelled name who did it, not the assignee.
+  const claimed = applyTaskEvent(board, ev("task.claimed", "docs", "a2"))!;
+  expect(st(applyTaskEvent(claimed, ev("task.blocked", "docs", "a1")), "docs")).toMatchObject({ status: "blocked", assignee: "worker-1" });
+  expect(st(applyTaskEvent(claimed, ev("task.cancelled", "docs", "a1")), "docs")).toMatchObject({ status: "cancelled", assignee: null });
+  expect(st(applyTaskEvent(claimed, ev("task.queued", "docs")), "docs")).toMatchObject({ status: "queued", assignee: null });
+  expect(st(applyTaskEvent(claimed, ev("task.done", "docs", "a2")), "docs")).toMatchObject({ status: "done", assignee: "worker-1" });
+  // A new task from task.added's title; an unknown task of another kind needs team_status.
+  expect(st(applyTaskEvent(board, ev("task.added", "fresh", "a1", { title: "Fresh" })), "fresh")).toMatchObject({ title: "Fresh", status: "queued" });
+  expect(applyTaskEvent(board, ev("task.claimed", "nope", "a2"))).toBe(null);
+  // Kinds that change no status, events with a delta, and other families are not patched here.
+  expect(applyTaskEvent(board, ev("task.note", "docs", "a2"))).toBe(null);
+  expect(applyTaskEvent(board, { ...ev("task.claimed", "docs", "a2"), data: { delta: { task: null } } })).toBe(null);
+  expect(applyTaskEvent(board, { ...ev("task.claimed", "docs", "a2"), family: "review" })).toBe(null);
+  // Nothing new: the same board back.
+  expect(applyTaskEvent(claimed, ev("task.claimed", "docs", "a2"))).toBe(claimed);
 });
 
 test("candi events re-fetch their slice; reset re-fetches everything", async () => {
@@ -920,6 +975,31 @@ test("session follow never writes the saved machine; the Machine page's choice d
   await store.setMachineSession("devbox", "ign");
   expect(mock.data.machines[0].session).toBe("ign");
   store.stop();
+});
+
+test("opening projects never writes the saved machine: relaunch, switches and a fresh connect (latency-052)", async () => {
+  const mock = new TwoSessionHost();
+  const store = createStore(mock, { ...FAST, switchCheckMs: 50 });
+  store.start();
+  await until(() => store.machines().length === 1);
+  // A relaunch straight into a project of another session follows it for this run only.
+  await store.connect("devbox", LAPIS);
+  await until(() => store.session() === "ign" && store.switching() === null && store.online());
+  await store.setProject(DESKTOP);
+  await until(() => store.session() === "main" && store.switching() === null);
+  await store.setProject(LAPIS);
+  await until(() => store.session() === "ign" && store.switching() === null);
+  expect(mock.callsOf("followMachineSession").length).toBeGreaterThan(0);
+  expect(mock.callsOf("setMachineSession")).toHaveLength(0);
+  expect(mock.data.machines[0].session).toBe(null);
+  expect(store.machines()[0].session).toBe(null);
+  store.stop();
+  // The next launch dials the saved entry, which still has no session.
+  const next = createStore(mock, { ...FAST, switchCheckMs: 50 });
+  next.start();
+  await until(() => next.machines().length === 1);
+  expect(next.machines()[0].session).toBe(null);
+  next.stop();
 });
 
 test("0.51 host: a stopped connection session (a stale saved one) is left for the project's session", async () => {

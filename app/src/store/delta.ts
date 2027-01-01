@@ -75,6 +75,50 @@ export function applyDelta(board: Board, e: LedgerEvent): Board | null {
   return { ...board, tasks, leases, agents };
 }
 
+/** The status a delta-less `task.*` event leaves its task in (jg-core's tx_set before each
+ * tx_emit), and whether the event's `agent` is the assignee. Kinds not listed (note, split,
+ * handed, reverted, commit_*, …) change no status or leave it unclear: team_status only. */
+const TASK_EVENT_STATUS: Record<string, { status: string; assignee: "agent" | "keep" | "clear" }> = {
+  "task.added": { status: "queued", assignee: "clear" },
+  "task.claimed": { status: "claimed", assignee: "agent" },
+  "task.running": { status: "running", assignee: "agent" },
+  "task.resumed": { status: "running", assignee: "agent" },
+  "task.waiting": { status: "waiting", assignee: "agent" },
+  "task.approval": { status: "approval", assignee: "keep" },
+  "task.done": { status: "done", assignee: "keep" },
+  "task.review": { status: "review", assignee: "keep" },
+  "task.blocked": { status: "blocked", assignee: "keep" }, // its agent is who blocked it
+  "task.rejected": { status: "queued", assignee: "keep" }, // the assignee stays reserved
+  "task.queued": { status: "queued", assignee: "clear" },
+  "task.cancelled": { status: "cancelled", assignee: "clear" }, // its agent is who cancelled it
+};
+
+/** `board` patched from a delta-less `task.*` event's own fields (its kind gives the status,
+ * its agent the assignee where the kind says so, `task.added`'s data.title a new card), or
+ * null when the event says too little: re-fetch team_status then. The caller still re-fetches
+ * in the background, which fills in what the event does not carry (deps, leases, agent rows). */
+export function applyTaskEvent(board: Board, e: LedgerEvent): Board | null {
+  if (e.family !== "task" || !e.task || deltaOf(e)) return null;
+  const rule = TASK_EVENT_STATUS[e.kind];
+  if (!rule) return null;
+  const id = e.task;
+  const cur = board.tasks.find((x) => x.id === id);
+  let tasks: TaskSummary[];
+  if (cur) {
+    // team_status names the assignee; the event carries the agent's id.
+    const who = e.agent ? (board.agents.find((a) => a.id === e.agent || a.name === e.agent)?.name ?? e.agent) : null;
+    const assignee = rule.assignee === "agent" ? (who ?? cur.assignee ?? null) : rule.assignee === "clear" ? null : (cur.assignee ?? null);
+    if (cur.status === rule.status && (cur.assignee ?? null) === assignee) return board;
+    tasks = board.tasks.map((x) => (x.id === id ? { ...x, status: rule.status, assignee } : x));
+  } else {
+    const title = isObj(e.data) && typeof e.data.title === "string" ? e.data.title : null;
+    if (e.kind !== "task.added" || title === null) return null;
+    tasks = [...board.tasks, { id, title, status: rule.status, assignee: null }];
+  }
+  const t = tasks.find((x) => x.id === id)!;
+  return { ...board, tasks, agents: followTask(board.agents, id, t) };
+}
+
 /** Sets or clears agents' current `task` after task `id` changed (`t` null: deleted). */
 function followTask(agents: Agent[], id: string, t: { assignee?: string | null; status?: string | null } | null): Agent[] {
   const owner = t && t.assignee && ACTIVE_TASK_STATUSES.includes(t.status ?? "") ? t.assignee : null;
