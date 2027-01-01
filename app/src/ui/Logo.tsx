@@ -21,10 +21,10 @@ export const TEMPLE_GRID = [
   ".......#...#...#...#.......",
   ".......###.#...#.###.......",
   ".......#...........#.......",
-  "......#...#...#.#...#......",
-  "......#..#...#...#..#......",
-  ".....#.#..#..#..#..#.#.....",
-  ".....o......#........o.....",
+  "......#.............#......",
+  "......#.............#......",
+  ".....#.#...........#.#.....",
+  ".....o...............o.....",
   ".....#...............#.....",
   "....####.#########.####....",
   "....#.................#....",
@@ -42,6 +42,34 @@ export const TEMPLE_GRID = [
   "#........#.......#........#",
   "##########.#####.##########",
 ] as const;
+
+/**
+ * The </> mark inside the temple, in grid units: [x, y, width, height]. The source draws it on a
+ * finer pixel (3/4 of a temple cell, ~19.5px against 25.6px in logo-source.jpeg), so the squares
+ * are 0.75 units on a quarter-unit grid: two chevrons of five squares and a slash of three
+ * steps. app/assets/icon.svg holds the same rects (16pt cells, origin 296,224).
+ */
+export const CODE_MARK: readonly (readonly [number, number, number, number])[] = [
+  // <
+  [10.5, 16, 0.75, 0.75],
+  [9.75, 16.75, 0.75, 0.75],
+  [9, 17.5, 0.75, 0.75],
+  [9.75, 18.25, 0.75, 0.75],
+  [10.5, 19, 0.75, 0.75],
+  // /
+  [13.75, 15.5, 0.75, 1.5],
+  [13, 17, 0.75, 1.75],
+  [12.25, 18.75, 0.75, 1.5],
+  // >
+  [15.5, 16, 0.75, 0.75],
+  [16.25, 16.75, 0.75, 0.75],
+  [17, 17.5, 0.75, 0.75],
+  [16.25, 18.25, 0.75, 0.75],
+  [15.5, 19, 0.75, 0.75],
+];
+
+/** Below this height (points) the mark's squares are under ~1.3pt and blur; it is left out. */
+export const CODE_MARK_MIN_SIZE = 64;
 
 const COLS = TEMPLE_GRID[0].length;
 const ROWS = TEMPLE_GRID.length;
@@ -74,7 +102,10 @@ export interface LogoProps {
   label?: string;
 }
 
-/** The temple mark, monochrome, drawn on a Canvas (crisp at any scale, themed colour). */
+/**
+ * The temple mark, monochrome, drawn on a Canvas (crisp at any scale, themed colour). The </>
+ * inside is drawn only from CODE_MARK_MIN_SIZE up; small sizes show the bare temple.
+ */
 export function Logo(props: LogoProps) {
   const height = () => props.size ?? 20;
   const width = () => Math.round((height() * COLS) / ROWS);
@@ -90,6 +121,7 @@ export function Logo(props: LogoProps) {
         cx.scale(s, s);
         cx.fillStyle = String(token(props.color ?? "tone-amber"));
         for (const [x, y, w] of RUNS) cx.fillRect(x, y, w, 1);
+        if (height() >= CODE_MARK_MIN_SIZE) for (const [x, y, w, h] of CODE_MARK) cx.fillRect(x, y, w, h);
       }}
     />
   );
