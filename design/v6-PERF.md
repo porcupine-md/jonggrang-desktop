@@ -96,7 +96,24 @@ every command, agent and task entry, matches them again, and renders the whole l
 **Done (perf-palette):** `all` is a `computed` over an `untracked` snapshot that a 1 s tick refreshes; `shown` is a
 `computed` capped at `MAX_ROWS` (50) plus a disabled "N more" row. Both use `sameRows` as `equals`, so a refresh
 that changes nothing keeps the list. `V3Palette` memoises `items`/`byId`, and nsh `Command` keys its virtualized rows
-by id. Not measured yet on a real 90-task host.
+by id.
+
+**Measured (headless, perf-palette):** `palette.perf.test.tsx` opens `palette.perf.entry.tsx` in the `nsh test`
+runner: `<Overlays>` over a `MockBackend` board of 90 tasks and 9 agents. Every 100 ms the mock adds a task or flips an
+agent's status, each a host event the store applies. A 50 ms timer measures JS lag while the palette stays open for 20 s
+at 1440×900. The test asserts the target (max lag <150 ms, open <100 ms).
+
+| | max lag open | ticks >150 ms / ticks | open (press → next tick) | churn events applied |
+|---|---|---|---|---|
+| parent (`f6b145b^`) | **1302 ms** | 21 / 21 | 473 ms | 42 (the churn timer starved) |
+| this change | **22–24 ms** | 0 / 416 | 54–55 ms | 229 (board grew 90 → 204 tasks) |
+
+With the palette closed, lag stayed ≤2 ms in both. **What this proves:** the palette's own work was what froze the
+thread. The freeze reproduces without the real host, the shell, the sidebar or the Conversation, and the change removes
+it, including the matcher and the native `Command` list under a 200-task board. **What it doesn't prove:** the headless
+runner does no GPU paint and has no real stdio latency, and the rest of the app (sidebar, board, Inbox) isn't mounted.
+So the real-host numbers can be higher, and C6's re-renders outside the palette aren't covered. A real-host run
+(§Setup) is still worth doing once C6 lands.
 
 ### C2. Every host event waits up to 600 ms in `events_wait`. Needs 0.52 (push), part fixable now
 The stdio `events_wait` answers about every 575 ms however early the event came. **Now:** nothing the app can do on
