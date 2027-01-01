@@ -221,3 +221,26 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     Closing it: `last_tool {name, input_summary, added, removed}` on
     team_status agents / agent.state. Also no latency call: the footer
     times host_info once per connection.
+42. No pane_resize {pane, cols, rows}. OPEN. The pane's grid size is
+    candi's (the host window). Meanwhile the Terminal tab draws it 1:1 with
+    horizontal scroll while in focus mode (no soft wrap), so full-screen
+    TUIs (vim, htop, less) line up; reflow stays for reading when
+    unfocused. Closing it: pane_resize, so focus mode can size the pane to
+    the view.
+43. No raw input bytes (pane_write {pane, data}). OPEN. Focus mode maps
+    keystrokes to pane_send (text, no Enter) and pane_keys names
+    (panes/model.ts parseTerminalData); a sequence the host cannot name
+    goes through pane_send as text, and mouse reports / emulator answers
+    are dropped. Closing it: pane_write with the bytes the terminal emits.
+44. No pane output stream over stdio (planned upstream as
+    op-stdio-concurrent). OPEN. ssh/local hosts poll pane_read; focus mode
+    polls the screen fast (panes/stream.ts FOCUS_POLL_MS 120, POLL_MS 250
+    unfocused); iroh/lite keep the pane stream. Closing it: pane_stream
+    on the stdio operator connection (concurrent calls).
+45. tab_create / pane_split take no project or session and cannot name the
+    pane (a new shell shows as its program). OPEN. Closing it: {project,
+    name} on tab_create and pane_split.
+46. GTK host: application menu accelerators may fire before the keymap
+    bindings focus mode adds (overFocused) while typing into a pane. OPEN
+    (nsh). Unverified on a real host; focus mode binds Ctrl+A..Z, Alt+A..Z,
+    Tab, Shift+Tab, Esc and Ctrl+Shift+Esc (leave).

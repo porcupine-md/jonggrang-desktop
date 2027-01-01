@@ -220,16 +220,60 @@ const ESCAPES: Record<string, string> = {
   "\x1bOD": "left",
   "\x1b[H": "home",
   "\x1b[F": "end",
+  "\x1bOH": "home",
+  "\x1bOF": "end",
+  "\x1b[1~": "home",
+  "\x1b[4~": "end",
+  "\x1b[2~": "insert",
   "\x1b[3~": "delete",
   "\x1b[5~": "pageup",
   "\x1b[6~": "pagedown",
   "\x1b[Z": "shift+tab",
+  "\x1bOP": "f1",
+  "\x1bOQ": "f2",
+  "\x1bOR": "f3",
+  "\x1bOS": "f4",
+  "\x1b[15~": "f5",
+  "\x1b[17~": "f6",
+  "\x1b[18~": "f7",
+  "\x1b[19~": "f8",
+  "\x1b[20~": "f9",
+  "\x1b[21~": "f10",
+  "\x1b[23~": "f11",
+  "\x1b[24~": "f12",
 };
+/** Longest first, so `\x1b[15~` wins over a shorter prefix. */
+const ESCAPE_LIST = Object.keys(ESCAPES).sort((a, b) => b.length - a.length);
+
+/** xterm's modifier parameter (`\x1b[1;5A`: 5) → key-name modifiers. */
+const XTERM_MODS: Record<string, string> = {
+  "2": "shift+",
+  "3": "alt+",
+  "4": "alt+shift+",
+  "5": "ctrl+",
+  "6": "ctrl+shift+",
+  "7": "ctrl+alt+",
+  "8": "ctrl+alt+shift+",
+};
+const XTERM_FINAL: Record<string, string> = { A: "up", B: "down", C: "right", D: "left", H: "home", F: "end", P: "f1", Q: "f2", S: "f4" };
+const XTERM_TILDE: Record<string, string> = { "2": "insert", "3": "delete", "5": "pageup", "6": "pagedown", "15": "f5", "17": "f6", "18": "f7", "19": "f8", "20": "f9", "21": "f10", "23": "f11", "24": "f12" };
+/** A modified cursor / editing / function key: `\x1b[1;5A` (ctrl+up), `\x1b[3;2~` (shift+delete). */
+const MODIFIED_KEY = /^\x1b\[(?:1;([2-8])([ABCDHFPQS])|(\d+);([2-8])~)/;
 
 /**
- * Splits what a `Terminal` reports (`onData`) into literal text and named keys:
- * Return → `enter`, Esc, arrows, Tab, Backspace and `ctrl+<letter>`. Bracketed
- * pastes come through as text. With `valid` (the host's key names), a key it
+ * What the local emulator answers to the program's queries (device attributes,
+ * cursor position, colour reports, focus events). They are not the user's keys
+ * and the host's own terminal answers the program already, so they are dropped.
+ */
+const ANSWER = /^(?:\x1b\[\?[\d;]*c|\x1b\[>[\d;]*c|\x1b\[\d+;\d+R|\x1b\[[IO]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))/;
+
+/**
+ * Splits what a `Terminal` reports (`onData`) into literal text and named keys
+ * (`pane_keys` names): Return → `enter`, Esc, arrows, Home/End, PgUp/PgDn,
+ * Insert/Delete, F1-F12 (with xterm's ctrl/alt/shift forms), Tab, Shift+Tab,
+ * Backspace, `ctrl+<letter>`, `ctrl+space` and Alt+key (`\x1b` + a character →
+ * `alt+<char>`). Bracketed pastes come through as text. The emulator's own
+ * answers to queries are dropped. With `valid` (the host's key names), a key it
  * cannot name (`home`, `pageup`… are not 0.48 key names) goes as its raw
  * sequence in the text instead.
  */
@@ -257,11 +301,44 @@ export function parseTerminalData(data: string, valid?: (key: string) => boolean
       i = end < 0 ? data.length : end + 6;
       continue;
     }
-    const esc = Object.keys(ESCAPES).find((s) => data.startsWith(s, i));
-    if (esc) {
-      key(ESCAPES[esc], esc);
-      i += esc.length;
-      continue;
+    if (data[i] === "\x1b") {
+      const rest = data.slice(i);
+      const ans = ANSWER.exec(rest);
+      if (ans) {
+        i += ans[0].length;
+        continue;
+      }
+      const mod = MODIFIED_KEY.exec(rest);
+      if (mod) {
+        const name = mod[2] ? XTERM_FINAL[mod[2]] : XTERM_TILDE[mod[3]];
+        if (name) {
+          key(XTERM_MODS[mod[1] ?? mod[4]] + name, mod[0]);
+          i += mod[0].length;
+          continue;
+        }
+      }
+      const esc = ESCAPE_LIST.find((s) => rest.startsWith(s));
+      if (esc) {
+        key(ESCAPES[esc], esc);
+        i += esc.length;
+        continue;
+      }
+      // Alt+key: ESC then one character (not the start of a sequence).
+      const next = data[i + 1];
+      if (next !== undefined && next !== "[" && next !== "O" && next !== "\x1b") {
+        const code = next.charCodeAt(0);
+        if (next === "\r") key("alt+enter", "\x1b\r");
+        else if (next === "\x7f") key("alt+backspace", "\x1b\x7f");
+        else if (code > 0 && code < 27) key(`ctrl+alt+${String.fromCharCode(code + 96)}`, data.slice(i, i + 2));
+        else if (code >= 32) key(`alt+${next === " " ? "space" : next}`, data.slice(i, i + 2));
+        else {
+          key("esc", "\x1b");
+          i += 1;
+          continue;
+        }
+        i += 2;
+        continue;
+      }
     }
     const c = data[i];
     const code = c.charCodeAt(0);
@@ -269,11 +346,39 @@ export function parseTerminalData(data: string, valid?: (key: string) => boolean
     else if (c === "\x1b") key("esc", c);
     else if (c === "\t") key("tab", c);
     else if (c === "\x7f" || c === "\b") key("backspace", c);
+    else if (c === "\x00") key("ctrl+space", c);
     else if (code > 0 && code < 27) key(`ctrl+${String.fromCharCode(code + 96)}`, c);
+    else if (code >= 28 && code < 32) key(`ctrl+${"\\]^_"[code - 28]}`, c);
     else text += c;
     i += 1;
   }
   flush();
+  return out;
+}
+
+/** Leaves focus mode (the one app shortcut kept while typing into a pane). */
+export const LEAVE_FOCUS_KEY = "ctrl+shift+escape";
+
+/**
+ * Focus mode: the keystrokes bound over the app (and over a text input's own
+ * editing keys) while typing into a pane, each with the pane_keys name it
+ * sends: Ctrl+A..Z (Ctrl+C included; on Linux and Windows these are the app's
+ * own mod+ shortcuts), Tab / Shift+Tab (so the focus never leaves), Esc (the
+ * shell would go back; the controller reads Esc Esc as "leave") and, except
+ * on macOS where Option types characters, Alt+A..Z.
+ */
+export function focusBindings(mac: boolean): [stroke: string, key: string][] {
+  const out: [string, string][] = [
+    ["tab", "tab"],
+    ["shift+tab", "shift+tab"],
+    // Esc too: the shell would take it (back / close); the controller reads Esc Esc as "leave".
+    ["escape", "esc"],
+  ];
+  for (let i = 0; i < 26; i++) {
+    const l = String.fromCharCode(97 + i);
+    out.push([`ctrl+${l}`, `ctrl+${l}`]);
+    if (!mac) out.push([`alt+${l}`, `alt+${l}`]);
+  }
   return out;
 }
 

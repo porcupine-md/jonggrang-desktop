@@ -23,6 +23,13 @@ import { DEFAULT_KEYBAR, type KeyId } from "../../ui";
 
 /** Typed text waits this long for more before it is sent without Enter. */
 export const TYPE_FLUSH_MS = 400;
+/** Focus mode: typed text is batched only this long (every keystroke goes out almost at once). */
+export const FOCUS_FLUSH_MS = 30;
+/** Two Esc presses this close together leave focus mode. */
+export const ESC_ESC_MS = 350;
+
+/** The pane in focus mode anywhere in the app (the shell's shortcuts may give way while set). */
+export const terminalFocus = signal<string | null>(null);
 
 export type PaneController = ReturnType<typeof createPaneController>;
 
@@ -82,6 +89,15 @@ export function createPaneController(store: Store, item: () => NavItem) {
   const ignore = () => {}; // errors reach store.lastError (shown as a shell error toast)
   let buffer = "";
   let timer: number | undefined;
+  /** Calls go out one after another, so text and keys reach the pane in the order typed. */
+  let chain: Promise<unknown> = Promise.resolve();
+  const serial = (call: () => Promise<unknown>) => {
+    chain = chain.then(call).catch(ignore);
+  };
+
+  /** Focus mode: every keystroke goes to the pane (see `setFocused`). */
+  const focused = signal(false);
+  let lastEsc = 0;
 
   function flushText(enter: boolean): void {
     if (timer !== undefined) clearTimeout(timer);
@@ -90,23 +106,45 @@ export function createPaneController(store: Store, item: () => NavItem) {
     const t = buffer;
     buffer = "";
     if (!p) return;
-    if (t) store.paneSend(p.id, t, enter).catch(ignore);
-    else if (enter) store.paneKeys(p.id, ["enter"]).catch(ignore);
+    const id = p.id;
+    if (t) serial(() => store.paneSend(id, t, enter));
+    else if (enter) serial(() => store.paneKeys(id, ["enter"]));
+  }
+
+  function setFocused(on: boolean): void {
+    if (focused() === on) return;
+    if (!on && buffer) flushText(false);
+    focused.set(on);
+    const id = untracked(paneId);
+    if (on) terminalFocus.set(id);
+    else if (terminalFocus() === id) terminalFocus.set(null);
+    feed.setFast(on);
   }
 
   /** Sends parsed terminal input: text batched, keys immediately. */
   function send(steps: PaneInput[]): void {
     const p = pane();
     if (!p || !store.canAct()) return;
+    const id = p.id;
+    const wait = focused() ? FOCUS_FLUSH_MS : TYPE_FLUSH_MS;
     for (const s of coalesce(steps)) {
       if ("text" in s) {
         buffer += s.text;
         if (timer !== undefined) clearTimeout(timer);
-        timer = setTimeout(() => flushText(false), TYPE_FLUSH_MS);
-      } else if (s.key === "enter") flushText(true);
+        timer = setTimeout(() => flushText(false), wait);
+      } else if (s.key === "enter" && !focused()) flushText(true);
       else {
         if (buffer) flushText(false);
-        store.paneKeys(p.id, [s.key]).catch(ignore);
+        if (focused() && s.key === "esc") {
+          const now = Date.now();
+          if (now - lastEsc < ESC_ESC_MS) {
+            lastEsc = 0;
+            setFocused(false);
+            continue;
+          }
+          lastEsc = now;
+        }
+        serial(() => store.paneKeys(id, [s.key]));
       }
     }
   }
@@ -178,8 +216,14 @@ export function createPaneController(store: Store, item: () => NavItem) {
       const i = list.findIndex((p) => p.id === cur.id);
       override.set(list[(i + delta + list.length) % list.length].id);
     },
+    /** Focus mode: keys go to the pane, the screen is read fast, the grid is drawn 1:1. */
+    focused,
+    setFocused,
+    /** Sends named keys now, in order (focus mode's bindings: ctrl/alt + key the app would take). */
+    keys: (names: string[]) => send(names.filter(validKey).map((key) => ({ key }))),
     dispose: () => {
       if (buffer) flushText(false);
+      setFocused(false);
     },
   };
 }

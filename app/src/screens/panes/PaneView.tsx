@@ -138,6 +138,8 @@ export interface PaneViewProps {
   tools?: PaneTools;
   /** Receives the Terminal's handle (focus for the phone's keyboard button). */
   onTerminal?: (ref: TerminalRef) => void;
+  /** Focus mode: the Terminal takes the keyboard focus (and gets it back when set again). */
+  active?: boolean;
 }
 
 /** What the display controls need from one PaneView: its font size and mode. */
@@ -219,6 +221,11 @@ export function PaneView(props: PaneViewProps) {
 
   effect(() => {
     const t = term();
+    if (t && props.active && props.onData) t.focus();
+  });
+
+  effect(() => {
+    const t = term();
     const text = props.text;
     void props.revision;
     const wrap = wrapCols();
@@ -259,6 +266,7 @@ export function PaneView(props: PaneViewProps) {
             scrollback={5000}
             fontSize={fontSize()}
             lineHeight={Math.round(fontSize() * LINE_EM)}
+            cursorBlink={!!props.active}
             readOnly={!props.onData}
             accessibilityLabel={props.label ?? "Pane"}
             onData={props.onData ? (e) => props.onData!(e.data) : undefined}

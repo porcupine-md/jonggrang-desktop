@@ -6,7 +6,7 @@
 // own prompt shows anyway). A collapsed pane (a column too short to read)
 // keeps only its header. Display controls, context, Approve, Esc and agent
 // actions are in ⋯. Tabs and splits around it are the shell's.
-import { Clipboard, signal, Text, View } from "nsh";
+import { Clipboard, effect, keymap, platform, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import type { Store } from "../../store";
 import {
@@ -27,7 +27,7 @@ import {
 import type { NavItem } from "../types";
 import type { PaneHostApi } from "./index";
 import type { PaneController } from "./controller";
-import { paneItem, paneLabel, stopSpec, tildePath } from "./model";
+import { focusBindings, LEAVE_FOCUS_KEY, paneItem, paneLabel, stopSpec, tildePath } from "./model";
 import { HeaderButton } from "./PaneIcons";
 import { createPaneTools, paneDisplay, PaneView } from "./PaneView";
 
@@ -41,7 +41,12 @@ export interface AgentViewProps {
   framed?: boolean;
   /** In a workspace split: the terminal alone, no bar (the split panel has its own header). */
   bare?: boolean;
+  /** A shell pane's own view: enter focus mode as soon as the pane is there. */
+  autoFocus?: boolean;
 }
+
+/** Shell panes already put in focus mode once (AgentView `autoFocus`). */
+const autoFocusedPanes = new Set<string>();
 
 /** The framed bar's muted part: `pane id · cols×rows · cwd`, each when known. */
 export function frameMeta(pane: string | null | undefined, size: { cols: number; rows: number } | null, cwd: string | null | undefined): string {
@@ -164,14 +169,66 @@ export function AgentView(props: AgentViewProps) {
   const asking = () => !props.framed && !!c.confirm() && props.store.canAct();
   const status = () => v3Status(c.status());
 
+  // Focus mode (framed Terminal tab): every key goes to the pane. The keys the app (or the
+  // platform's text input) would take are bound here while focused, newest binding first.
+  const canFocus = () => !!props.framed && canAct();
+  const typing = () => canFocus() && c.focused();
+  const mac = platform.os === "macos" || platform.os === "ios";
+  effect(() => {
+    if (!typing()) return;
+    const off: (() => void)[] = [];
+    const bind = (k: string, run: () => void) => {
+      try {
+        off.push(keymap.bind(k, run, { when: "always", overFocused: true, repeat: true }));
+      } catch {
+        // a keystroke the platform keeps (Ctrl+Q on Linux): it stays the platform's
+      }
+    };
+    bind(LEAVE_FOCUS_KEY, () => c.setFocused(false));
+    for (const [stroke, key] of focusBindings(mac)) bind(stroke, () => c.keys([key]));
+    bind(mac ? "mod+v" : "ctrl+shift+v", () => void Clipboard.readText().then((t) => t && c.typeText(t)));
+    return () => off.forEach((f) => f());
+  });
+  // Once per pane per app session, as soon as the pane is there: leaving stays left,
+  // even when the view is mounted again (pane list refresh, tab switch).
+  effect(() => {
+    const id = c.pane()?.id;
+    if (!props.autoFocus || !id || autoFocusedPanes.has(id) || !canFocus()) return;
+    autoFocusedPanes.add(id);
+    queueMicrotask(() => c.setFocused(true));
+  });
+  /** Leaves focus mode when the device can no longer act (read-only, pane gone). */
+  effect(() => {
+    if (!canFocus() && c.focused()) c.setFocused(false);
+  });
+
   return (
     <View testID="agent-view" class="flex-1 flex-col bg-surface">
       {/* v5 frame bar (30 pt): terminal icon, program, `pane · cols×rows · cwd`, copy / search / pop out. */}
       <If when={props.framed && !props.bare}>
-        <View testID="frame-bar" class="h-[30px] flex-row items-center gap-2 border-b border-hairline bg-surface pl-3 pr-1.5">
-          <Icon name="square-terminal" size={14} tone="muted" />
-          <Text testID="frame-program" class="font-sans text-[12px] leading-[16px] font-medium text-foreground">{program()}</Text>
-          <Text testID="frame-meta" class="flex-1 font-mono text-[11.5px] leading-[15px] text-faint line-clamp-1">{frameMeta(c.pane()?.id, hostSize(), c.pane()?.cwd)}</Text>
+        <View testID="frame-bar" class={`h-[30px] flex-row items-center gap-2 border-b bg-surface pl-3 pr-1.5 ${typing() ? "border-tone-blue" : "border-hairline"}`}>
+          <Icon name="square-terminal" size={14} tone={typing() ? "blue" : "muted"} />
+          <If
+            when={typing()}
+            else={
+              <>
+                <Text testID="frame-program" class="font-sans text-[12px] leading-[16px] font-medium text-foreground">{program()}</Text>
+                <Text testID="frame-meta" class="flex-1 font-mono text-[11.5px] leading-[15px] text-faint line-clamp-1">{frameMeta(c.pane()?.id, hostSize(), c.pane()?.cwd)}</Text>
+              </>
+            }>
+            <Text testID="frame-typing" class="font-sans text-[12px] leading-[16px] font-medium text-tone-blue">{`Typing into ${c.label()}`}</Text>
+            <Text testID="frame-leave" class="flex-1 font-sans text-[11.5px] leading-[15px] text-faint line-clamp-1">{`${keymap.label(LEAVE_FOCUS_KEY)} or Esc Esc to leave`}</Text>
+            <Text testID="frame-poll" class="absolute bottom-0 left-0 font-sans text-[10px] leading-[12px] text-faint opacity-0" accessibilityElementsHidden>{`${c.feed.mode()} ${c.feed.pollMs()}`}</Text>
+          </If>
+          <If when={canFocus()}>
+            <ActionButton
+              testID="frame-type"
+              label={typing() ? "Stop typing" : "Type in terminal"}
+              kind={typing() ? "primary" : "ghost"}
+              size="sm"
+              onPress={() => c.setFocused(!c.focused())}
+            />
+          </If>
           <If when={finding()}>
             <Input
               testID="frame-find"
@@ -258,14 +315,23 @@ export function AgentView(props: AgentViewProps) {
             </View>
           }
         >
-          <PaneView testID="pane" text={c.text()} softWrap={paneDisplay.wrap()} label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined}
-            source={c.feed.source}
-            cols={c.feed.mode() === "stream" ? c.feed.cols() : undefined}
-            revision={c.feed.revision()}
-            palette={c.feed.palette()}
-            tools={tools}
-            feedMode={c.feed.mode()}
-          />
+          <View
+            testID="pane-frame"
+            class={`flex-1 flex-col ${typing() ? "border-2 border-tone-blue" : ""}`}
+            onPress={() => {
+              // One stable handler: a handler that appears on leave would take a click still in flight.
+              if (canFocus() && !c.focused()) c.setFocused(true);
+            }}>
+            <PaneView testID="pane" text={c.text()} softWrap={!typing() && paneDisplay.wrap()} label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined}
+              source={c.feed.source}
+              cols={c.feed.mode() === "stream" ? c.feed.cols() : undefined}
+              revision={c.feed.revision()}
+              palette={c.feed.palette()}
+              tools={tools}
+              feedMode={c.feed.mode()}
+              active={typing()}
+            />
+          </View>
         </If>
       </If>
 

@@ -14,6 +14,11 @@ export const PAGE_LINES = 200;
 export const FRAME_MS = 33;
 /** A lagged / ended stream is watched again after this long (ms). */
 export const REWATCH_MS = 500;
+/** Focus mode on a host without the stream (stdio): the screen is read this often (ms). */
+export const FOCUS_POLL_MS = 120;
+
+/** The store's poll of a visible pane (4 Hz), for `pollMs`. */
+export const POLL_MS = 250;
 
 export type FeedMode = "idle" | "stream" | "poll";
 
@@ -29,6 +34,16 @@ export function createPaneFeed(store: Store) {
   /** Older history can be paged in; false once a page comes back empty. */
   const hasOlder = signal(true);
   const loadingOlder = signal(false);
+  /** Focus mode: poll the screen fast (poll mode only; the stream is live anyway). */
+  const fast = signal(false);
+  /** The fast poller's last screen (null: none yet, show the store's polled text). */
+  const fastText = signal<string | null>(null);
+  /** The poll interval in use (ms), for tests and the frame bar: 0 when streaming or idle. */
+  const pollMs = signal(0);
+  let fastTimer: number | undefined;
+  let fastBusy = false;
+  /** Panes whose host refused a screen read with `unsupported:` (pre-0.48): no fast poll. */
+  const noFast = new Set<string>();
 
   let vt = new VtScreen(80, 24, STREAM_SCROLLBACK * 5);
   let paneId: string | null = null;
@@ -57,6 +72,40 @@ export function createPaneFeed(store: Store) {
     if (unwatch) return;
     unwatch = store.watchPane(id);
     mode.set("poll");
+    syncFast();
+  }
+
+  function stopFast(): void {
+    if (fastTimer !== undefined) clearInterval(fastTimer);
+    fastTimer = undefined;
+    fastText.set(null);
+  }
+
+  async function readFast(id: string): Promise<void> {
+    if (fastBusy) return;
+    fastBusy = true;
+    try {
+      const t = await store.paneReadAnsi(id, { screen: true });
+      if (id === paneId && fastTimer !== undefined && fastText() !== t) fastText.set(t);
+    } catch (e) {
+      if (isUnsupported(e)) {
+        noFast.add(id);
+        syncFast();
+      }
+    } finally {
+      fastBusy = false;
+    }
+  }
+
+  /** Starts or stops the fast screen poll to match focus and mode; sets `pollMs`. */
+  function syncFast(): void {
+    const id = paneId;
+    const on = !!id && fast() && mode() === "poll" && !noFast.has(id);
+    if (on && fastTimer === undefined) {
+      fastTimer = setInterval(() => void readFast(id!), FOCUS_POLL_MS);
+      void readFast(id!);
+    } else if (!on && fastTimer !== undefined) stopFast();
+    pollMs.set(mode() !== "poll" ? 0 : on ? FOCUS_POLL_MS : POLL_MS);
   }
 
   function onEvent(id: string, e: PaneStreamEvent): void {
@@ -68,6 +117,7 @@ export function createPaneFeed(store: Store) {
         unwatch?.();
         unwatch = null;
         mode.set("stream");
+        syncFast();
         if (frame !== undefined) clearTimeout(frame);
         flush();
         return;
@@ -107,8 +157,16 @@ export function createPaneFeed(store: Store) {
     cols,
     hasOlder,
     loadingOlder,
-    /** The pane's text: the stream's screen, or the polled text. */
-    text: (): string => (mode() === "stream" ? screenText() : paneId ? store.paneText()[paneId] ?? "" : ""),
+    fast,
+    pollMs,
+    /** Focus mode on/off: a fast screen poll while focused on a host without the stream. */
+    setFast(on: boolean): void {
+      fast.set(on);
+      syncFast();
+    },
+    /** The pane's text: the stream's screen, the fast-polled screen (focus mode), or the polled text. */
+    text: (): string =>
+      mode() === "stream" ? screenText() : fastText() ?? (paneId ? store.paneText()[paneId] ?? "" : ""),
     /** The VtScreen (tests, copy). */
     screen: () => vt,
     /** Shows `id` (null: nothing). Returns the cleanup. */
@@ -127,6 +185,7 @@ export function createPaneFeed(store: Store) {
         frame = rewatch = undefined;
         paneId = null;
         mode.set("idle");
+        syncFast();
       };
     },
     /** Pages older history in from pane_read (offset = lines back from the end). */
