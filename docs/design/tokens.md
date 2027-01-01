@@ -27,6 +27,7 @@ screens not yet moved to v3 still use their components and glyph tables.
 | `tone-red` / `tone-red-bg` | `#f24346` / `#3a1f21` | `#d7263d` / `#f9e1e3` | failed, errors, count badges only (`destructive`, `status-error`) |
 | `tone-green` | `#7fc98b` | `#2f8f46` | ok, added (`status-ok`) |
 | `tone-teal` | `#6cc4c0` | `#1e8c87` | project avatars |
+| `tone-violet` / `tone-violet-bg` | `#a992f2` / `#2c2740` | `#7a5cd6` / `#ece6fa` | blocked: task blocked or waiting on a dep/path (v4 §2) |
 | `harness-claude` / `harness-claude-bg` | `#e8956b` / `#4a2e24` | `#b4532a` / `#f3ded3` | Claude harness avatar (orange-brown square, "C") |
 | `harness-pi` / `harness-pi-bg` | `#a9bdd8` / `#353c4b` | `#4a5a73` / `#dde3ec` | Pi harness avatar (slate square, "π") |
 | `on-tone` | `#121316` | `#ffffff` | text on a blue / amber fill (`primary-foreground`) |
