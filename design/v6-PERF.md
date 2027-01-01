@@ -147,6 +147,10 @@ once per tick (1 Hz): 400 lines once, then the last 100 lines merged by `mergeSc
 overlap). `workspace.test.tsx` checks the Conversation tab opens no stream and does ≤4 reads in 1.5 s. Not measured on a
 real host.
 
+**C2 (done in perf-store):** `teamDebounceMs` is 50 ms (was 250); ledger events with `data.delta` were already
+patched without a re-fetch, so only delta-less events (and `agent_status`) wait for it. A board move is now the
+`events_wait` cadence plus ≈50 ms plus the call. Not measured on a real host.
+
 **C2 (done here):** an `agent_state` needs_input event, or an `agent_status` of blocked/needs-you, reads the screen at
 once and again once output is quiet.
 
@@ -162,6 +166,13 @@ pane of every session (80).
 
 **Expected:** −160 ms of serial host time per pane event. The big JSON parse leaves the JS thread too.
 
+**Done (perf-store):** `pane` and delta-less `pane_change` events call `schedulePanes()`: one trailing `pane_list`
+`paneRefreshMs` (500 ms) after the last of a burst. `pane.process` carries `state`/`pid`/`name`/`cmdline` (operator
+`operator_events.rs`), so it patches `Pane.process` in place (exited → `null`) and reads nothing, unless the pane is
+unknown to the store. `pane.closed` drops the pane at once; the debounced read confirms it. **Not done:** scoping the
+list. The bridge always sends `all_sessions: true` on a 0.51 host (`Remote::panes`), and `backend.panes` takes only a
+workspace; a per-session list needs a bridge argument first. With the debounce and the patch it runs far less often.
+
 ### C5. The first run and project open sweep every project's team (14×) and block the snapshot. Fix now, S
 `refreshProjectTeams(true)` runs inside `refreshAll`, once on connect and again on open. Its 14 `teamStatusOf` calls
 (p50 471 ms on busy projects) run before `taskLedger`, `reviewList`, `agentFeatures` and `pendingConfirms` on the same
@@ -172,6 +183,12 @@ serial child, so those took ≈4.9 s on the first-run screen.
 - Skip the forced second sweep on Open app when the first one is under 10 s old.
 
 **Expected:** the board is ready ≈1–4 s sooner on a machine with many projects.
+
+**Done (perf-store):** `refreshAll` awaits only the open project's snapshot (projects, team, workspaces, tabs, panes,
+host), runs `afterSnapshot()`, then starts `refreshProjectTeams()` without awaiting it. The sweep reads 2 projects at a
+time (was 4). It is throttled per connection: a new connection always sweeps, a reset or re-check within
+`projectTeamsMinMs` (10 s) does not, and a forced call while a sweep runs joins it, so FirstRun's focus re-check
+(`refreshAll().then(refreshProjectTeams(true))`) reads each project once, not twice. Not measured on a real host.
 
 ### C6. `views` recomputes 9×/s and rebuilds every agent's object. Fix now, M
 `agentModel.ts`:

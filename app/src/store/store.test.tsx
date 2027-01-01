@@ -13,7 +13,7 @@ import { openNewShell } from "../screens/overlays/menus";
 import type { NavItem, ShellApi } from "../screens/types";
 import { createStore, EVENT_KINDS, findProject, isPairCancelled, isProjectAmbiguous, MockBackend, projectOfPane, projectWorkspace, realHostBackend, mockData, kindOf, type PendingConfirm, type AgentSummary, type AgentUsage, type Board, type JgEvent, type PaneStreamEvent } from "./index";
 
-const FAST = { teamDebounceMs: 10, paneTickMs: 20, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 20 };
+const FAST = { teamDebounceMs: 10, paneTickMs: 20, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 20, paneRefreshMs: 10 };
 
 async function until(cond: () => boolean, ms = 3000): Promise<void> {
   const end = Date.now() + ms;
@@ -563,6 +563,70 @@ async function realHostConnected() {
   await until(() => store.online() && store.projects().length > 0 && store.panes().length > 0);
   return { mock, store };
 }
+
+test("v6-PERF C5: the open project's snapshot goes first, then the project sweep 2 at a time; a forced sweep right after joins it", async () => {
+  const mock = realHostBackend();
+  let inFlight = 0;
+  let most = 0;
+  const read = mock.teamStatusOf.bind(mock);
+  mock.teamStatusOf = async (ref: string) => {
+    inFlight += 1;
+    most = Math.max(most, inFlight);
+    await new Promise((r) => setTimeout(r, 5));
+    try {
+      return await read(ref);
+    } finally {
+      inFlight -= 1;
+    }
+  };
+  const store = createStore(mock, FAST);
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox");
+  await until(() => Object.keys(store.projectTeams()).length > 0);
+  const order = mock.calls.map(([m]) => m);
+  const firstSweep = order.indexOf("teamStatusOf");
+  for (const snap of ["projects", "teamStatus", "panes", "agentFeatures"]) {
+    const i = order.indexOf(snap);
+    expect(i >= 0 && i < firstSweep).toBe(true);
+  }
+  expect(most).toBeLessThanOrEqual(2);
+  // A re-check (FirstRun's focus: refreshAll, then a forced sweep) reads each project once more, not twice.
+  const n = mock.callsOf("teamStatusOf").length;
+  const running = mock.data.projects.projects.filter((p) => p.running).length;
+  await store.refreshAll().then(() => store.refreshProjectTeams(true));
+  expect(mock.callsOf("teamStatusOf").length - n).toBeLessThanOrEqual(running);
+  store.stop();
+});
+
+test("v6-PERF C4: a burst of pane events reads pane_list once; pane.process and pane.closed are patched", async () => {
+  const { mock, store } = await connected();
+  await new Promise((r) => setTimeout(r, 50));
+  const before = mock.callsOf("panes").length;
+  store.applyEvents([
+    { type: "pane", action: "focused", pane: "w1:p1" },
+    { type: "pane", action: "renamed", pane: "w1:p1" },
+  ] as never);
+  store.applyEvents([{ type: "pane", action: "focused", pane: "w1:p2" } as never]);
+  await new Promise((r) => setTimeout(r, 60));
+  expect(mock.callsOf("panes").length - before).toBe(1);
+
+  const n = mock.callsOf("panes").length;
+  store.applyEvents([
+    { type: "pane_change", what: "process", pane: "w1:p1", raw: { state: "exited", pid: 1, name: "bash", cmdline: "bash", exit_code: null } },
+    { type: "pane_change", what: "process", pane: "w1:p1", raw: { state: "started", pid: 7, name: "cargo", cmdline: "cargo test" } },
+  ]);
+  expect(store.panes().find((p) => p.id === "w1:p1")?.process).toEqual({ pid: 7, name: "cargo", cmdline: "cargo test" });
+  store.applyEvents([{ type: "pane_change", what: "process", pane: "w1:p1", raw: { state: "exited", pid: 7, name: "cargo", cmdline: "cargo test", exit_code: 0 } }]);
+  expect(store.panes().find((p) => p.id === "w1:p1")?.process).toBe(null);
+  await new Promise((r) => setTimeout(r, 60));
+  expect(mock.callsOf("panes").length).toBe(n);
+
+  // A closed pane leaves the list at once (the debounced re-read follows).
+  store.applyEvents([{ type: "pane", action: "closed", pane: "w1:p2" } as never]);
+  expect(store.panes().some((p) => p.id === "w1:p2")).toBe(false);
+  store.stop();
+});
 
 test("real host: connecting with no project open shows no error and no board", async () => {
   const { store } = await realHostConnected();

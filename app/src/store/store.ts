@@ -47,6 +47,7 @@ import type {
   LayoutPreset,
   Machine,
   Pane,
+  PaneProcess,
   Project,
   SavedSshMachine,
   SessionList,
@@ -76,6 +77,8 @@ export interface StoreOptions {
   eventBuffer?: number;
   /** Shortest gap between two reads of every project's team (refreshProjectTeams, ms). */
   projectTeamsMinMs?: number;
+  /** Trailing debounce of pane_list re-reads after pane/process events (ms). */
+  paneRefreshMs?: number;
   /** After moving to the open project's session, when to re-read projects if no reconnect was seen (ms). */
   switchCheckMs?: number;
   /** The open project's team_status failures in a row before the stale banner shows. */
@@ -91,7 +94,7 @@ export interface StoreOptions {
 }
 
 const DEFAULTS: Required<StoreOptions> = {
-  teamDebounceMs: 250,
+  teamDebounceMs: 50, // the host's events_wait already adds ≈0–600 ms (v6-PERF C2)
   paneTickMs: 250, // 4 Hz for visible panes
   hiddenEvery: 4, // 1 Hz otherwise
   eventTimeoutSec: 25,
@@ -99,6 +102,7 @@ const DEFAULTS: Required<StoreOptions> = {
   paneLines: 400,
   eventBuffer: 200,
   projectTeamsMinMs: 10000,
+  paneRefreshMs: 500,
   switchCheckMs: 1500,
   staleAfterFailures: 3,
   staleAfterMs: 15000,
@@ -271,6 +275,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   let teamTimer: number | undefined;
   let queueTimer: number | undefined;
   let paneTimer: number | undefined;
+  let paneListTimer: number | undefined;
   let tick = 0;
   const watched = new Map<string, number>(); // pane → watchers
   const reading = new Set<string>();
@@ -815,22 +820,26 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   }
 
   let teamsAt = 0;
+  let teamsGen = -1;
   let teamsRunning: Promise<void> | null = null;
-  /** Reads every running project's team (one team_status {project} each, 4 at a time). Throttled to
-   * `projectTeamsMinMs` unless `force`; failures leave that project out (its count is then unknown). */
+  /** Reads every running project's team (one team_status {project} each, 2 at a time: the stdio
+   * server answers one call at a time, so a wider sweep only queues the user's own calls behind it).
+   * Throttled to `projectTeamsMinMs` per connection unless `force`; a sweep already running is
+   * joined, even when forced. Failures leave that project out (its count is then unknown). */
   function refreshProjectTeams(force = false): Promise<void> {
     const read = backend.teamStatusOf?.bind(backend);
     if (!read || !online()) return Promise.resolve();
     if (teamsRunning) return teamsRunning;
-    if (!force && Date.now() - teamsAt < opt.projectTeamsMinMs) return Promise.resolve();
+    if (!force && teamsGen === gen && Date.now() - teamsAt < opt.projectTeamsMinMs) return Promise.resolve();
     teamsAt = Date.now();
+    teamsGen = gen;
     const myGen = gen;
     const names = [...new Set(projects().filter((p) => p.running).map((p) => p.name))];
     const out: Record<string, ProjectTeam> = {};
     const run = async () => {
-      for (let i = 0; i < names.length; i += 4) {
+      for (let i = 0; i < names.length; i += 2) {
         await Promise.all(
-          names.slice(i, i + 4).map((n) =>
+          names.slice(i, i + 2).map((n) =>
             read(scopeOf(n) ?? n).then(
               (b) => {
                 out[n] = { agents: liveAgents(b.agents ?? []), at: Date.now() };
@@ -885,20 +894,28 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     checkStaleSession();
   }
 
-  /** Every snapshot (on connect and on reset). A failing slice keeps its old value. */
+  /** pane_list again after pane/process events, `paneRefreshMs` after the last one (trailing). On a
+   * 0.51 host it lists every session's panes (160 ms, 74 KB with 80 panes), serialized ahead of
+   * every other call: a burst of events reads it once. */
+  function schedulePanes(): void {
+    if (paneListTimer !== undefined) clearTimeout(paneListTimer);
+    paneListTimer = setTimeout(() => {
+      paneListTimer = undefined;
+      refreshPanes().catch(background);
+    }, opt.paneRefreshMs);
+  }
+
+  /** Every snapshot (on connect and on reset). A failing slice keeps its old value. The open
+   * project's snapshot goes first; every project's team is read after it (afterSnapshot), not
+   * awaited, so its calls never queue the board's on the serial host. */
   async function refreshAll(): Promise<void> {
     loading.set(true);
     ledgerStale = true;
-    const results = await Promise.allSettled([
-      refreshProjects().then(() => refreshProjectTeams(true)),
-      refreshTeam(),
-      refreshWorkspaces(),
-      refreshTabs(),
-      refreshPanes(),
-      refreshHost(),
-    ]);
+    const results = await Promise.allSettled([refreshProjects(), refreshTeam(), refreshWorkspaces(), refreshTabs(), refreshPanes(), refreshHost()]);
     loading.set(false);
     afterSnapshot();
+    // Unforced: a new connection always sweeps; a reset or re-check within projectTeamsMinMs does not.
+    refreshProjectTeams().catch(background);
     const bad = results.find((r) => r.status === "rejected") as PromiseRejectedResult | undefined;
     if (bad) background(bad.reason);
   }
@@ -1042,6 +1059,12 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
           tb = true;
           break;
         case "pane":
+          if (e.action === "closed" && e.pane) {
+            // Dropped at once; the debounced re-read confirms it.
+            const gone = e.pane;
+            panes.set(panes().filter((p) => p.id !== gone));
+            unread.set(unread().filter((id) => id !== gone));
+          }
           pn = true;
           if (e.action === "created" || e.action === "closed") tb = true;
           break;
@@ -1054,6 +1077,15 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
             patchPane(e.pane, (p) => ({ ...p, title: raw.title as string }));
           } else if (e.pane && e.what === "cwd" && typeof raw.cwd === "string") {
             patchPane(e.pane, (p) => ({ ...p, cwd: raw.cwd as string }));
+          } else if (e.pane && e.what === "process" && typeof raw.state === "string") {
+            // pane.process names the pane and the program: patch it, no pane_list.
+            const name = typeof raw.name === "string" ? raw.name : null;
+            const proc: PaneProcess | null =
+              raw.state === "started" && name
+              ? { name, cmdline: typeof raw.cmdline === "string" ? raw.cmdline : "", pid: typeof raw.pid === "number" ? raw.pid : 0 }
+              : null;
+            if (panes().some((p) => p.id === e.pane)) patchPane(e.pane, (p) => ({ ...p, process: proc }));
+            else pn = true;
           } else if (e.what === "process") {
             pn = true;
           }
@@ -1089,7 +1121,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     }
     if (ws) refreshWorkspaces().catch(background);
     if (tb) refreshTabs().catch(background);
-    if (pn) refreshPanes().catch(background);
+    if (pn) schedulePanes();
     if (pj) refreshProjects().catch(background);
   }
 
@@ -1411,6 +1443,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       if (paneTimer !== undefined) clearTimeout(paneTimer);
       if (teamTimer !== undefined) clearTimeout(teamTimer);
       if (queueTimer !== undefined) clearTimeout(queueTimer);
+      if (paneListTimer !== undefined) clearTimeout(paneListTimer);
+      paneListTimer = undefined;
       if (switchTimer !== undefined) clearTimeout(switchTimer);
       switchTimer = undefined;
       paneTimer = undefined;
