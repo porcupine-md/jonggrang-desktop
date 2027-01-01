@@ -46,3 +46,14 @@ test("0.49 host: the meter falls back to context_used", async () => {
   await app.waitFor("id:composer-context-label");
   expect(text(app, "id:composer-context-label")).toBe("30%");
 });
+
+test("recipient menu in the workspace: rows take the mouse (hover, click)", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:composer-recipient");
+  await app.press("id:composer-recipient");
+  await app.waitFor("id:recipient-menu");
+  await app.hover("id:recipient-menu-lead");
+  await app.press("id:recipient-menu-lead");
+  await app.waitUntil(() => !app.shows("id:recipient-menu"));
+  expect(text(app, "id:composer-recipient-name")).toBe("lead");
+});

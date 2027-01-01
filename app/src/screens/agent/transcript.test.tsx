@@ -3,8 +3,8 @@
 // per-item expansion, approval button looks and digit keys.
 import { expect, test } from "nsh/test";
 import type { NeedsInput } from "../../store";
-import { answerButtons, answerKeyFor, answerStyle } from "./ApprovalCard";
-import { activityTool, isDiffBlock, isExpanded, shownItems, toggleExpanded, toolIcon, toolMeta, toolMetaParts, toolVerb } from "./model";
+import { answerButtons, answerKeyFor, answerStyle, commandLine, isMcpCommand } from "./ApprovalCard";
+import { activityTool, harnessXml, hasMarkdown, markdownBlocks, mdSpans, systemPrompt, isDiffBlock, isExpanded, shownItems, toggleExpanded, toolIcon, toolMeta, toolMetaParts, toolVerb } from "./model";
 
 test("model v5: tool icons and verbs, coloured +/-, Called rows as cards, diff blocks, expansion", () => {
   const tool = (name: string) => ({ type: "tool" as const, name, output: [] });
@@ -75,4 +75,69 @@ test("approval v5: button looks, digit keys, esc", () => {
   expect(answerKeyFor(b, "Escape")).toBe("Escape");
   expect(answerKeyFor(b, "9")).toBe(null);
   expect(answerKeyFor(b, "a")).toBe(null);
+});
+
+test("approval: MCP tools show without `$`; the trust dialog's cursor keys get row-number caps", () => {
+  const mcp: NeedsInput = { kind: "permission", title: "Tool use", question: "Do you want to proceed?", command: "jonggrang · task_done", options: [{ key: "1", label: "Yes" }], raw_box: "" };
+  expect(isMcpCommand(mcp.command)).toBe(true);
+  expect(commandLine(mcp)).toBe("jonggrang · task_done");
+  expect(commandLine({ ...mcp, command: "npm test" })).toBe("$ npm test");
+  expect(isMcpCommand("rm -rf a · b")).toBe(false);
+
+  const trust: NeedsInput = {
+    kind: "question",
+    title: "Trust this folder?",
+    question: "Trust this folder?",
+    command: "/tmp/app",
+    options: [
+      { key: "enter", label: "No, exit", selected: true },
+      { key: "down enter", label: "Yes, I trust this folder" },
+    ],
+    raw_box: "",
+  };
+  const b = answerButtons(trust);
+  expect(b.map((x) => [x.label, x.hint, x.key, x.role])).toEqual([
+    ["No", "1", "enter", "deny"],
+    ["Yes, I trust this folder", "2", "down enter", "once"],
+  ]);
+  expect(answerKeyFor(b, "2")).toBe("down enter");
+  expect(commandLine(trust)).toBe("/tmp/app");
+});
+
+test("transcript: harness XML is a system card; markdown blocks and spans", () => {
+  const note = "<task-notification>\n<task-id>bgaow1gci</task-id>\n<status>completed</status>\n<summary>Background command \"Wait 90 seconds\" completed (exit code 0)</summary>\n</task-notification>";
+  expect(harnessXml(note)).toEqual({ title: "Task notification", text: 'Background command "Wait 90 seconds" completed (exit code 0)', from: "system" });
+  expect(systemPrompt(note)?.title).toBe("Task notification");
+  const cmd = harnessXml("<command-name>/model</command-name>\n<command-args>haiku</command-args>");
+  expect(cmd?.title).toBe("Command name");
+  expect(cmd?.text).toBe("/model\nhaiku");
+  expect(harnessXml("Please fix <b>this</b>")).toBe(null);
+  expect(harnessXml("a < b and c > d")).toBe(null);
+  const shown = shownItems([{ type: "user", text: note }], "normal")[0];
+  expect(shown.kind).toBe("system");
+
+  expect(mdSpans("run `npm test` **now** please")).toEqual([
+    { text: "run " },
+    { text: "npm test", code: true },
+    { text: " " },
+    { text: "now", bold: true },
+    { text: " please" },
+  ]);
+  expect(mdSpans("a `**x**` b")).toEqual([{ text: "a " }, { text: "**x**", code: true }, { text: " b" }]);
+  const md = "## Plan\n\nI'll do **two** things:\n\n1. Fix `login.ts`\n2. Run the tests\n   and report\n\n- one\n- two\n\n```ts\nconst a = 1;\n\nconst b = 2;\n```\nDone.";
+  const blocks = markdownBlocks(md);
+  expect(blocks.map((b) => b.type)).toEqual(["heading", "para", "list", "list", "code", "para"]);
+  expect(blocks[0]).toEqual({ type: "heading", level: 2, spans: [{ text: "Plan" }] });
+  const ol = blocks[2];
+  expect(ol.type === "list" && ol.ordered && ol.items.map((i) => [i.marker, i.spans.map((x) => x.text).join("")])).toEqual([
+    ["1.", "Fix login.ts"],
+    ["2.", "Run the tests and report"],
+  ]);
+  const ul = blocks[3];
+  expect(ul.type === "list" && !ul.ordered && ul.items.map((i) => i.marker)).toEqual(["•", "•"]);
+  expect(blocks[4]).toEqual({ type: "code", lang: "ts", text: "const a = 1;\n\nconst b = 2;" });
+  expect(hasMarkdown(md)).toBe(true);
+  expect(hasMarkdown("Just a sentence. With 2 parts.")).toBe(false);
+  // An unclosed fence runs to the end (a streaming reply).
+  expect(markdownBlocks("```\nnpm test")).toEqual([{ type: "code", lang: null, text: "npm test" }]);
 });

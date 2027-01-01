@@ -32,6 +32,7 @@ import {
   type Segment,
 } from "./attention";
 import { ageLabel } from "./model";
+import { shortcutLabel } from "../../shell/menu";
 
 // ---------------------------------------------------------------- task opener
 
@@ -463,7 +464,7 @@ function HintBar() {
       </Each>
       <View class="flex-1" />
       <Label size="sm" tone="muted">Next needs-you item from anywhere</Label>
-      <KeyChip keys="⌥⌘A" />
+      <KeyChip keys={shortcutLabel("mod+alt+a")} />
     </View>
   );
 }

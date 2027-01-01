@@ -11,6 +11,7 @@ import { Button as BaseButton } from "nsh/base";
 import type { AgentState, Store } from "../../store";
 import { ConfirmDialog, type ConfirmSpec, HarnessIcon, Icon, IconButton, type IconName, KeyChip, Label, Menu, type MenuEntry, StatePill as KitStatePill } from "../../ui";
 import type { NavItem } from "../types";
+import { shortcutLabel } from "../../shell/menu";
 import { AgentView } from "../panes/AgentView";
 import { createPaneController } from "../panes/controller";
 import { stopSpec, tildePath } from "../panes/model";
@@ -52,7 +53,7 @@ function Segmented(props: { tab: WorkspaceTab; onTab: (t: WorkspaceTab) => void;
   const seg = (id: WorkspaceTab, label: string, icon: IconName) => (
     <BaseButton
       testID={`tab-${id}`}
-      accessibilityLabel={`${label} (${id === "conversation" ? "⌘J" : "⌘T"})`}
+      accessibilityLabel={`${label} (${shortcutLabel(id === "conversation" ? "mod+j" : "mod+t")})`}
       onPress={() => props.onTab(id)}
       class={`flex-row gap-1.5 rounded-md px-2.5 ${props.compact ? "h-6" : "h-7"} items-center justify-center ${props.tab === id ? "bg-raised" : "hover:bg-raised/50"}`}>
       <Icon testID={`tab-${id}-icon`} name={icon} size={14} tone={props.tab === id ? "strong" : "muted"} />
@@ -209,8 +210,11 @@ export function AgentPanel(props: PanelProps) {
         files={files}
         store={s}
         onViewAgent={(n) => {
+          // The agent's own pane and this project/machine (the view's item may carry neither),
+          // as the sidebar opens it: the shell finds that agent's tab instead of none.
           const base = props.item.kind === "agent" ? props.item : null;
-          props.shell.open({ kind: "agent", name: n, project: base?.project ?? null, machine: base?.machine ?? null });
+          const pane = s.agentView(n)?.pane ?? null;
+          props.shell.open({ kind: "agent", name: n, pane, project: base?.project ?? s.currentProject() ?? null, machine: base?.machine ?? s.conn().machine ?? null });
         }}
       />
     </If>

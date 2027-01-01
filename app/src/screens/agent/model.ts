@@ -98,7 +98,7 @@ export const dividerText = (t: ToolItem): string => (t.output.find((l) => l.trim
 /** A transcript item and what to draw it as after density; null hides it. */
 export type Shown =
   | { kind: "user" | "assistant" | "divider" | "raw"; item: TranscriptItem; text: string }
-  | { kind: "system"; item: TranscriptItem; title: string; text: string }
+  | { kind: "system"; item: TranscriptItem; title: string; text: string; from?: string }
   | { kind: "tool"; item: ToolItem; tool: ToolKind; expanded: boolean; failed: boolean }
   | { kind: "status"; item: Extract<TranscriptItem, { type: "status" }> };
 
@@ -223,11 +223,139 @@ export function systemPrompt(text: string): { title: string; text: string } | nu
   m = /^\[jonggrang\][^\n]*?:/.exec(t);
   if (m) return { title: m[0].slice(12, -1).trim() || "jonggrang", text: rest(m[0]) };
   if (/^<system-reminder>/.test(t)) return { title: "System", text: t.replace(/<\/?system-reminder>/g, "").trim() };
+  const xml = harnessXml(t);
+  if (xml) return xml;
   if (/^▶ resume\b/.test(t)) return { title: "Resume", text: t.slice(1).trim() };
   if (/^Task [\w.-]+ \(.*\) passed its gate and awaits your review/s.test(t)) return { title: "Review request", text: t };
   if (/^You are [\w-]+, a \w+ (?:worker|lead|reviewer) in a jonggrang team/.test(t)) return { title: "Launch prompt", text: t };
   return null;
 }
+
+/**
+ * A block of harness/system XML the harness put in the user's turn (Claude Code's
+ * `<task-notification>`, `<command-name>`, `<local-command-stdout>` …): a system card, not a
+ * "You" bubble. The title is the first tag in words; the body its `<summary>` (with the status),
+ * else the text with the tags stripped.
+ */
+export function harnessXml(text: string): { title: string; text: string; from: string } | null {
+  const t = text.trim();
+  const open = /^<([a-z][\w-]*)(?:\s[^>]*)?>/i.exec(t);
+  const close = /<\/([a-z][\w-]*)>$/i.exec(t);
+  if (!open || !close) return null;
+  const tag = open[1];
+  const words = tag.replace(/[-_]+/g, " ");
+  const title = words[0].toUpperCase() + words.slice(1);
+  const inner = (name: string) => new RegExp(`<${name}>([\\s\\S]*?)</${name}>`, "i").exec(t)?.[1].trim() ?? null;
+  const summary = inner("summary");
+  const status = inner("status");
+  const body = summary
+    ? [summary, status && !summary.toLowerCase().includes(status.toLowerCase()) ? `(${status})` : null].filter(Boolean).join(" ")
+    : t
+        .replace(/<\/?[a-z][\w-]*(?:\s[^>]*)?>/gi, "\n")
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean)
+        .join("\n");
+  return { title, text: body, from: "system" };
+}
+
+// ------------------------------------------------------------------ markdown
+
+/** A run of inline text: plain, **bold**, or `code`. */
+export interface MdSpan {
+  text: string;
+  bold?: boolean;
+  code?: boolean;
+}
+
+/** A block of assistant markdown. */
+export type MdBlock =
+  | { type: "heading"; level: number; spans: MdSpan[] }
+  | { type: "para"; spans: MdSpan[] }
+  | { type: "list"; ordered: boolean; items: { marker: string; spans: MdSpan[] }[] }
+  | { type: "code"; lang: string | null; text: string };
+
+/** Inline markdown: `code` first (its text is literal), then **bold** / __bold__. */
+export function mdSpans(text: string): MdSpan[] {
+  const out: MdSpan[] = [];
+  const push = (sp: MdSpan) => {
+    if (!sp.text) return;
+    const last = out[out.length - 1];
+    if (last && !last.bold && !last.code && !sp.bold && !sp.code) last.text += sp.text;
+    else out.push(sp);
+  };
+  const parts = text.split(/(`[^`\n]+`)/);
+  for (const part of parts) {
+    if (/^`[^`\n]+`$/.test(part)) {
+      push({ text: part.slice(1, -1), code: true });
+      continue;
+    }
+    for (const b of part.split(/(\*\*[^*\n]+?\*\*|__[^_\n]+?__)/)) {
+      if (/^(\*\*|__).+\1$/.test(b)) push({ text: b.slice(2, -2), bold: true });
+      else push({ text: b });
+    }
+  }
+  return out;
+}
+
+const LIST_ITEM = /^(\s*)([-*+•]|\d{1,3}[.)])\s+(.*)$/;
+
+/** Assistant text as blocks: `#` headings, `-`/`1.` lists, ``` fences (mono), paragraphs. */
+export function markdownBlocks(text: string): MdBlock[] {
+  const out: MdBlock[] = [];
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  let para: string[] = [];
+  const flush = () => {
+    if (para.length) out.push({ type: "para", spans: mdSpans(para.join("\n")) });
+    para = [];
+  };
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const fence = /^\s*(```|~~~)\s*([\w+-]*)\s*$/.exec(line);
+    if (fence) {
+      flush();
+      const body: string[] = [];
+      i++;
+      while (i < lines.length && !new RegExp(`^\\s*${fence[1]}\\s*$`).test(lines[i])) body.push(lines[i++]);
+      out.push({ type: "code", lang: fence[2] || null, text: body.join("\n") });
+      continue;
+    }
+    const h = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
+    if (h) {
+      flush();
+      out.push({ type: "heading", level: h[1].length, spans: mdSpans(h[2]) });
+      continue;
+    }
+    const li = LIST_ITEM.exec(line);
+    if (li) {
+      flush();
+      const ordered = /\d/.test(li[2]);
+      const marker = ordered ? li[2].replace(")", ".") : "•";
+      const last = out[out.length - 1];
+      const item = { marker: li[1].length >= 2 && !ordered ? "◦" : marker, spans: mdSpans(li[3]) };
+      if (last && last.type === "list" && last.ordered === ordered) last.items.push(item);
+      else out.push({ type: "list", ordered, items: [item] });
+      continue;
+    }
+    if (!line.trim()) {
+      flush();
+      continue;
+    }
+    // A wrapped list item's continuation line joins that item.
+    const last = out[out.length - 1];
+    if (!para.length && last && last.type === "list" && /^\s{2,}\S/.test(line)) {
+      const it = last.items[last.items.length - 1];
+      it.spans = mdSpans(`${it.spans.map((x) => (x.code ? `\`${x.text}\`` : x.bold ? `**${x.text}**` : x.text)).join("")} ${line.trim()}`);
+      continue;
+    }
+    para.push(line);
+  }
+  flush();
+  return out;
+}
+
+/** The text has markdown worth rendering (else it is drawn as one plain paragraph). */
+export const hasMarkdown = (text: string): boolean => /(^|\n)\s*(#{1,6}\s|[-*+]\s|\d{1,3}[.)]\s|```|~~~)|`[^`\n]+`|\*\*[^*\n]+\*\*/.test(text);
 
 /** `@path` mentions in a draft, in order, without duplicates. */
 export function mentionsOf(draft: string): string[] {

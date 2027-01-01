@@ -346,3 +346,61 @@ fn permission_box_wrapped_option() {
     assert_eq!(n.options[1].label, "Yes, and don't ask again for jonggrang — Task Done commands in /tmp/scratch/rhproj");
     assert_eq!(n.options[2].label, "No");
 }
+
+#[test]
+fn permission_box_dotted_rules() {
+    let n = detect_needs_input(&fixture("claude-permission-bash-dotted.synthetic.screen.txt"), "claude")
+        .expect("permission box");
+    assert_eq!(n.kind, NeedsInputKind::Permission);
+    assert_eq!(n.title, "Bash command");
+    assert_eq!(n.command.as_deref(), Some("python3 hello.py && sleep 20 && echo done"));
+    assert_eq!(n.reason.as_deref(), Some("Run the hello script, wait 20 seconds, then print done"));
+    let keys: Vec<&str> = n.options.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys, ["1", "2", "3", "4"]);
+    assert!(n.options[3].label.starts_with("No, and tell Claude"));
+
+    // Without a title above the rules the approval note names the box.
+    let bare = "────────\n ╌╌╌╌╌╌╌╌\n   ls -la\n ╌╌╌╌╌╌╌╌\n This command requires approval\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n";
+    let n = detect_needs_input(bare, "claude").expect("bare box");
+    assert_eq!(n.title, "This command requires approval");
+    assert_eq!(n.command.as_deref(), Some("ls -la"));
+    assert_eq!(n.reason, None);
+}
+
+#[test]
+fn permission_box_mcp_tool() {
+    let n = detect_needs_input(&fixture("claude-permission-mcp.synthetic.screen.txt"), "claude")
+        .expect("mcp box");
+    assert_eq!(n.kind, NeedsInputKind::Permission);
+    assert_eq!(n.title, "Tool use");
+    assert_eq!(n.command.as_deref(), Some("jonggrang · task_done"));
+    assert_eq!(n.reason.as_deref(), Some("Finish a task: runs its gate command."));
+
+    let titled = "────────\n Tool use\n\n   jonggrang — Task Next Tool: (MCP)\n   Claim the next ready task.\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n";
+    let n = detect_needs_input(titled, "claude").expect("titled mcp box");
+    assert_eq!(n.command.as_deref(), Some("jonggrang · task_next"));
+}
+
+#[test]
+fn trust_folder_dialog() {
+    let n = detect_needs_input(&fixture("claude-trust-folder.synthetic.screen.txt"), "claude")
+        .expect("trust dialog");
+    assert_eq!(n.kind, NeedsInputKind::Question);
+    assert_eq!(n.title, "Trust this folder?");
+    assert_eq!(n.command.as_deref(), Some("/home/user/code/rhproj"));
+    assert_eq!(n.reason.as_deref(), Some("Claude Code'll be able to read, edit, and execute files here."));
+    let opts: Vec<(&str, &str)> = n.options.iter().map(|o| (o.key.as_str(), o.label.as_str())).collect();
+    assert_eq!(opts, [("enter", "No, exit"), ("down enter", "Yes, I trust this folder")]);
+    assert!(n.options[0].selected);
+    assert!(n.options.iter().all(|o| o.key.split(' ').all(is_valid_key)));
+    assert!(n.raw_box.starts_with("Accessing workspace:"));
+    assert!(n.raw_box.ends_with("Yes, I trust this folder"));
+
+    // The numbered variant answers with the digits.
+    let numbered = " Do you trust the files in this folder?\n\n /home/user/app\n\n ❯ 1. Yes, proceed\n   2. No, exit\n\n Enter to confirm · Esc to exit\n";
+    let n = detect_needs_input(numbered, "claude").expect("numbered trust");
+    assert_eq!(n.title, "Trust this folder?");
+    let keys: Vec<&str> = n.options.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys, ["1", "2"]);
+    assert_eq!(n.command.as_deref(), Some("/home/user/app"));
+}

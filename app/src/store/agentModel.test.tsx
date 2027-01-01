@@ -23,6 +23,7 @@ import {
   type Pane,
   type TranscriptItem,
 } from "./index";
+import { attentionCountOf as countOf, isTrustPrompt } from "./agentModel";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 20, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 20 };
 
@@ -540,4 +541,15 @@ test("countDiffFiles and ledgerSeconds", () => {
   expect(ledgerSeconds(12)).toBe(12);
   expect(ledgerSeconds("1970-01-01T00:00:10Z")).toBe(10);
   expect(ledgerSeconds(null)).toBe(null);
+});
+
+test("trust dialog: a parsed 'Trust this folder?' counts in the Inbox with its own verb", () => {
+  const trust = { kind: "question" as const, title: "Trust this folder?", question: "Trust this folder?", command: "/tmp/app", options: [{ key: "enter", label: "No, exit" }, { key: "down enter", label: "Yes, I trust this folder" }], raw_box: "" };
+  expect(isTrustPrompt(trust)).toBe(true);
+  expect(isTrustPrompt({ ...trust, title: "Question" })).toBe(false);
+  const view = { id: "a1", name: "lead", role: "lead", harness: "claude", pane: "w1:p1", task: null, state: "needs-you", states: ["needs-you"], busy: false, needsInput: trust, confirm: null, unseen: false, lastOutputAt: null, hostState: "idle", stateSince: null, contextTokens: null, contextBudget: null, activity: null } as unknown as AgentView;
+  const items = attentionItemsOf({ views: [view], tasks: [], reviewQueue: null, confirms: [], leaseRequests: [], now: 1 });
+  expect(items.map((x) => [x.kind, x.verb])).toEqual([["question", "asks to trust this folder"]]);
+  expect(countOf(items)).toBe(1);
+  expect(activityOf(view, null)).toBe("Trust this folder?");
 });

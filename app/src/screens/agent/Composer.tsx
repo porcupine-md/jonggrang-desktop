@@ -14,7 +14,7 @@ import { cleanup, effect, type InputRef, type JSX, signal, Text, untracked, View
 import { Button as BaseButton, Input } from "nsh/base";
 import type { QueuedPrompt, Store } from "../../store";
 import { ActionButton, errorText, Icon, IconButton, Label, Menu, type MenuEntry } from "../../ui";
-import { composerFocusRequest } from "../../shell/menu";
+import { composerFocusRequest, shortcutLabel } from "../../shell/menu";
 import { insertMention, kTokens, mentionQuery, mentionsOf, SLASH_COMMANDS, slashQuery } from "./model";
 import { leadingAgent, RecipientChip, RecipientMenu, recipientsOf, type RecipientOption } from "./Recipient";
 
@@ -329,7 +329,7 @@ export function Composer(props: ComposerProps) {
 
   const placeholder = () =>
     props.terminal && self()
-      ? `Message ${to()}…  Enter queues while busy · ⌘⏎ types straight into the terminal`
+      ? `Message ${to()}…  Enter queues while busy · ${shortcutLabel("mod+enter")} types straight into the terminal`
       : `Message ${to()}…`;
   const sendTip = () => (busy() ? "Queue ⏎" : "Send ⏎");
   const canSend = () => !!draft().trim() && !sending();

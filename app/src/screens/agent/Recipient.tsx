@@ -3,7 +3,7 @@
 // role · task, state pill, ⌘-number), "lead" first on the Board, type to
 // filter. The Board's empty box and its ⌘L dock (C4) use the same pieces.
 // Plain props: the Composer maps the store's agent views with recipientsOf.
-import { platform, signal, Text, View } from "nsh";
+import { keymap, platform, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import type { AgentView } from "../../store";
 import { HarnessIcon, Icon, KeyChip, StatePill, type PillState } from "../../ui";
@@ -102,6 +102,9 @@ export function RecipientMenu(props: RecipientMenuProps) {
   const id = () => props.testID ?? "recipient-menu";
   const query = signal("");
   const shown = () => filterRecipients(props.options, query());
+  // Esc closes it, also from the composer's input: a focused native input keeps Escape from its
+  // own onKeyDown, so the key is bound while the menu is mounted.
+  keymap.bind("escape", () => props.onClose(), { when: "always" });
   return (
     <View testID={id()} class="gap-0.5 rounded-lg border border-border bg-popover p-1">
       <Input
@@ -124,7 +127,10 @@ export function RecipientMenu(props: RecipientMenuProps) {
       <If when={shown().length === 0}>
         <Text testID={`${id()}-empty`} class="px-2 py-1 text-[12.5px] leading-[16px] text-muted-foreground">No agent matches</Text>
       </If>
-      <Each of={shown()}>
+      {/* Keyed by name: the options are rebuilt on every agent-view update (a live host ticks
+          several times a second), and rows keyed by object identity were remade under the
+          mouse, so they never kept a hover or finished a click (v5 real-host round). */}
+      <Each of={shown()} key={(o) => o.name}>
         {(o, i) => (
           <BaseButton
             testID={`${id()}-${o().name}`}

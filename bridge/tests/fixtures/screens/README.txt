@@ -19,3 +19,10 @@ Real captures, read-only through the operator's pane_read on a local host
 capture host ran with permission prompts on (all used bypass), so the
 permission box, a (y/n) prompt and a trailing question had no live sample.
 Replace them with real captures when one is available.
+
+  claude-permission-bash-dotted.synthetic.screen.txt  the newer Bash box (2.1.3xx): the command
+                              between dotted ╌ rules, "This command requires approval", 4 rows
+  claude-permission-mcp.synthetic.screen.txt          an MCP tool box ("Tool use", `… (MCP)`)
+  claude-trust-folder.synthetic.screen.txt            the "trust this folder" dialog as the real
+                              0.50 host drew it (transcribed from a screenshot): a cursor list
+                              without numbers

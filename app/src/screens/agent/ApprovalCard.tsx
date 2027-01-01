@@ -6,6 +6,7 @@
 import { type KeyEvent, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { InputOption, LeaseRequest, NeedsInput } from "../../store";
+import { isTrustPrompt } from "../../store/agentModel";
 import { ActionButton, HarnessIcon, Icon, Label } from "../../ui";
 
 /** An option as a button: short label, key hint, role. */
@@ -22,9 +23,10 @@ const isDeny = (o: InputOption) => /^no\b/i.test(o.label) || o.key.toLowerCase()
 export function answerButtons(n: NeedsInput): AnswerButton[] {
   const deny: AnswerButton[] = [];
   const rest: AnswerButton[] = [];
-  n.options.forEach((o) => {
+  n.options.forEach((o, i) => {
     const escHint = /\(esc\)/i.test(o.label) || o.key.toLowerCase() === "escape";
-    const hint = escHint ? "esc" : o.key;
+    // A cursor list's answer is several keys ("down enter"): its cap is the row number.
+    const hint = escHint ? "esc" : o.key.includes(" ") || o.key === "enter" ? String(i + 1) : o.key;
     if (isDeny(o)) {
       deny.push({ key: escHint ? "Escape" : o.key, label: n.kind === "permission" ? "Deny" : "No", hint, role: "deny" });
       return;
@@ -52,6 +54,15 @@ export function shortLabel(label: string, n: NeedsInput): string {
 const KeyHint = (props: { text: string; tone?: string }) => (
   <Text class={`rounded-[3px] px-1 font-mono text-[10px] leading-[14px] ${props.tone ?? "bg-raised text-muted-foreground"}`}>{props.text}</Text>
 );
+
+/** An MCP tool as the bridge names it ("jonggrang · task_done"): shown without a `$`. */
+export const isMcpCommand = (c: string | null | undefined): boolean => !!c && /^\S+ · \S+$/.test(c);
+
+/** The command line of the card: `$ cmd` for a shell command, the tool name for an MCP tool. */
+export function commandLine(n: NeedsInput): string {
+  if (n.kind === "permission" && n.command) return isMcpCommand(n.command) ? n.command : `$ ${n.command}`;
+  return n.command ?? n.question;
+}
 
 /** v5 §1.3 button looks: Deny red on red-bg, "Always …" ghost, the others outlined, Allow once amber. */
 export type AnswerStyle = "deny" | "ghost" | "outline" | "primary";
@@ -124,8 +135,13 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const raw = signal(false);
   const n = () => props.needs;
   const title = () =>
-    n().kind === "permission" ? `${props.agent} wants to run a command` : n().kind === "yes_no" ? `${props.agent} asks` : `${props.agent} asks you`;
-  const body = () => n().command ?? n().question;
+    isTrustPrompt(n())
+      ? `${props.agent} asks to trust this folder`
+      : n().kind === "permission"
+        ? `${props.agent} wants to ${isMcpCommand(n().command) ? "use a tool" : "run a command"}`
+        : n().kind === "yes_no"
+          ? `${props.agent} asks`
+          : `${props.agent} asks you`;
   const reason = () => [n().reason ?? (n().kind === "permission" ? n().question : null), props.cwd ? `cwd ${props.cwd}` : null].filter(Boolean).join(" · ");
   const onKeyDown = (e: KeyEvent) => {
     if (e.modifiers.platform || e.modifiers.control || e.modifiers.alt) return;
@@ -152,7 +168,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
         </BaseButton>
       </View>
       <View class="gap-1 rounded-md bg-background px-3 py-2">
-        <Text testID="approval-command" class="font-mono text-[13px] leading-[19px] text-strong">{n().kind === "permission" && n().command ? `$ ${n().command}` : body()}</Text>
+        <Text testID="approval-command" class="font-mono text-[13px] leading-[19px] text-strong">{commandLine(n())}</Text>
         <If when={reason()}>
           <Label testID="approval-reason" size="sm" tone="muted">{reason()}</Label>
         </If>

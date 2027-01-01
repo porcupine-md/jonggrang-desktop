@@ -71,6 +71,10 @@ export interface NeedsInput {
   raw_box: string;
 }
 
+/** Claude Code's "Trust this folder?" dialog (the bridge parses it as a question with that
+ * title; its keys may be several pane_keys names, e.g. "down enter"). */
+export const isTrustPrompt = (n: NeedsInput | null | undefined): boolean => n?.kind === "question" && n.title === "Trust this folder?";
+
 /** One parsed transcript block (the bridge's `Item`). */
 export type TranscriptItem =
   | { type: "user"; text: string }
@@ -287,7 +291,8 @@ export function attentionItemsOf(i: AttentionInput): AttentionItem[] {
 
   for (const v of i.views) {
     if (!v.needsInput) continue;
-    push({ id: `${v.needsInput.kind}:${v.name}`, section: "needs-you", kind: v.needsInput.kind, agent: v.name, pane: v.pane, task: v.task, needsInput: v.needsInput });
+    const verb = isTrustPrompt(v.needsInput) ? "asks to trust this folder" : undefined;
+    push({ id: `${v.needsInput.kind}:${v.name}`, section: "needs-you", kind: v.needsInput.kind, agent: v.name, pane: v.pane, task: v.task, needsInput: v.needsInput, verb });
   }
   for (const c of i.confirms) {
     const v = c.pane ? byPane.get(c.pane) : undefined;
@@ -653,7 +658,10 @@ export function pendingDep(task: TaskSummary | null, tasks: TaskSummary[]): stri
  * Null: the row says something from its state and role (an idle agent's old tool call is not news).
  */
 export function activityOf(v: Omit<AgentView, "activity">, pane: Pane | null, lastTool: string | null = null, tasks: TaskSummary[] = []): string | null {
-  if (v.needsInput) return v.needsInput.kind === "permission" ? `Wants to run ${v.needsInput.command ?? v.needsInput.title}` : v.needsInput.question || v.needsInput.title;
+  if (v.needsInput) {
+    if (isTrustPrompt(v.needsInput)) return "Trust this folder?";
+    return v.needsInput.kind === "permission" ? `Wants to run ${v.needsInput.command ?? v.needsInput.title}` : v.needsInput.question || v.needsInput.title;
+  }
   if (v.confirm) return `Waits for your confirm: ${v.confirm.tool}`;
   if (v.state === "failed" && v.task?.status === "review") return `Gate failed · ${v.task.id}`;
   if (v.task?.status === "waiting" || v.task?.status === "blocked") {
@@ -734,7 +742,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       let needs = parsed;
       if (hostState) {
         const open = hostState === "needs_input" && !!a.needs_input;
-        needs = open ? needsInputOfHost(a.needs_input as HostNeedsInput, parsed, pendingToolTarget(hostTx()[a.id]?.items)) : null;
+        // The trust dialog comes before Claude's hooks run: the host never reports it, the screen does.
+        needs = open ? needsInputOfHost(a.needs_input as HostNeedsInput, parsed, pendingToolTarget(hostTx()[a.id]?.items)) : isTrustPrompt(parsed) ? parsed : null;
       }
       const confirm = paneId ? (confirms.find((c) => c.pane === paneId) ?? null) : null;
       const appr = task ? q?.approvals.find((x) => x.task === task.id) : undefined;
@@ -1344,10 +1353,11 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       clock.set(Date.now());
       return "sent";
     },
-    /** Answers the agent's prompt with the exact key the CLI expects ("1", "2", "3", "y", "Escape"). */
+    /** Answers the agent's prompt with the exact key the CLI expects ("1", "2", "3", "y", "Escape");
+     * a cursor list's answer is several keys, space-separated ("down enter"). */
     async approve(agent: string, key: string): Promise<void> {
       const pane = paneFor(agent);
-      await host.paneKeys(pane, [key]);
+      await host.paneKeys(pane, key.split(" ").filter(Boolean));
       setNeeds(pane, null);
       markAnswered(agent);
       scheduleCheck(pane);

@@ -271,6 +271,11 @@ pub fn detect_needs_input(screen_text: &str, harness: &str) -> Option<NeedsInput
     let raw: Vec<&str> = screen_text.lines().collect();
     let lines: Vec<String> = raw.iter().map(|l| strip_borders(l)).collect();
     let end = footer_start(&lines);
+    if h == Harness::Claude || h == Harness::Other {
+        if let Some(n) = trust_dialog(&lines[..end]) {
+            return Some(n);
+        }
+    }
     if let Some(n) = option_box(&raw, &lines, end) {
         return Some(n);
     }
@@ -401,7 +406,9 @@ fn option_box(raw: &[&str], lines: &[String], end: usize) -> Option<NeedsInput> 
     let mut blanks = 0;
     while top > 0 && q_at - top < 16 {
         let t = lines[top - 1].trim();
-        if is_top_rule(raw[top - 1]) || t.starts_with("● ") || t.starts_with("❯ ") {
+        // Dotted rules frame the command inside the box (Claude Code 2.1.3xx): not its edge.
+        let edge = is_top_rule(raw[top - 1]) && !is_dotted_rule(t);
+        if edge || t.starts_with("● ") || t.starts_with("❯ ") {
             break;
         }
         if t.is_empty() {
@@ -414,20 +421,8 @@ fn option_box(raw: &[&str], lines: &[String], end: usize) -> Option<NeedsInput> 
         }
         top -= 1;
     }
-    let body: Vec<String> = lines[top..q_at]
-        .iter()
-        .map(|l| l.trim().to_string())
-        .filter(|t| !t.is_empty() && !is_rule(t))
-        .collect();
-    let (title, command, reason) = match body.split_first() {
-        None => (question.clone(), None, None),
-        Some((title, rest)) => {
-            let file = title.to_ascii_lowercase().contains("file");
-            let command = rest.first().cloned();
-            let reason = if file || rest.len() < 2 { None } else { Some(rest[1..].join(" ")) };
-            (title.clone(), command, reason)
-        }
-    };
+    let (title, command, reason) = box_body(&lines[top..q_at], &question);
+    let command = command.map(|c| mcp_tool(&c).unwrap_or(c));
     let permission = question.starts_with("Do you want")
         || opts.first().is_some_and(|(_, l, _)| l.starts_with("Yes"));
     let raw_box = dedent(&lines[top..last_opt]);
@@ -442,6 +437,149 @@ fn option_box(raw: &[&str], lines: &[String], end: usize) -> Option<NeedsInput> 
             .map(|(key, label, selected)| InputOption { key, label, selected })
             .collect(),
         raw_box,
+    })
+}
+
+const DOTTED_CHARS: &[char] = &['╌', '┄', '┈', '╍', '┅', '┉', '╴', '╶'];
+
+/// A dotted rule (`╌╌╌╌`): Claude Code draws them above and below the command of a permission box.
+fn is_dotted_rule(t: &str) -> bool {
+    let t = t.trim();
+    !t.is_empty()
+        && t.chars().all(|c| DOTTED_CHARS.contains(&c) || c == ' ')
+        && t.chars().filter(|c| DOTTED_CHARS.contains(c)).count() >= 3
+}
+
+/// Claude Code's line under the command of its newer permission box; never a title or reason.
+fn is_approval_note(t: &str) -> bool {
+    let l = t.trim().to_ascii_lowercase();
+    l.ends_with("requires approval") || l.ends_with("requires approval.")
+}
+
+/// A permission box's lines above its question as (title, command, reason).
+///
+/// Older Claude Code: `Bash command` / the command / its description. Newer: the command between
+/// two dotted rules, then `This command requires approval` (the title when nothing else names it).
+fn box_body(lines: &[String], question: &str) -> (String, Option<String>, Option<String>) {
+    let all: Vec<&str> = lines.iter().map(|l| l.trim()).filter(|t| !t.is_empty()).collect();
+    let note = all.iter().find(|t| is_approval_note(t)).map(|t| t.to_string());
+    let dotted: Vec<usize> = all.iter().enumerate().filter(|(_, t)| is_dotted_rule(t)).map(|(i, _)| i).collect();
+    let plain = |v: &[&str]| -> Vec<String> {
+        v.iter().filter(|t| !is_rule(t) && !is_dotted_rule(t) && !is_approval_note(t)).map(|t| t.to_string()).collect()
+    };
+    if let Some(&first) = dotted.first() {
+        let last = dotted.get(1).copied().unwrap_or(all.len());
+        let cmd = plain(&all[first + 1..last]);
+        let above = plain(&all[..first]);
+        let below = if last < all.len() { plain(&all[last + 1..]) } else { Vec::new() };
+        let mut above = above.into_iter();
+        let title = above.next().or(note).unwrap_or_else(|| question.to_string());
+        let rest: Vec<String> = above.chain(below).collect();
+        let command = (!cmd.is_empty()).then(|| cmd.join("\n"));
+        let reason = (!rest.is_empty()).then(|| rest.join(" "));
+        return (title, command, reason);
+    }
+    let body = plain(&all);
+    match body.split_first() {
+        None => (note.unwrap_or_else(|| question.to_string()), None, None),
+        Some((title, rest)) => {
+            let file = title.to_ascii_lowercase().contains("file");
+            let command = rest.first().cloned();
+            let reason = if file || rest.len() < 2 { None } else { Some(rest[1..].join(" ")) };
+            (title.clone(), command, reason)
+        }
+    }
+}
+
+/// An MCP tool line as `server · tool`: `jonggrang - task_done(id: "x") (MCP)` and
+/// `jonggrang — Task Done Tool: (MCP)` both give `jonggrang · task_done`; None when not MCP.
+fn mcp_tool(cmd: &str) -> Option<String> {
+    let s = cmd.trim().strip_suffix("(MCP)")?.trim_end();
+    let (server, tool) = [" - ", " — ", " – "].iter().find_map(|sep| s.split_once(sep))?;
+    let tool = tool.split('(').next().unwrap_or(tool).trim();
+    let tool = tool.trim_end_matches(':').trim_end();
+    let tool = tool.strip_suffix(" Tool").unwrap_or(tool).trim();
+    if server.trim().is_empty() || tool.is_empty() {
+        return None;
+    }
+    let tool = tool.split_whitespace().collect::<Vec<_>>().join("_").to_lowercase();
+    Some(format!("{} · {tool}", server.trim()))
+}
+
+/// Claude Code's "Trust this folder?" dialog (before its first prompt): a `question` titled
+/// `Trust this folder?` whose command is the folder. Options are numbered (`1. Yes, I trust
+/// this folder`, keys `1`/`2`) or a cursor list (`❯ No, exit` / `Yes, I trust this folder`,
+/// keys like `down enter`: space-separated pane_keys names, from the `❯` row).
+fn trust_dialog(lines: &[String]) -> Option<NeedsInput> {
+    let from = lines.len().saturating_sub(40);
+    let region = &lines[from..];
+    let low = |t: &str| t.to_ascii_lowercase();
+    let marker = region.iter().position(|l| {
+        let l = low(l);
+        l.contains("trust this folder") || l.contains("trust the files in this folder") || l.contains("one you trust")
+    })?;
+    // The option rows: the last run of `Yes …` / `No …` rows (numbered or not).
+    let row = |t: &str| -> Option<(Option<String>, String, bool)> {
+        if let Some((k, l, sel)) = parse_option(t) {
+            return Some((Some(k), l, sel));
+        }
+        let mut t = t.trim();
+        let mut sel = false;
+        if let Some(c) = t.chars().next() {
+            if OPTION_MARKERS.contains(&c) {
+                sel = true;
+                t = t[c.len_utf8()..].trim_start();
+            }
+        }
+        (t.starts_with("Yes") || t.starts_with("No,") || t == "No").then(|| (None, t.to_string(), sel))
+    };
+    let mut end = region.len();
+    while end > 0 && (region[end - 1].trim().is_empty() || is_hint(&region[end - 1]) || is_rule(&region[end - 1])) {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && row(&region[start - 1]).is_some() {
+        start -= 1;
+    }
+    let rows: Vec<(Option<String>, String, bool)> = region[start..end].iter().filter_map(|l| row(l)).collect();
+    if rows.len() < 2 || marker >= start || !rows.iter().any(|(_, l, _)| low(l).contains("trust") || low(l).starts_with("yes")) {
+        return None;
+    }
+    let cursor = rows.iter().position(|(_, _, s)| *s).unwrap_or(0);
+    let options = rows
+        .iter()
+        .enumerate()
+        .map(|(i, (k, label, sel))| {
+            let key = k.clone().unwrap_or_else(|| {
+                let step = if i > cursor { "down" } else { "up" };
+                let n = i.abs_diff(cursor);
+                let mut keys = vec![step; n];
+                keys.push("enter");
+                keys.join(" ")
+            });
+            InputOption { key, label: label.clone(), selected: *sel }
+        })
+        .collect();
+    let body: Vec<&str> = region[..start].iter().map(|l| l.trim()).filter(|t| !t.is_empty() && !is_rule(t)).collect();
+    let top = body.iter().rposition(|t| {
+        let l = low(t);
+        l.starts_with("accessing workspace") || l.starts_with("trust this folder") || l.starts_with("do you trust")
+    });
+    let body = &body[top.unwrap_or(body.len().saturating_sub(8))..];
+    let folder = body
+        .iter()
+        .find(|t| (t.starts_with('/') || t.starts_with("~/") || t.starts_with("C:\\")) && !t.contains(' '))
+        .map(|t| t.to_string());
+    let reason = body.iter().find(|t| low(t).contains("able to read")).map(|t| t.to_string());
+    let raw_start = body.first().and_then(|b| region[..start].iter().rposition(|l| l.trim() == *b)).unwrap_or(start);
+    Some(NeedsInput {
+        kind: NeedsInputKind::Question,
+        title: "Trust this folder?".into(),
+        question: "Trust this folder?".into(),
+        command: folder,
+        reason,
+        options,
+        raw_box: dedent(&region[raw_start..end]),
     })
 }
 
