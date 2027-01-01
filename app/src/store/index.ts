@@ -9,6 +9,7 @@
 // Tests build their own: `createStore(new MockBackend(), {...})`.
 
 import { mockRequested, nativeBackend, type Backend } from "./backend";
+import { countingBackend, maybeStartDiag } from "./diag";
 import { MockBackend } from "./mock";
 import { createStore, type Store, type StoreOptions } from "./store";
 
@@ -94,8 +95,9 @@ export function defaultBackend(): Backend {
 /** The app-wide store, created and started on first use. */
 export function useStore(): Store {
   if (!shared) {
-    shared = createStore(defaultBackend(), { agentNamesKey: AGENT_NAMES_KEY });
+    shared = createStore(countingBackend(defaultBackend()), { agentNamesKey: AGENT_NAMES_KEY });
     shared.start();
+    maybeStartDiag(shared);
   }
   return shared;
 }

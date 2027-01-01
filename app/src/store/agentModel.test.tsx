@@ -901,3 +901,20 @@ test("perf C2: a new needs_input is parsed at once, not after quietMs", async ()
   await until(() => screens() > n, 1500);
   store.stop();
 });
+
+test("a pane that goes away takes the model's per-pane caches with it (team restart leak, stable-robustness)", async () => {
+  const { mock, store } = await v4();
+  const stop = store.watchTranscript("worker-3");
+  await until(() => store.transcript("worker-3").length > 0);
+  const pane = store.agentView("worker-3")!.pane!;
+  expect(store.diagSizes()["model.transcripts"]).toBeGreaterThan(0);
+  const before = store.diagSizes();
+  await mock.paneClose(pane);
+  await store.refreshAll();
+  await until(() => !store.panes().some((p) => p.id === pane));
+  await until(() => store.diagSizes()["model.transcripts"] < before["model.transcripts"]);
+  expect(Object.keys(store.needsInputByPane())).not.toContain(pane);
+  expect(Object.keys(store.lastOutput())).not.toContain(pane);
+  stop();
+  store.stop();
+});

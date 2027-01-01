@@ -226,7 +226,7 @@ export function Shell(props: ShellProps) {
   };
   props.onNav?.(nav);
 
-  effect(() => nav.replaces.set(single()));
+  nav.setReplaces(single);
   // Notifications skip the agent the user is looking at (v4 store).
   effect(() => {
     const sel = nav.selection();

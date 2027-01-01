@@ -152,6 +152,16 @@ export const EVENT_KINDS = ["task", "review", "agent", "lease", "workspace", "ta
 /** True for a host before 0.48 refusing a 0.48 tool (hide the feature, do not show the error). */
 export const isUnsupported = (e: unknown) => message(e).startsWith("unsupported:");
 
+/** The error of a call cut off because this app closed its own connection (a reconnect, a
+ * session switch, quitting): jg-bridge's stdio transport says "closed by this client". */
+export const isSelfClosed = (e: unknown) => message(e).includes("closed by this client");
+
+/** Errors that mean the connection itself went away (the SDK's Closed, Unreachable, HostStopped
+ * and ModeChanged texts) or is not up (the native core's "offline: …", "not online (…)", "not
+ * connected"), not one call failing: the connection banner shows these. */
+export const isConnectionLost = (e: unknown) =>
+  /^(connection closed|host unreachable|the host's tunnel daemon stopped|mode changed by the host|offline: |not online \(|not connected$)/.test(message(e));
+
 /** Agent statuses that mark a pane unread when it is not visible. */
 export const UNREAD_STATUSES = ["done", "error", "blocked"];
 
@@ -300,10 +310,15 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   const liveAdded = new Set<string>();
   const liveResolved = new Set<string>();
 
-  function fail(e: unknown): void {
+  /** An error for the toast. `user`: from an action the user started (act). A lost connection is
+   * the reconnect banner's to show, never a toast from background work (a transcript or queue read
+   * in flight when the operator child ends), and one this app closed itself ("closed by this
+   * client": a reconnect, a session switch) never toasts at all. */
+  function fail(e: unknown, user = false): void {
     // project_ambiguous is the host asking which project: the app scopes the next call, the user has
     // nothing to act on (first run, a repeated name). Never a toast.
     if (isProjectAmbiguous(e)) return background(e);
+    if (isSelfClosed(e) || (!user && isConnectionLost(e))) return background(e);
     batch(() => {
       lastRetry.set(null);
       lastError.set(message(e));
@@ -1312,7 +1327,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   async function act<T>(name: string, fn: () => Promise<T>, explained?: (e: unknown) => boolean): Promise<T> {
     if (!canAct()) {
       const e = new Error(online() ? "read-only: actions are disabled" : "not connected");
-      fail(e);
+      fail(e, true);
       throw e;
     }
     pending.set([...pending(), name]);
@@ -1320,7 +1335,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       return await fn();
     } catch (e) {
       if (explained?.(e)) throw e;
-      fail(e);
+      fail(e, true);
       if (lastError() === message(e)) lastRetry.set(() => act(name, fn, explained));
       throw e;
     } finally {
@@ -1942,10 +1957,27 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     opt.model,
   );
   afterSnapshot = () => model.checkAll();
-  const { startModel, stopModel, clearModel, ...modelApi } = model;
+  const { startModel, stopModel, clearModel, diagSizes: modelSizes, ...modelApi } = model;
   return {
     ...store,
     ...modelApi,
+    /** Entry counts of the store's and the model's caches (diag.ts logs them during a soak). */
+    diagSizes(): Record<string, number> {
+      let paneChars = 0;
+      for (const t of Object.values(paneText())) paneChars += t.length;
+      return {
+        "store.recent": recent.length,
+        "store.listeners": listeners.size,
+        "store.watched": watched.size,
+        "store.paneText": Object.keys(paneText()).length,
+        "store.paneTextChars": paneChars,
+        "store.pending": pending().length,
+        "store.panes": panes().length,
+        "store.projectTeams": Object.keys(projectTeams()).length,
+        "store.taskLedger": Object.keys(taskLedger()).length,
+        ...modelSizes(),
+      };
+    },
     start(): void {
       store.start();
       startModel();

@@ -153,6 +153,38 @@ test("onEvents: listeners see batches before the store applies them, late ones g
   store.stop();
 });
 
+test("a lost connection never toasts from background work; one this app closed never toasts (stable-robustness)", async () => {
+  const { mock, store } = await connected();
+  let throwing: string | null = null;
+  store.onEvents(() => {
+    if (throwing) throw new Error(throwing);
+  }, { replay: false });
+  // Background work (a listener, a transcript read) cut off by the operator child ending: banner, not toast.
+  for (const text of [
+    "connection closed: [exited] the operator server of this computer ended (killed by signal 9)",
+    "host unreachable: [unreachable] this computer did not answer within 30s",
+    "offline: connection closed: the operator server ended",
+    "not online (connecting)",
+  ]) {
+    throwing = text;
+    mock.emit({ type: "tab", action: "focused", tab: "w1:t2" });
+    await until(() => store.backgroundError()?.text === text);
+    expect(store.lastError()).toBe(null);
+  }
+  throwing = null;
+  // An action the user took when the child died: it did fail, so it toasts.
+  mock.failures.paneFocus = "connection closed: [exited] the operator server of this computer ended (exit code 1)";
+  await expect(store.paneFocus("w1:p1")).rejects.toThrow("exited");
+  expect(store.lastError()).toContain("exited");
+  store.clearError();
+  // Cut off by this app's own close (a reconnect, a session switch, the first-run probe): never a toast.
+  mock.failures.paneFocus = "connection closed: closed by this client";
+  await expect(store.paneFocus("w1:p1")).rejects.toThrow("closed by this client");
+  expect(store.lastError()).toBe(null);
+  expect(store.backgroundError()!.text).toContain("closed by this client");
+  store.stop();
+});
+
 test("pane poller reads watched panes, faster when visible", async () => {
   const { mock, store } = await connected();
   const stopA = store.watchPane("w1:p1");

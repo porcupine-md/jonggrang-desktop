@@ -59,8 +59,8 @@ export function createNav(initial: NavItem) {
   });
 
   /** Back / Forward show their item the way opens do: in place when the shell replaces. */
-  const replaces = signal(false);
-  const backMode = (): NavMode => (replaces() ? "replace" : "preview");
+  let replacesWhen: () => boolean = () => false;
+  const backMode = (): NavMode => (replacesWhen() ? "replace" : "preview");
   const update = (id: string, fn: (t: TabState) => TabState) => tabs.set(tabs().map((t) => (t.id === id ? fn(t) : t)));
 
   /** Shows `item` without touching history. */
@@ -235,8 +235,11 @@ export function createNav(initial: NavItem) {
       const t = activeTab();
       if (t) update(t.id, (x) => ({ ...x, focus: i }));
     },
-    /** v4 desktop: Back/Forward replace the view in place (set by the shell per layout). */
-    replaces,
+    /** v4 desktop: Back/Forward replace the view in place while `when()` holds (the shell passes
+     * its layout test; read at each Back/Forward, so no effect has to copy it into a signal). */
+    setReplaces: (when: () => boolean) => {
+      replacesWhen = when;
+    },
     toggleSidebar: () => sidebarOpen.set(!sidebarOpen()),
     toggleInspector: () => inspectorOpen.set(!inspectorOpen()),
   };

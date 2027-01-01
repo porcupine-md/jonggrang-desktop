@@ -1740,7 +1740,60 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     }
   }
 
+  /** Forgets per-pane state of panes not in `live`. */
+  function prunePanes(live: Set<string>): void {
+    for (const m of [rawOutput, transcripts, answeredBox, quietTimers]) {
+      for (const k of [...m.keys()]) {
+        if (live.has(k)) continue;
+        if (m === quietTimers) clearTimeout(quietTimers.get(k));
+        m.delete(k);
+      }
+    }
+    const keep = <T,>(r: Record<string, T>): Record<string, T> | null => {
+      const stale = Object.keys(r).filter((k) => !live.has(k));
+      if (stale.length === 0) return null;
+      const next = { ...r };
+      for (const k of stale) delete next[k];
+      return next;
+    };
+    batch(() => {
+      const lo = keep(lastOutput());
+      if (lo) lastOutput.set(lo);
+      const sb = keep(scrollback());
+      if (sb) scrollback.set(sb);
+      const ni = keep(needsInput());
+      if (ni) needsInput.set(ni);
+    });
+  }
+
   return {
+    /** Entry counts of the model's caches and timers (the soak diagnostics, diag.ts): numbers that
+     * must stay flat while the team does. */
+    diagSizes(): Record<string, number> {
+      const n = (r: Record<string, unknown>) => Object.keys(r).length;
+      let txItems = 0;
+      for (const t of Object.values(hostTx())) txItems += t.items.length;
+      let sbChars = 0;
+      for (const t of Object.values(scrollback())) sbChars += t.length;
+      return {
+        "model.rawOutput": rawOutput.size,
+        "model.transcripts": transcripts.size,
+        "model.hostTx": n(hostTx()),
+        "model.hostTxItems": txItems,
+        "model.scrollback": n(scrollback()),
+        "model.scrollbackChars": sbChars,
+        "model.lastOutput": n(lastOutput()),
+        "model.needsInput": n(needsInput()),
+        "model.firstSeen": n(firstSeen()),
+        "model.questionSeen": questionSeen.size,
+        "model.quietTimers": quietTimers.size,
+        "model.answeredBox": answeredBox.size,
+        "model.txWatchers": txWatchers.size,
+        "model.sbWatchers": sbWatchers.size,
+        "model.actCursor": actCursor.size,
+        "model.prevViews": prevViews.size,
+      };
+    },
     // signals
     lastOutput,
     needsInputByPane: needsInput,
@@ -1957,8 +2010,11 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       for (const t of quietTimers.values()) clearTimeout(t);
       quietTimers.clear();
     },
-    /** Parses every agent pane once (after a snapshot). */
+    /** Parses every agent pane once (after a snapshot), and drops what the model keeps for panes
+     * that are gone (a team restart gives every agent a new pane: without this each restart left
+     * the old panes' scrollback and transcript caches behind until a disconnect). */
     checkAll(): void {
+      prunePanes(new Set(host.panes().map((p) => p.id)));
       for (const p of agentPaneIds()) scheduleCheck(p, 0);
       if (hostQueueOn()) void refreshHostQueue();
       for (const id of txWatchers.keys()) void fetchTranscript(id);
