@@ -36,6 +36,8 @@ import {
   openDeps,
   PAGE,
   pageOf,
+  PLANNING_DONE_MS,
+  planningLeft,
   REVIEW_NOTE,
   statusCounts,
   STATUS_FILTERS,
@@ -91,8 +93,23 @@ export function KanbanBoard(props: KanbanProps) {
     showOlder: showOlder(),
   });
   // Ongoing | Done | All (list and kanban), remembered per project; until the user picks one,
-  // Ongoing while anything is in flight, else All.
-  const status = () => effectiveStatus(boardStatusFor(project()), tasks());
+  // Ongoing while anything is in flight, else All. BB-18: that default is read once per project,
+  // when its tasks first load; tasks arriving later (the lead's first ones) never switch it.
+  const autoStatus = signal<{ project: string; status: BoardStatus } | null>(null);
+  effect(() => {
+    const p = project();
+    if (!store.statusLoaded()) return;
+    const list = tasks();
+    untracked(() => {
+      if (autoStatus()?.project !== p) autoStatus.set({ project: p, status: effectiveStatus(null, list) });
+    });
+  });
+  const status = (): BoardStatus => {
+    const picked = boardStatusFor(project());
+    if (picked) return picked;
+    const a = autoStatus();
+    return a && a.project === project() ? a.status : effectiveStatus(null, tasks());
+  };
   const setStatus = (s: BoardStatus) => void setBoardStatus(untracked(project), s);
   const cards = () => cardsOf(input());
   const counts = () => statusCounts(cards());
@@ -212,14 +229,17 @@ export function KanbanBoard(props: KanbanProps) {
         active={filter().mine}
         onPress={() => setFilter({ mine: !filter().mine })}
       />
-      <If when={view() === "list"}>
-        <Menu
-          testID="board-sort"
-          trigger={<IconButton testID="board-sort-button" icon="chevrons-up-down" label={`Sort: ${LIST_SORTS.find((x) => x.id === listSort())!.label.toLowerCase()}`} active={listSort() !== "state"} />}
-          items={LIST_SORTS.map((x) => ({ id: x.id, label: x.label, checked: listSort() === x.id }))}
-          onSelect={(id) => listSort.set(id as ListSort)}
-        />
-      </If>
+      {/* BB-21: the sort button's slot is kept in Kanban too, so switching views never shifts the toolbar. */}
+      <View testID="board-sort-slot" class="h-[22px] w-[22px] shrink-0">
+        <If when={view() === "list"}>
+          <Menu
+            testID="board-sort"
+            trigger={<IconButton testID="board-sort-button" icon="chevrons-up-down" label={`Sort: ${LIST_SORTS.find((x) => x.id === listSort())!.label.toLowerCase()}`} active={listSort() !== "state"} />}
+            items={LIST_SORTS.map((x) => ({ id: x.id, label: x.label, checked: listSort() === x.id }))}
+            onSelect={(id) => listSort.set(id as ListSort)}
+          />
+        </If>
+      </View>
       <If when={store.canAct()}>
         <ActionButton testID="board-add-task" label="New task" icon="plus" keyHint="N" kind="primary" size="sm" onPress={() => run(A.addTask(store))} />
       </If>
@@ -282,11 +302,14 @@ export function KanbanBoard(props: KanbanProps) {
         <Each of={openDeps(c().task, tasks())}>
           {(d) => <Label size="sm" tone="faint">{`↳ after ${d()}`}</Label>}
         </Each>
-        {/* The name shrinks (ellipsis) so the meta ("1 file", a commit) never clips at the card edge. */}
-        <View testID={`board-card-${id()}-foot`} class="min-w-0 flex-row items-center gap-1.5">
+        {/* BB-19: the chips (Needs you, the meta) wrap to a second row before the name truncates; the
+            name shrinks (ellipsis) only when it alone is wider than the card. */}
+        <View testID={`board-card-${id()}-foot`} class="min-w-0 flex-row flex-wrap items-center gap-x-1.5 gap-y-1">
           <If when={c().task.assignee} else={<Label size="sm" tone="faint">unassigned</Label>}>
-            <HarnessIcon harness={c().assignee?.harness || undefined} name={store.agentName(c().task.assignee!)} size={16} />
-            <Label testID={`board-card-${id()}-assignee`} size="sm" tone="muted" class="min-w-0 shrink" truncate>{store.agentName(c().task.assignee!)}</Label>
+            <View testID={`board-card-${id()}-who`} class="min-w-0 max-w-full flex-row items-center gap-1.5">
+              <HarnessIcon harness={c().assignee?.harness || undefined} name={store.agentName(c().task.assignee!)} size={16} />
+              <Label testID={`board-card-${id()}-assignee`} size="sm" tone="muted" class="min-w-0 shrink" truncate>{store.agentName(c().task.assignee!)}</Label>
+            </View>
             <CardStatus testID={`board-card-${id()}-status`} state={c().state} />
           </If>
           <View class="min-w-0 flex-1" />
@@ -315,16 +338,48 @@ export function KanbanBoard(props: KanbanProps) {
   const tasksSoFar = () => Math.max(0, liveTaskCount() - (goalNow()?.tasksBefore ?? 0));
   const leadHeld = () => !!goalNow()?.held && !!leadQueued();
   const leadNeedsYou = () => leadNow()?.state === "needs-you";
-  // The line goes once the lead has made tasks and stayed idle PLANNING_DONE_MS (a quiet moment
-  // between tool calls does not end it), or after PLANNING_MAX_MS whatever happens.
+  // BB-06: the line goes once the lead has made tasks and stayed idle PLANNING_DONE_MS (a quiet
+  // moment between tool calls does not end it), or added no task for PLANNING_QUIET_MS, or after
+  // PLANNING_MAX_MS whatever happens (kanbanModel.planningLeft). The idle and last-task times are
+  // kept as absolute times: the lead's view changes on every poll, and restarting a relative
+  // timer there kept the line up forever.
+  const leadIdle = (): boolean | null => {
+    const v = leadNow();
+    if (!v) return null;
+    return !v.busy && v.state !== "working" && v.state !== "needs-you";
+  };
+  const idleSince = signal<number | null>(null);
+  const lastTaskAt = signal<number | null>(null);
+  // The first reading of the lead since the board opened: idle then, long after the goal (the
+  // user opens the board later), ends the line at once.
+  let firstReading = true;
+  effect(() => {
+    const idle = leadIdle();
+    untracked(() => {
+      if (idle === null) return;
+      const first = firstReading;
+      firstReading = false;
+      if (!idle) idleSince.set(null);
+      else if (idleSince() == null) {
+        const g = goalNow();
+        const late = first && !!g && Date.now() - g.at > PLANNING_DONE_MS;
+        idleSince.set(late ? Date.now() - PLANNING_DONE_MS : Date.now());
+      }
+    });
+  });
+  // tasks() changes on every poll: only a higher count is a new task.
+  let seenTasks = 0;
+  effect(() => {
+    const n = tasksSoFar();
+    if (n > seenTasks) untracked(() => lastTaskAt.set(Date.now()));
+    seenTasks = n;
+  });
   effect(() => {
     const g = goalNow();
     if (!g) return;
-    const v = leadNow();
-    const idle = tasksSoFar() > 0 && !leadHeld() && !v?.busy && v?.state !== "working" && v?.state !== "needs-you";
+    const left = planningLeft({ now: Date.now(), goalAt: g.at, tasksSoFar: tasksSoFar(), held: leadHeld(), idleSince: idleSince(), lastTaskAt: lastTaskAt() });
     const p = untracked(project);
-    const left = g.at + PLANNING_MAX_MS - Date.now();
-    const timer = setTimeout(() => setGoalSent(p, null), idle ? Math.min(PLANNING_DONE_MS, Math.max(0, left)) : Math.max(0, left));
+    const timer = setTimeout(() => setGoalSent(p, null), left);
     return () => clearTimeout(timer);
   });
   const planningLine = (testID: string) => (
@@ -621,16 +676,21 @@ export function KanbanBoard(props: KanbanProps) {
     else if (m.startsWith("sort-")) sortBy.set({ ...sortBy(), [col]: m.slice(5) as SortBy });
   };
 
-  // 218pt columns: five of them with gap-3 and px-4 fit the 1176pt board of a 1440pt window.
+  // BB-20: columns share the board's width (176–260pt each), so five fit a 1280pt window; below
+  // 5 × 176pt the row scrolls sideways, and a fade at the right edge says there is more.
+  const rowWidth = signal(0);
+  /** The columns need more than the board is wide: the fade and chevron at the right edge show. */
+  const overflows = () => rowWidth() > 0 && rowWidth() < columns().length * COLUMN_MIN + (columns().length - 1) * 12 + 32;
   const columnsRow = (empty: boolean) => (
-    <Scroll testID="board-columns" horizontal class={empty ? "" : "flex-1"} contentClass="flex-row gap-3 px-4 pt-3" {...boardHover.hoverProps}>
+    <View class={empty ? "" : "flex-1"} onLayout={(e) => rowWidth.set(e.bounds.size.width)}>
+    <Scroll testID="board-columns" horizontal class={empty ? "" : "flex-1"} contentClass="min-w-full flex-row gap-3 px-4 pt-3" {...boardHover.hoverProps}>
       <Each of={columns()} key={(c) => c.spec.id}>
         {(col) => {
           const held = heldList(() => sortCards(col().cards, sortBy()[col().spec.id] ?? "board"), (c) => c.task.id, boardHover.over);
           // v6-PERF C7: the first PAGE cards, then "Show N more" (keyed, so a new task adds one card).
           const page = () => pageOf(held(), !!showMore()[col().spec.id]);
           return (
-          <View testID={`board-col-${col().spec.id}`} class="w-[218px] shrink-0 flex-col gap-2">
+          <View testID={`board-col-${col().spec.id}`} class="min-w-[176px] max-w-[260px] flex-1 basis-0 shrink-0 flex-col gap-2">
             <View class="h-6 flex-row items-center gap-2 px-1">
               <View class={`h-[7px] w-[7px] rounded-full ${col().spec.dot}`} />
               <Label tone="strong" medium>{col().spec.title}</Label>
@@ -690,6 +750,12 @@ export function KanbanBoard(props: KanbanProps) {
         }}
       </Each>
     </Scroll>
+    <If when={overflows()}>
+      <View testID="board-columns-more" style={{ pointerEvents: "none" }} class="absolute bottom-0 right-0 top-0 w-7 items-center justify-center bg-background/80">
+        <Icon name="chevron" size={14} tone="muted" />
+      </View>
+    </If>
+    </View>
   );
 
   // ------------------------------------------------------------ list view
@@ -797,10 +863,9 @@ export function KanbanBoard(props: KanbanProps) {
   );
 }
 
-/** The planning line goes once the lead has made tasks and stayed idle this long (ms). */
-export const PLANNING_DONE_MS = 20_000;
-/** It never outlives this (ms). */
-export const PLANNING_MAX_MS = 30 * 60_000;
+export { PLANNING_DONE_MS, PLANNING_MAX_MS, PLANNING_QUIET_MS } from "./kanbanModel";
+/** A Kanban column's narrowest width (pt, BB-20): five of them fit a 1280pt window. */
+const COLUMN_MIN = 176;
 
 /** A draft in store/drafts.ts under `key` (it follows the project), read and set like a signal. */
 function storedDraft(key: () => string) {

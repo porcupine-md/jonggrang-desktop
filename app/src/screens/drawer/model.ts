@@ -1,7 +1,8 @@
 // Task drawer model (design/v4-SPEC.md §3.4): pure functions the drawer and its
 // tests share. The unified diff parser, the review comment batch, gate log
 // highlighting, the state pill, the check strip and the activity lines.
-import type { Approval, JgEvent, TaskDetail, TaskSummary } from "../../store";
+import type { Approval, JgEvent, TaskDetail, TaskSummary, TranscriptItem } from "../../store";
+import { toolVerb } from "../agent/model";
 
 export type DrawerTab = "overview" | "conversation" | "changes" | "gate" | "activity";
 
@@ -168,6 +169,53 @@ export function gateLines(text: string): GateLine[] {
     .map((t) => ({ text: t, fail: FAIL_LINE.test(t) && !/\b0 failed\b/i.test(t) && !/^\s*(PASS|ok)\b/.test(t) }));
 }
 
+/**
+ * What the Gate log tab says when `gate_log` has nothing (BB-14): never the raw host error.
+ * A passed or pending gate has no log to keep; an older host has no `gate_log` at all.
+ */
+export function gateEmptyText(error: string | null | undefined, status: string | null | undefined, gatePassed?: boolean | null): string {
+  const e = error ?? "";
+  if (/unsupported|unknown (variant|method|tool)/i.test(e)) return "This host does not serve gate logs (jonggrang 0.49 or later does).";
+  if (!e || /no gate log|not found/i.test(e)) {
+    if (gatePassed || status === "done" || status === "approval") return "The gate passed. The host keeps no log for this run.";
+    if (status === "review") return "The gate failed, but the host kept no log for it.";
+    return "The gate has not run yet. Its output shows here after task_done.";
+  }
+  return `The gate log could not be read: ${e}`;
+}
+
+// ---------------------------------------------------------------- conversation slice
+
+const isTool = (it: TranscriptItem): it is Extract<TranscriptItem, { type: "tool" }> => it.type === "tool";
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * The part of the assignee's session about `task` (BB-15): from the task_next that claimed it (or
+ * a `▶ resume <task>` prompt) to the task_done after its last claim, inclusive. `found` false:
+ * the claim is not in the scrollback (an older session), and `items` is the whole transcript.
+ */
+export function taskConversation(items: readonly TranscriptItem[], task: string): { items: TranscriptItem[]; found: boolean } {
+  const claimRe = new RegExp(`\\bClaimed task\\s+${escapeRe(task)}(?![\\w-])`);
+  const resumeRe = new RegExp(`^\\s*▶ resume ${escapeRe(task)}(?![\\w-])`);
+  const verb = (it: TranscriptItem | undefined) => (it && isTool(it) ? toolVerb(it) : null);
+  const claims: number[] = [];
+  items.forEach((it, i) => {
+    if (isTool(it) && verb(it) === "task_next" && it.output.some((l) => claimRe.test(l))) claims.push(i);
+    else if (it.type === "user" && resumeRe.test(it.text)) claims.push(i);
+  });
+  if (!claims.length) return { items: [...items], found: false };
+  const from = claims[0];
+  let to = items.length - 1;
+  for (let i = claims[claims.length - 1] + 1; i < items.length; i++) {
+    if (verb(items[i]) !== "task_done") continue;
+    to = i;
+    // The assistant's wrap-up right after task_done belongs to the task too.
+    while (to + 1 < items.length && items[to + 1].type !== "user" && verb(items[to + 1]) !== "task_next") to++;
+    break;
+  }
+  return { items: items.slice(from, to + 1), found: true };
+}
+
 // ---------------------------------------------------------------- state pill
 
 export type DrawerPillTone = "amber" | "red" | "blue" | "violet" | "green" | "neutral";
@@ -312,6 +360,27 @@ export function activityLines(task: string, batches: readonly { at: number; even
     }
   }
   return out;
+}
+
+/**
+ * The task's history the host keeps (BB-16), for a task that moved before the app connected (or
+ * before a reconnect): its claim, its last gate and its commit, from task_get / team_status /
+ * events_history. Lines at or after `before` (the first live event) are left out: the live
+ * events tell those.
+ */
+export function historyLines(
+  meta: { claimedAt: number | null; claimedBy: string | null; doneAt: number | null; commit: string | null },
+  gate: { passed: boolean; at?: number | null; summary?: string | null } | null | undefined,
+  before: number | null = null,
+): ActivityLine[] {
+  const out: ActivityLine[] = [];
+  if (meta.claimedAt != null) out.push({ at: meta.claimedAt, text: `task claimed${meta.claimedBy ? ` · ${meta.claimedBy}` : ""}`, family: "task" });
+  const gateAt = gate?.at != null ? gate.at * 1000 : null;
+  if (gate && gateAt != null) out.push({ at: gateAt, text: `gate ${gate.passed ? "passed" : "failed"}${gate.summary ? ` · ${gate.summary}` : ""}`, family: "gate" });
+  const commit = shortCommit(meta.commit);
+  const doneAt = meta.doneAt ?? (gate?.passed ? gateAt : null);
+  if (commit && doneAt != null) out.push({ at: doneAt + (doneAt === gateAt ? 1 : 0), text: `committed ${commit}`, family: "commit" });
+  return out.filter((l) => before == null || l.at < before).sort((a, b) => a.at - b.at);
 }
 
 /** 24h clock time of `ms` ("13:40"). */

@@ -26,7 +26,9 @@ import {
   commentsPrompt,
   diffTotals,
   drawerState,
+  gateEmptyText,
   gateLines,
+  historyLines,
   isMemoryFile,
   leaseRows,
   lineKey,
@@ -36,6 +38,7 @@ import {
   rejectReason,
   shortCommit,
   taskAuthor,
+  taskConversation,
   taskNote,
   authorLine,
   DRAWER_TABS,
@@ -48,6 +51,7 @@ import {
   type MemoryNote,
 } from "./model";
 import { shortcutLabel } from "../../shell/menu";
+import { stripPasted, systemPrompt } from "../agent/model";
 
 export interface TaskDrawerProps {
   store: Store;
@@ -495,11 +499,16 @@ export function TaskDrawer(props: TaskDrawerProps) {
     </View>
   );
 
-  const transcript = (): TranscriptItem[] => (assignee() ? store.transcript(assignee()!) : []);
+  /** Only the part of the assignee's session about this task (BB-15). */
+  const convo = () => taskConversation(assignee() ? store.transcript(assignee()!) : [], props.id);
+  const transcript = (): TranscriptItem[] => convo().items;
   const conversation = (
     <View testID="drawer-conversation" class="flex-col gap-2">
       <If when={assignee()} else={<Empty testID="drawer-conversation-empty" text="No assignee: nothing to show." />}>
         <If when={transcript().length} else={<Empty testID="drawer-conversation-empty" text={view()?.pane ? `Loading ${assigneeName()}'s conversation…` : `${assigneeName()} has no pane.`} />}>
+          <If when={!convo().found}>
+            <Label testID="drawer-conversation-whole" size="sm" tone="faint">{`${assigneeName()}'s scrollback does not reach back to the claim of ${props.id}: showing the whole session.`}</Label>
+          </If>
           <Each of={transcript()}>{(it) => <TranscriptRow item={it()} />}</Each>
         </If>
         <View class="flex-row">
@@ -714,7 +723,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
         </View>
       </If>
       <If when={gate()?.id === props.id} else={<Empty text="Loading the gate log…" />}>
-        <If when={gate()!.log} else={<Empty testID="drawer-gate-empty" text={gate()!.error ?? "No gate log."} />}>
+        <If when={gate()!.log} else={<Empty testID="drawer-gate-empty" text={gateEmptyText(gate()!.error, detail()?.status, detail()?.gate?.passed)} />}>
           <If when={gate()!.log!.truncated}>
             <Label size="sm" tone="faint">{`Showing the end of ${gate()!.log!.path}`}</Label>
           </If>
@@ -732,10 +741,19 @@ export function TaskDrawer(props: TaskDrawerProps) {
     </View>
   );
 
+  /** The host's history of the task (claim, gate, commit: BB-16), then the live events. */
+  const activityAll = (): ActivityLine[] => {
+    const live = activity().id === props.id ? activity().lines : [];
+    const meta = store.taskMeta(props.id);
+    const history = historyLines({ ...meta, claimedBy: meta.claimedBy ? store.agentName(meta.claimedBy) : null }, detail()?.gate, live.length ? Math.min(...live.map((l) => l.at)) : null);
+    return [...history, ...live];
+  };
+  const activityEmpty = () =>
+    (detail()?.status ?? "queued") === "queued" ? "Nothing yet: the task has not been claimed." : "The host keeps no history for this task, and no event came since the app connected.";
   const activityView = (
     <View testID="drawer-activity" class="flex-col gap-1">
-      <If when={activity().id === props.id && activity().lines.length} else={<Empty testID="drawer-activity-empty" text="No events for this task since the app connected." />}>
-        <Each of={activity().lines}>
+      <If when={activityAll().length} else={<Empty testID="drawer-activity-empty" text={activityEmpty()} />}>
+        <Each of={activityAll()}>
           {(l) => (
             <View class="flex-row items-center gap-3 py-1">
               <Mono tone="faint" class="w-12">{clock(l().at)}</Mono>
@@ -753,7 +771,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
     !n() ? "Approve" : assignee() ? `Send ${n()} & approve` : `Approve and discard ${n()} comment${n() === 1 ? "" : "s"}`;
   const footer = (
     <View testID="drawer-footer" class="h-14 flex-row items-center gap-2 border-t border-hairline px-5">
-      <If when={n()} else={<Label size="sm" tone="faint" class="flex-1">Hover a changed line to comment</Label>}>
+      <If when={n()} else={<Label testID="drawer-comment-hint" size="sm" tone="faint" class="flex-1">{tab() === "changes" ? "Hover a changed line to comment" : ""}</Label>}>
         <StatePill testID="drawer-pending" label={`${n()} pending comment${n() === 1 ? "" : "s"}`} tone="amber" />
         <Label size="sm" tone="muted" class="flex-1">sent as one batch</Label>
       </If>
@@ -797,14 +815,26 @@ export function TaskDrawer(props: TaskDrawerProps) {
 function TranscriptRow(props: { item: TranscriptItem }) {
   const it = props.item;
   switch (it.type) {
-    case "user":
+    case "user": {
+      // A prompt jonggrang typed (kickoff, a nudge, a hook): one faint line, as the agent page shows it.
+      const sys = systemPrompt(it.text);
+      if (sys) {
+        const first = sys.text.split("\n").find((l) => l.trim())?.trim() ?? "";
+        return (
+          <View testID="drawer-tx-system" class="flex-row items-center gap-1.5">
+            <Label size="sm" tone="muted">{`${sys.from ?? "jonggrang"} · ${sys.title}`}</Label>
+            <Label size="sm" tone="faint" class="flex-1 line-clamp-1">{first}</Label>
+          </View>
+        );
+      }
       return (
         <View class="flex-row justify-end">
           <View class={`max-w-[80%] bg-raised px-3 py-2 ${V3_RADIUS.card}`}>
-            <Label tone="strong">{it.text}</Label>
+            <Label tone="strong">{stripPasted(it.text)}</Label>
           </View>
         </View>
       );
+    }
     case "assistant":
       return <Label>{it.text}</Label>;
     case "tool": {

@@ -4,6 +4,7 @@
 // reviews, leases, log). Plus the pure models.
 import { expect, open, test } from "nsh/test";
 import type { AgentView, Board, TaskSummary } from "../../store";
+import { PLANNING_DONE_MS, PLANNING_MAX_MS, PLANNING_QUIET_MS, planningLeft } from "./kanbanModel";
 import { type Card, cardsOf, cardState, columnOf, columnsFor, columnsOf, effectiveStatus, footMeta, gateOf, headerLine, listRowsOf, NO_FILTER, openDeps, PAGE, pageOf, sortCards, sortRows, statusCounts, stepRow } from "./kanbanModel";
 import { parseBoardStatuses, parseBoardViews } from "../../settings";
 import { contextMeter } from "../agent";
@@ -452,6 +453,8 @@ test("v6 F1 F12: a goal for a lead on its trust dialog is held, sent once truste
   await app.waitFor("id:board-card-plan-1", { timeout: 8000 });
   await app.waitFor("id:board-planning");
   expect(app.texts("id:board-planning-title").join("")).toBe("lead is planning · 1 task so far");
+  // BB-18: the filter was All on the empty board; the lead's first task does not switch it to Ongoing.
+  expect(app.shows("id:board-col-done")).toBe(true);
   await app.press("id:board-planning-close");
   await app.waitUntil(() => !app.shows("id:board-planning"));
 });
@@ -926,4 +929,41 @@ test("long board: Queued shows the first 30 cards and Show N more; the List caps
   await app.press("id:board-list-more");
   await app.waitFor("id:board-row-q90");
   expect(app.accessibility("id:board-list-more")!.label).toBe("Show fewer");
+});
+
+test("BB-06: the planning line ends after the lead idles, or goes quiet, once it has made tasks", () => {
+  const base = { now: 1_000_000, goalAt: 900_000, tasksSoFar: 0, held: false, idleSince: null, lastTaskAt: null };
+  // No task yet: only the cap.
+  expect(planningLeft({ ...base, idleSince: 990_000 })).toBe(900_000 + PLANNING_MAX_MS - 1_000_000);
+  // Tasks in, the lead idle since 5 s: 15 s left, however often it is re-read.
+  expect(planningLeft({ ...base, tasksSoFar: 2, idleSince: 995_000 })).toBe(PLANNING_DONE_MS - 5_000);
+  // Idle for longer than PLANNING_DONE_MS (the user opens the board later): over now.
+  expect(planningLeft({ ...base, tasksSoFar: 2, idleSince: 1_000_000 - PLANNING_DONE_MS - 1 })).toBe(0);
+  // Busy, but no new task for PLANNING_QUIET_MS: over.
+  expect(planningLeft({ ...base, tasksSoFar: 2, lastTaskAt: 1_000_000 - PLANNING_QUIET_MS })).toBe(0);
+  // A goal still held in the app never ends early.
+  expect(planningLeft({ ...base, tasksSoFar: 2, held: true, idleSince: 0 })).toBeGreaterThan(0);
+});
+
+test("BB-20: five Kanban columns fit a 1280pt window; narrower, a cue shows more to the right", async () => {
+  const app = await open(ENTRY, { width: 1280, height: 800, platform: "linux", storage: { [STATUS_KEY]: JSON.stringify({ app: "all" }) } });
+  await app.waitFor("id:board-card-login-form");
+  const row = app.layout("id:board-columns")!;
+  const done = app.layout("id:board-col-done")!;
+  expect(done.x + done.width).toBeLessThanOrEqual(row.x + row.width);
+  expect(app.shows("id:board-columns-more")).toBe(false);
+  const tablet = await open(ENTRY, { width: 800, height: 900, platform: "linux", storage: { [STATUS_KEY]: JSON.stringify({ app: "all" }) } });
+  await tablet.waitFor("id:board-card-login-form");
+  expect(tablet.shows("id:board-columns-more")).toBe(true);
+});
+
+test("BB-21: Kanban → List keeps the toolbar in place", async () => {
+  const app = await open(ENTRY, DESKTOP);
+  await app.waitFor("id:board-card-login-form");
+  const before = app.layout("id:board-filter-box")!.x;
+  const summary = app.layout("id:board-summary")!.width;
+  await app.press("id:board-view-list");
+  await app.waitFor("id:board-sort-button");
+  expect(app.layout("id:board-filter-box")!.x).toBe(before);
+  expect(app.layout("id:board-summary")!.width).toBe(summary);
 });

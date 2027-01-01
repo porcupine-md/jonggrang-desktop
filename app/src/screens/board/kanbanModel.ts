@@ -369,3 +369,40 @@ export function stepRow(ids: readonly string[], cur: string | null, dir: 1 | -1)
   if (at < 0) return dir === 1 ? ids[0] : ids[ids.length - 1];
   return ids[Math.min(ids.length - 1, Math.max(0, at + dir))];
 }
+
+// ---------------------------------------------------------------- the lead planning (v6 F12, BB-06)
+
+/** The planning line goes once the lead has made tasks and stayed idle this long (ms). */
+export const PLANNING_DONE_MS = 20_000;
+/** …or once it made tasks and added no new one for this long, busy or not (ms). */
+export const PLANNING_QUIET_MS = 120_000;
+/** It never outlives this (ms). */
+export const PLANNING_MAX_MS = 30 * 60_000;
+
+export interface PlanningClock {
+  now: number;
+  /** When the goal was sent. */
+  goalAt: number;
+  /** Tasks added since the goal. */
+  tasksSoFar: number;
+  /** The goal is still held in the app (not sent yet). */
+  held: boolean;
+  /** Since when the lead is idle (no tool, not working, not on a prompt); null: not idle or unknown. */
+  idleSince: number | null;
+  /** When the newest task since the goal came in; null: none yet. */
+  lastTaskAt: number | null;
+}
+
+/**
+ * Milliseconds until the "lead is planning" line goes (0: now). Once the lead has added a task it
+ * goes after PLANNING_DONE_MS idle, or PLANNING_QUIET_MS without a new task; always by PLANNING_MAX_MS.
+ * The times are absolute, so re-reading the lead (every poll) never pushes the end back.
+ */
+export function planningLeft(c: PlanningClock): number {
+  let end = c.goalAt + PLANNING_MAX_MS;
+  if (!c.held && c.tasksSoFar > 0) {
+    if (c.idleSince != null) end = Math.min(end, c.idleSince + PLANNING_DONE_MS);
+    if (c.lastTaskAt != null) end = Math.min(end, c.lastTaskAt + PLANNING_QUIET_MS);
+  }
+  return Math.max(0, end - c.now);
+}

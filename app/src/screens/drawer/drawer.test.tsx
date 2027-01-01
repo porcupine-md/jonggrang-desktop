@@ -10,14 +10,18 @@ import {
   commentsPrompt,
   diffTotals,
   drawerState,
+  gateEmptyText,
   gateLines,
+  historyLines,
   leaseRows,
   memoryNotes,
   parseUnifiedDiff,
   rejectReason,
   shortCommit,
+  taskConversation,
   taskNote,
 } from "./model";
+import type { TranscriptItem } from "../../store";
 
 const ENTRY = "./drawer.entry.tsx";
 const DESKTOP = { width: 1440, height: 900, platform: "linux" as const };
@@ -365,7 +369,13 @@ test("drawer: tabs: conversation shows the assignee's transcript, activity, peop
   await app.press("id:drawer-tab-conversation");
   await app.waitFor("id:drawer-conversation");
   await app.waitUntil(() => !app.shows("id:drawer-conversation-empty"), { timeout: 3000 });
-  expect(app.texts("id:drawer-conversation").join(" ")).toContain("You are worker-1");
+  // BB-15: only the part from the claim of login-form: not the kickoff before it.
+  const convo = app.texts("id:drawer-conversation").join(" ");
+  expect(convo).toContain("task_next");
+  expect(convo).toContain("stale build cache");
+  expect(convo).not.toContain("You are worker-1");
+  expect(app.shows("id:drawer-conversation-whole")).toBe(false);
+  // BB-17: the comment hint is for Changes only.
   await app.press("id:drawer-tab-activity");
   expect(app.shows("id:drawer-activity")).toBe(true);
   await app.press("id:drawer-assignee");
@@ -375,4 +385,67 @@ test("drawer: tabs: conversation shows the assignee's transcript, activity, peop
   await app.press("id:open-running");
   await app.press("id:drawer-popout");
   expect(app.texts("id:opened")).toEqual(["agent:::worker-1,agent:::worker-1"]);
+});
+
+test("drawer: the comment hint shows on Changes only (BB-17)", async () => {
+  const app = await open(ENTRY, DESKTOP);
+  await app.press("id:open-review");
+  await app.waitFor("id:drawer-footer");
+  expect(app.texts("id:drawer-comment-hint").join("")).toContain("Hover a changed line");
+  await app.press("id:drawer-tab-overview");
+  expect(app.shows("id:drawer-footer")).toBe(true);
+  expect(app.texts("id:drawer-comment-hint").join("")).not.toContain("Hover");
+  await app.press("id:drawer-tab-gate");
+  expect(app.texts("id:drawer-comment-hint").join("")).not.toContain("Hover");
+});
+
+test("model: gate log empty states never show the raw host error (BB-14)", () => {
+  expect(gateEmptyText("Not found: no gate log for task hello-txt", "done")).toBe("The gate passed. The host keeps no log for this run.");
+  expect(gateEmptyText("no gate log for task x", "approval")).toContain("gate passed");
+  expect(gateEmptyText("no gate log for task x", "running", true)).toContain("gate passed");
+  expect(gateEmptyText("no gate log for task x", "running")).toContain("has not run yet");
+  expect(gateEmptyText("no gate log for task x", "review")).toContain("failed");
+  expect(gateEmptyText("unsupported: gate_log", "done")).toContain("0.49");
+  expect(gateEmptyText(null, "queued")).toContain("has not run yet");
+  expect(gateEmptyText("Disconnected", "done")).toBe("The gate log could not be read: Disconnected");
+});
+
+test("model: the drawer conversation is the part from the claim to task_done (BB-15)", () => {
+  const tool = (name: string, output: string[] = []): TranscriptItem => ({ type: "tool", name, output });
+  const items: TranscriptItem[] = [
+    { type: "user", text: "You are worker-1, a claude worker in a jonggrang team." },
+    tool("mcp__jonggrang__task_next", ["No task ready"]),
+    { type: "user", text: "There is a ready task for you: call task_next." },
+    tool("mcp__jonggrang__task_next", ["Claimed task login-form."]),
+    { type: "assistant", text: "Working on it." },
+    tool("jonggrang - task_done (MCP)", ["Gate passed."]),
+    { type: "assistant", text: "Done." },
+    { type: "user", text: "There is a ready task for you: call task_next." },
+    tool("mcp__jonggrang__task_next", ["Claimed task login-form-2."]),
+    tool("mcp__jonggrang__task_done", ["Gate passed."]),
+  ];
+  const got = taskConversation(items, "login-form");
+  expect(got.found).toBe(true);
+  expect(got.items.map((i) => ("text" in i ? i.text : (i as { output: string[] }).output[0]))).toEqual(["Claimed task login-form.", "Working on it.", "Gate passed.", "Done."]);
+  // The other task (a prefix match must not count).
+  expect(taskConversation(items, "login-form-2").items.length).toBe(2);
+  // Still working: up to the end.
+  expect(taskConversation(items.slice(0, 5), "login-form").items.length).toBe(2);
+  // A resume prompt counts as a claim of the task.
+  expect(taskConversation([{ type: "user", text: "▶ resume login-form: t2 is done" }, { type: "assistant", text: "ok" }], "login-form").found).toBe(true);
+  // No claim in the scrollback: the whole session, not found.
+  const none = taskConversation(items, "search");
+  expect(none.found).toBe(false);
+  expect(none.items.length).toBe(items.length);
+});
+
+test("model: activity history from the claim, gate and commit (BB-16)", () => {
+  const meta = { claimedAt: 1_000_000, claimedBy: "worker-1", doneAt: null, commit: "a1b2c3d4e5f6" };
+  const lines = historyLines(meta, { passed: true, at: 1_500, summary: null });
+  expect(lines.map((l) => l.text)).toEqual(["task claimed · worker-1", "gate passed", "committed a1b2c3d"]);
+  expect(lines[0].at).toBe(1_000_000);
+  // Lines from the first live event on are left to the live events.
+  expect(historyLines(meta, { passed: true, at: 1_500 }, 1_200_000).map((l) => l.text)).toEqual(["task claimed · worker-1"]);
+  expect(historyLines({ claimedAt: null, claimedBy: null, doneAt: null, commit: null }, null)).toEqual([]);
+  expect(historyLines({ ...meta, commit: null }, { passed: false, at: 2_000, summary: "2 tests failed" }).map((l) => l.text)).toEqual(["task claimed · worker-1", "gate failed · 2 tests failed"]);
 });
