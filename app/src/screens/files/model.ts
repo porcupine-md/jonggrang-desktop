@@ -383,7 +383,8 @@ export interface ErrorInfo {
 /**
  * An action error → its code. The prefix is read by the shared parseError()
  * (ui/errors.ts); without one the code is inferred from the text, and a
- * dirty-tree refusal is recognised by its wording.
+ * dirty-tree refusal (`refused`, or a 0.53 `conflict`) is recognised by its
+ * wording.
  */
 export function errorInfo(e: unknown): ErrorInfo {
   const { code: parsed, message: msg, raw } = parseError(e);
@@ -397,7 +398,8 @@ export function errorInfo(e: unknown): ErrorInfo {
     else if (/no such|not found|no branch/i.test(raw)) code = "not_found";
     else code = "failed";
   }
-  const isDirtyRefusal = dirty && code === "refused";
+  // 0.53 hosts may send `conflict` (the target's state forbids it) for the same refusal.
+  const isDirtyRefusal = dirty && (code === "refused" || code === "conflict");
   return { code, dirty: isDirtyRefusal, label: isDirtyRefusal ? DIRTY_LABEL : ERROR_LABEL[code], message: msg || raw };
 }
 

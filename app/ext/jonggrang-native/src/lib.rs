@@ -1192,16 +1192,22 @@ fn tool_err(e: jg_bridge::Error) -> String {
 const APP_KINDS: &[&str] = &[
     "unknown_tool", "mode", "confirm_denied", "confirm_timeout", "confirm_nobody",
     "project_not_found", "project_ambiguous", "no_board", "out_of_scope", "refused",
-    "bad_argument", "not_found", "rate_limited", "failed",
+    "bad_argument", "not_found", "rate_limited", "not_running", "conflict", "failed",
 ];
 
 /// The app's kind of `e`, from its structured codes, never its text. 0.53
 /// hosts send the stable `data.code` plus the finer `detail`
 /// (`project_ambiguous` under `invalid_args`): the finer one is the app's
 /// kind when it knows it. Otherwise the stable code, mapped onto the app's
-/// set (`not_running` and `conflict` have no kind of their own yet: their
-/// text says what happened).
+/// set. `conflict` wins over its detail: the host derives it from a coarse
+/// `failed`/`refused`/`not_found`/`bad_argument` (jg-mcp `host_code`), so the
+/// stable code is the finer one there. 0.52 hosts send only `jonggrang.code`
+/// (never `conflict`; their `not_running` now passes through too, which the
+/// UI reads as it reads the "not running" text).
 fn error_kind(e: &jg_bridge::Error) -> &str {
+    if e.code() == "conflict" {
+        return "conflict";
+    }
     if let jg_bridge::Error::Tool { detail: Some(d), .. } = e {
         if APP_KINDS.contains(&d.as_str()) {
             return d;
@@ -1210,8 +1216,7 @@ fn error_kind(e: &jg_bridge::Error) -> &str {
     match e.code() {
         "invalid_args" => "bad_argument",
         "busy" => "rate_limited",
-        "internal" | "not_running" => "failed",
-        "conflict" => "refused",
+        "internal" => "failed",
         c => c,
     }
 }
@@ -1632,7 +1637,15 @@ mod tests {
         assert_eq!(tool_err(e("confirm_nobody", None)), "[confirm_nobody] team_status: pass project: a or b");
         assert_eq!(tool_err(e("invalid_args", None)), "[bad_argument] team_status: pass project: a or b");
         assert_eq!(tool_err(e("busy", None)), "[rate_limited] team_status: pass project: a or b");
-        assert_eq!(tool_err(e("not_running", Some("not_running"))), "[failed] team_status: pass project: a or b");
+        // not_running and conflict are app kinds of their own; conflict wins
+        // over the coarse detail the host derived it from.
+        assert_eq!(tool_err(e("not_running", Some("not_running"))), "[not_running] team_status: pass project: a or b");
+        assert_eq!(tool_err(e("not_running", None)), "[not_running] team_status: pass project: a or b");
+        assert_eq!(tool_err(e("conflict", Some("failed"))), "[conflict] team_status: pass project: a or b");
+        assert_eq!(tool_err(e("conflict", Some("refused"))), "[conflict] team_status: pass project: a or b");
+        assert_eq!(tool_err(e("conflict", None)), "[conflict] team_status: pass project: a or b");
+        assert_eq!(tool_err(e("internal", Some("failed"))), "[failed] team_status: pass project: a or b");
+        assert_eq!(tool_err(e("internal", None)), "[failed] team_status: pass project: a or b");
         // unknown_tool (0.53: not_found + detail) and unsupported hide the feature.
         assert!(tool_err(e("not_found", Some("unknown_tool"))).starts_with("unsupported: "));
         assert!(tool_err(e("unsupported", Some("unsupported"))).starts_with("unsupported: "));

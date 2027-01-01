@@ -45,6 +45,18 @@ test("git model: porcelain, status entries, hunk rows, error codes", () => {
   const dirty = errorInfo(new Error("git_branch_switch: the working tree has changes: commit or stash them first"));
   expect(dirty.code).toBe("refused");
   expect(dirty.dirty).toBe(true);
+  // A 0.53 `conflict` over a dirty tree is the same refusal; without dirty wording it keeps its own label.
+  const conflict = errorInfo(new Error("[conflict] git_branch_switch: the working tree has uncommitted changes: commit or stash them first"));
+  expect(conflict.code).toBe("conflict");
+  expect(conflict.dirty).toBe(true);
+  expect(conflict.label).toBe(dirty.label);
+  const touched = errorInfo(new Error("[conflict] fs_write: the task already touched the file"));
+  expect(touched.code).toBe("conflict");
+  expect(touched.dirty).toBe(false);
+  expect(touched.label).toBe("Not possible right now");
+  expect(errorInfo(new Error("[not_running] team_status: not running: start the team")).code).toBe("not_running");
+  // A 0.52 host's bare dirty text still reads as a refusal.
+  expect(errorInfo(new Error("[failed] git_branch_switch: uncommitted changes")).dirty).toBe(true);
   expect(errorInfo(new Error("[confirm_denied] the user said no")).code).toBe("confirm_denied");
   expect(errorInfo(new Error("confirm_timeout: git_commit: nobody answered")).message).toBe("nobody answered");
   expect(errorInfo(new Error("unsupported: unknown tool: grep")).code).toBe("unsupported");
