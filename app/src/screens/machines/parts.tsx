@@ -2,9 +2,11 @@
 // drawn server icon, the 56pt agent row of an inset card, a plain section label
 // and label/value rows. Built on src/ui Kit (Label, StatusIndicator …).
 import type { JSX } from "nsh";
-import { Text, View } from "nsh";
+import { signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import { HarnessIcon, Icon, INSTALL_COMMAND, Label, Mono, Pill, StatusIndicator, V3_RADIUS, type StdioError } from "../../ui";
+import { ActionButton, HarnessIcon, Icon, INSTALL_COMMAND, Label, Mono, Pill, StatusIndicator, V3_RADIUS, type StdioError } from "../../ui";
+import type { MachineInstall } from "../../store";
+import { installDoneText, installErrorText } from "./model";
 import { activityLine, type AgentLine } from "./rows";
 
 /** A drawn server (two stacked bars), muted; no font glyph. */
@@ -127,15 +129,55 @@ export function TransportTag(props: { label: string; testID?: string }) {
  * missing or old jonggrang the install command to run on the host (there is no
  * remote install action). The ssh stderr tail is kept, faint, for details.
  */
-export function StdioProblem(props: { problem: StdioError; host: string; testID?: string }) {
+/** A failed stdio connection: title, hint and, for a missing jonggrang, how to install it. With
+ * `onInstall` (an ssh host, a core with `jonggrang machine install`, 0.53) it offers "Install
+ * jonggrang on <host>" and calls `onInstalled` after a successful run (to connect again); the
+ * command to run there stays below as the fallback. */
+export function StdioProblem(props: {
+  problem: StdioError;
+  host: string;
+  testID?: string;
+  onInstall?: () => Promise<MachineInstall>;
+  onInstalled?: () => void;
+}) {
   const p = () => props.problem;
+  const id = (s: string) => (props.testID ? `${props.testID}-${s}` : undefined);
+  const busy = signal(false);
+  const done = signal<string | null>(null);
+  const failed = signal<string | null>(null);
+  const install = async () => {
+    if (!props.onInstall || busy()) return;
+    busy.set(true);
+    done.set(null);
+    failed.set(null);
+    try {
+      const r = await props.onInstall();
+      done.set(installDoneText(r, props.host));
+      props.onInstalled?.();
+    } catch (e) {
+      failed.set(installErrorText(e));
+    } finally {
+      busy.set(false);
+    }
+  };
   return (
     <View testID={props.testID} class="flex-col gap-1.5">
       <Label testID={props.testID ? `${props.testID}-title` : undefined} size="sm" tone={p().code === "exited" || p().code === "unreachable" ? "amber" : "red"} medium>{p().title}</Label>
       <Label testID={props.testID ? `${props.testID}-hint` : undefined} size="sm" tone="muted">{p().hint}</Label>
       <If when={p().install}>
         <View testID={props.testID ? `${props.testID}-install` : undefined} class="flex-col gap-1">
-          <Label size="sm" tone="muted">{`Install jonggrang on ${props.host} (in a terminal there):`}</Label>
+          <If when={props.onInstall}>
+            <View class="flex-row items-center gap-2">
+              <ActionButton testID={id("install-run")} label={`Install jonggrang on ${props.host}`} kind="primary" size="sm" busy={busy()} onPress={() => void install()} />
+            </View>
+            <If when={done()}>
+              <Label testID={id("install-done")} size="sm" tone="green">{done()!}</Label>
+            </If>
+            <If when={failed()}>
+              <Label testID={id("install-error")} size="sm" tone="red">{failed()!}</Label>
+            </If>
+          </If>
+          <Label size="sm" tone="muted">{props.onInstall ? "Or run this in a terminal there:" : `Install jonggrang on ${props.host} (in a terminal there):`}</Label>
           <View class={`bg-raised px-2 py-1.5 ${V3_RADIUS.row}`}>
             <Mono size="xs" tone="text">{INSTALL_COMMAND}</Mono>
           </View>

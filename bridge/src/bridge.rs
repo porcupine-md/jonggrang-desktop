@@ -522,6 +522,18 @@ impl Bridge {
         }
     }
 
+    /// Installs or updates jonggrang on the ssh host `target` with this
+    /// computer's jonggrang (`jonggrang machine install <target> --json`,
+    /// 0.53): what the app offers where a connection failed with
+    /// `[jonggrang_missing]` / `[jonggrang_old]`. Fails with
+    /// `[jonggrang_missing]` without a local jonggrang.
+    pub async fn machine_install(&self, target: &str) -> Result<crate::stdio::MachineInstall> {
+        let bin = self.local_jonggrang().ok_or_else(|| {
+            Error::Refused("[jonggrang_missing] jonggrang is not installed on this computer (not on PATH, nor ~/.local/bin/jonggrang)".into())
+        })?;
+        crate::stdio::machine_install(&bin, target).await
+    }
+
     fn builtin_local_entry() -> StdioEntry {
         StdioEntry {
             machine: Self::builtin_local(),

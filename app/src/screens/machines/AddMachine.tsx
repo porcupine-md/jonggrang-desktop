@@ -210,7 +210,18 @@ export function SshSetup(props: { store: Store; touch?: boolean; onDone?: (m: Ma
       <If when={failed()}>
         <View testID="ssh-failed" class="flex-col gap-1">
           <If when={problem()} else={<Label testID="ssh-failed-text" size="sm" tone="red">{failText() ?? ""}</Label>}>
-            {(p) => <StdioProblem testID="ssh-problem" problem={p()} host={host()} />}
+            {(p) => (
+              <StdioProblem
+                testID="ssh-problem"
+                problem={p()}
+                host={host()}
+                onInstall={store.canMachineInstall() ? () => store.machineInstall(host()) : undefined}
+                onInstalled={() => {
+                  const m = added();
+                  if (m) void store.connect(m.name).catch((e) => error.set(errorText(e)));
+                }}
+              />
+            )}
           </If>
           <Label size="sm" tone="faint">The machine is saved: fix it, then press Connect again, or forget it from the list.</Label>
         </View>

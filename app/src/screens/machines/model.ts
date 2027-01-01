@@ -1,6 +1,6 @@
 // Pure helpers of the machines screens: connection state per machine, dates,
 // pairing input parsing. No UI here, so they are easy to test.
-import type { ConnState, Grant, HostInfo, Machine, MachineKind, Mode, PairStep } from "../../store";
+import type { ConnState, Grant, HostInfo, Machine, MachineInstall, MachineKind, Mode, PairStep } from "../../store";
 import { resolveAgentStatus, stdioError, type AgentStatus, type PaneStatusSource, type ConnectionStatus, type StdioError, type Tone } from "../../ui";
 
 /** How a machine is reached (`kind`, or the transport of an older core). */
@@ -213,4 +213,20 @@ export function pairStepLine(s: PairStep): { glyph: string; tone: Tone; text: st
 /** Session names: letters, digits, `-` and `_`, as the host accepts. */
 export function validSessionName(name: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(name.trim());
+}
+
+/** The text after a successful `jonggrang machine install` (0.53). */
+export function installDoneText(r: MachineInstall, host: string): string {
+  const v = r.version ? `jonggrang ${r.version}` : "jonggrang";
+  if (!r.installed) return `${v} is already on ${host}. Connecting again…`;
+  return `${r.was ? `Updated ${host} from ${r.was} to` : `Installed`} ${v}${r.was ? "" : ` on ${host}`}. Connecting again…`;
+}
+
+/** A failed install, without its `[code]` and error prefixes (the reason is the ssh / download text). */
+export function installErrorText(e: unknown): string {
+  const t = (e instanceof Error ? e.message : String(e)).trim();
+  if (/\[install_unsupported\]/.test(t)) return "This computer's jonggrang cannot install on a host: update it to 0.53 or later, or run the command below there.";
+  if (/\[jonggrang_missing\]/.test(t)) return "jonggrang is not installed on this computer, so it cannot install it on the host. Run the command below there.";
+  const m = /\[install_failed\]\s*([\s\S]*)$/.exec(t);
+  return `The install failed: ${(m ? m[1] : t).trim() || "no reason given"}`;
 }

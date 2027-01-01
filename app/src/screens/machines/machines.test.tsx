@@ -2,6 +2,7 @@
 import { expect, open, test } from "nsh/test";
 import { createStore, realHostBackend } from "../../store";
 import { TwoSessionHost } from "../../store/realHost";
+import { installDoneText, installErrorText } from "./model";
 import { type AgentLine, activityLine, agentLines, ago, isOpenProject, paneOfProject, projectGroups, projectMeta, shortActivity, sortLines } from "./rows";
 
 const ENTRY = "./machines.entry.tsx";
@@ -305,6 +306,47 @@ test("SSH failures: friendly text per code, install instructions, saved machine 
   expect(joined(app, "id:machine-me-nojg-tag")).toBe("SSH");
   expect(joined(app, "id:machine-me-nojg-state")).toContain("jonggrang is not installed");
   expect(app.shows("id:machine-me-nojg-problem-install")).toBe(true);
+});
+
+test("jonggrang missing on an ssh host: Install jonggrang on <host> runs machine install and connects again", async () => {
+  const app = await open(ENTRY, { width: 1200, height: 900, platform: "linux" });
+  await app.waitFor("id:machines-pair");
+  // No local jonggrang: nothing to install from, only the command to run there.
+  await app.press("id:machines-pair");
+  await app.press("id:add-method-ssh");
+  await app.type("id:ssh-target", "me@noinst");
+  await app.press("id:ssh-connect");
+  await app.waitFor("id:ssh-problem-install");
+  expect(app.shows("id:ssh-problem-install-run")).toBe(false);
+  expect(joined(app, "id:ssh-problem-install")).toContain("install.sh");
+  // A local jonggrang (0.53 core): the action appears; a failed install says why and keeps the command.
+  await app.press("id:harness-local");
+  await app.waitFor("id:ssh-problem-install-run");
+  expect(joined(app, "id:ssh-problem-install-run")).toContain("Install jonggrang on me@noinst");
+  expect(joined(app, "id:ssh-problem-install")).toContain("Or run this in a terminal there");
+  await app.press("id:ssh-problem-install-run");
+  await app.waitFor("id:ssh-problem-install-error");
+  expect(joined(app, "id:ssh-problem-install-error")).toBe("The install failed: ssh me@noinst: connection reset by peer");
+  expect(app.shows("id:ssh-problem-install-done")).toBe(false);
+  // A good install: done text, then it connects again (the saved row goes online).
+  await app.clear("id:ssh-target");
+  await app.type("id:ssh-target", "me@nojg");
+  await app.press("id:ssh-connect");
+  await app.waitFor("id:ssh-problem-title");
+  await app.waitFor("id:machine-me-nojg-problem-install-run");
+  await app.press("id:machine-me-nojg-problem-install-run");
+  await app.waitFor("id:machine-me-nojg-projects");
+  expect(app.shows("id:machine-me-nojg-problem")).toBe(false);
+});
+
+test("install texts: installed, updated, up to date, and errors without their [code]", () => {
+  const r = { target: "me@h", installed: true, version: "0.53.0", path: "~/.local/bin/jonggrang", was: null, source: "local", platform: "linux-x86_64" };
+  expect(installDoneText(r, "me@h")).toBe("Installed jonggrang 0.53.0 on me@h. Connecting again…");
+  expect(installDoneText({ ...r, was: "0.51.0" }, "me@h")).toBe("Updated me@h from 0.51.0 to jonggrang 0.53.0. Connecting again…");
+  expect(installDoneText({ ...r, installed: false }, "me@h")).toBe("jonggrang 0.53.0 is already on me@h. Connecting again…");
+  expect(installErrorText(new Error("refused by the host: [install_failed] ssh: timeout"))).toBe("The install failed: ssh: timeout");
+  expect(installErrorText(new Error("[install_unsupported] no"))).toContain("update it to 0.53");
+  expect(installErrorText(new Error("[jonggrang_missing] x"))).toContain("not installed on this computer");
 });
 
 test("This computer: listed first when a local jonggrang is found, saved on first connect; mobile builds hide SSH", async () => {

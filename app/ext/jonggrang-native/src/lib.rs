@@ -333,6 +333,19 @@ impl Jg {
         on_rt(async move { to_json(&b.saved_ssh_machines().await) }).await
     }
 
+    /// Installs or updates jonggrang on the ssh host `target` with this computer's jonggrang
+    /// (`jonggrang machine install <target> --json`, 0.53): JSON `{target, installed, version,
+    /// path, was, source, platform}`. Rejects `[jonggrang_missing]` (no local jonggrang),
+    /// `[install_unsupported]` (local jonggrang before 0.53) or `[install_failed] <why>`.
+    /// Desktop only; can take minutes (a release download).
+    pub async fn machine_install(target: String) -> Result<String, String> {
+        if cfg!(any(target_os = "ios", target_os = "android")) {
+            return Err("unsupported: ssh machines are desktop only".into());
+        }
+        let b = bridge()?;
+        on_rt(async move { to_json(&b.machine_install(&target).await.map_err(err)?) }).await
+    }
+
     /// Whether a local jonggrang was found (PATH, then ~/.local/bin).
     pub fn local_available() -> bool {
         bridge().map(|b| b.local_jonggrang().is_some()).unwrap_or(false)
@@ -507,15 +520,15 @@ impl Jg {
         json_call(move |r| async move { r.session_list().await }).await
     }
 
-    /// `team_status` of the scoped project.
+    /// `team_status` of the scoped project (with 0.53's `needs_input.pending`).
     pub async fn team_status() -> Result<String, String> {
-        json_call(move |r| async move { r.team_status().await }).await
+        json_call(move |r| async move { r.team_status_json().await }).await
     }
 
     /// `team_status` of `project` (a name or path), whatever project the calls are scoped to:
     /// the Machines page counts each project's agents before it is opened.
     pub async fn team_status_of(project: String) -> Result<String, String> {
-        json_call(move |r| async move { r.with_project(project).team_status().await }).await
+        json_call(move |r| async move { r.with_project(project).team_status_json().await }).await
     }
 
     /// `task_list`, optionally by status.

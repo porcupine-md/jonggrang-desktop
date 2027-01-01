@@ -27,6 +27,7 @@ import {
   diffTotals,
   drawerState,
   gateEmptyText,
+  gateSourceText,
   gateLines,
   historyLines,
   isMemoryFile,
@@ -721,8 +722,8 @@ export function TaskDrawer(props: TaskDrawerProps) {
       </If>
       <If when={gate()?.id === props.id} else={<Empty text="Loading the gate log…" />}>
         <If when={gate()!.log} else={<Empty testID="drawer-gate-empty" text={gateEmptyText(gate()!.error, detail()?.status, detail()?.gate?.passed)} />}>
-          <If when={gate()!.log!.truncated}>
-            <Label size="sm" tone="faint">{`Showing the end of ${gate()!.log!.path}`}</Label>
+          <If when={gateSourceText(gate()!.log!)}>
+            <Label testID="drawer-gate-source" size="sm" tone="faint">{gateSourceText(gate()!.log!)!}</Label>
           </If>
           <View class={`flex-col bg-background py-2 ${V3_RADIUS.row}`}>
             <Each of={gateLines(gate()!.log!.text)}>

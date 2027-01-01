@@ -44,6 +44,7 @@ import type {
   Machine,
   PairOffer,
   SavedSshMachine,
+  MachineInstall,
   Pane,
   ProjectList,
   SessionList,
@@ -77,6 +78,11 @@ export interface Backend {
   addLocalMachine(label?: string): Promise<Machine>;
   /** jonggrang's own saved ssh machines on this computer, to suggest (rejects `unsupported:` on mobile). */
   savedSshMachines(): Promise<SavedSshMachine[]>;
+  /** Installs or updates jonggrang on the ssh host `target` with the local jonggrang
+   * (`jonggrang machine install`, 0.53). Rejects `[jonggrang_missing]` (no local jonggrang),
+   * `[install_unsupported]` (local jonggrang before 0.53) or `[install_failed] …`. Optional: cores
+   * without it offer no install action. */
+  machineInstall?(target: string): Promise<MachineInstall>;
   /** Whether a local jonggrang was found. */
   localAvailable(): boolean;
   /** The local jonggrang binary's path, null when none was found (or on mobile). */
@@ -354,6 +360,7 @@ export function nativeBackend(): Backend {
     addSshMachine: async (t, l, s) => parse<Machine>(await Jg.addSshMachine(t, opt(l), opt(s))),
     addLocalMachine: async (l) => parse<Machine>(await Jg.addLocalMachine(opt(l))),
     savedSshMachines: async () => parse<SavedSshMachine[]>(await Jg.savedSshMachines()),
+    machineInstall: async (t) => parse<MachineInstall>(await Jg.machineInstall(t)),
     localAvailable: () => {
       try {
         return Jg.localAvailable();

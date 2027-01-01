@@ -37,6 +37,20 @@ export interface SavedSshMachine {
   enabled?: boolean;
 }
 
+/** What `jonggrang machine install <target> --json` did (0.53: installs or updates jonggrang on an
+ * ssh host with this computer's jonggrang). `installed` false: it was already up to date. */
+export interface MachineInstall {
+  target: string;
+  installed: boolean;
+  version?: string | null;
+  path?: string | null;
+  /** The version found before, or null. */
+  was?: string | null;
+  /** `local` (this binary copied) or `release` (downloaded); null when nothing was copied. */
+  source?: string | null;
+  platform?: string | null;
+}
+
 /** A scanned `jonggrang://pair` URI, before pairing. */
 export interface PairOffer {
   name: string | null;
@@ -941,8 +955,17 @@ export interface PairHandle {
 /** `gate_log` (0.49): the end of a task's newest gate log. */
 export interface GateLog {
   task: string;
-  path: string;
+  /** The log file on the host; null when 0.53 answered from the ledger (`source: "ledger"`). */
+  path: string | null;
   bytes: number;
   truncated: boolean;
   text: string;
+  /** 0.53: `log` (the file) or `ledger` (the ledger's copy of the last gate output, when the file is
+   * gone, e.g. a gate run in another checkout); absent before 0.53. */
+  source?: "log" | "ledger" | (string & {});
+  /** `source: ledger` only: that run's result, where it ran (`isolated` …), how it ended, when (s). */
+  passed?: boolean;
+  run?: string;
+  exit?: string;
+  at?: number;
 }

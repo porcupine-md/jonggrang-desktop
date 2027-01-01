@@ -47,6 +47,8 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
   const stdio = () => (saved() ? isStdio(saved()!) : false);
   const builtin = () => saved()?.store === "builtin";
   const problem = () => (saved() && !online() ? connProblem(store.conn(), saved()!) : null);
+  // "Install jonggrang on <host>" (0.53 `jonggrang machine install`): a saved ssh machine only.
+  const installTarget = () => (saved() && machineKind(saved()!) === "ssh" && store.canMachineInstall() ? machineTarget(saved()!) : null);
   const where = () => (saved() ? (machineTarget(saved()!) ?? (machineKind(saved()!) === "local" ? "this computer" : props.machine)) : props.machine);
   /** ssh / local machines switch the remote session they are scoped to (once the core can). */
   const canSwitch = () => stdio() && !builtin() && store.canSetSession() && store.canAct();
@@ -112,7 +114,15 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
             <Label tone="muted">{`${props.machine} is not paired.`}</Label>
           </If>
           <If when={problem()}>
-            {(p) => <StdioProblem testID="machine-page-problem" problem={p()} host={where()} />}
+            {(p) => (
+              <StdioProblem
+                testID="machine-page-problem"
+                problem={p()}
+                host={where()}
+                onInstall={installTarget() ? () => store.machineInstall(installTarget()!) : undefined}
+                onInstalled={() => void (here() ? Promise.resolve(store.reconnect()) : store.connectMachine(saved()!)).catch((e) => error.set(err(e)))}
+              />
+            )}
           </If>
           <If when={online()}>
             <If when={hint()}>

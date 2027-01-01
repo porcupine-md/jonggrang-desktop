@@ -9,6 +9,8 @@
 import type { Backend } from "./backend";
 import { handled } from "./promise";
 import type {
+  GateLog,
+  MachineInstall,
   Agent,
   AgentFeatures,
   AgentPromptOptions,
@@ -617,6 +619,18 @@ export class MockBackend implements Backend {
     return this.call("savedSshMachines", [], () => {
       this.stdio();
       return this.savedSsh;
+    });
+  }
+  /** What `machineInstall` answers per ssh target: a result, or an error text to throw. Unlisted
+   * targets install 0.53.0 from this computer's binary. */
+  installs: Record<string, MachineInstall | string> = {};
+  machineInstall(target: string): Promise<MachineInstall> {
+    return this.call("machineInstall", [target], (): MachineInstall => {
+      this.stdio();
+      if (!this.localFound) throw new Error("refused by the host: [jonggrang_missing] jonggrang is not installed on this computer (not on PATH, nor ~/.local/bin/jonggrang)");
+      const r = this.installs[target.trim()];
+      if (typeof r === "string") throw new Error(r);
+      return r ?? { target: target.trim(), installed: true, version: "0.53.0", path: "~/.local/bin/jonggrang", was: null, source: "local", platform: "linux-x86_64" };
     });
   }
   localAvailable() {
@@ -1552,8 +1566,8 @@ export class MockBackend implements Backend {
   reviewList() {
     return this.call("reviewList", [], () => (this.needs("review_list"), this.data.reviewQueue ?? v48.reviewQueueOf(this.data.board)));
   }
-  gateLog(task: string, maxBytes?: number) {
-    return this.call("gateLog", [task, maxBytes], () => {
+  gateLog(task: string, maxBytes?: number): Promise<GateLog> {
+    return this.call("gateLog", [task, maxBytes], (): GateLog => {
       this.needs("gate_log");
       const text = this.data.gateLogs?.[task];
       if (text === undefined) throw new Error(`no gate log for task ${task}`);

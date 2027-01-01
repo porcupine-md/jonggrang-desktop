@@ -298,3 +298,67 @@ mod stdio {
         t.close().await;
     }
 }
+
+#[tokio::test]
+async fn gate_log_from_the_ledger_has_no_path() {
+    // 0.53: no log file (a gate run in another checkout) -> the ledger's copy, path null.
+    let mock = MockTransport::new();
+    mock.reply_json(
+        "gate_log",
+        json!({"task": "t7", "source": "ledger", "path": null, "bytes": 90000, "truncated": true,
+               "passed": false, "run": "isolated", "exit": "exit code 101", "at": 1798786100,
+               "text": "test b ... FAILED\n"}),
+    )
+    .reply_json(
+        "gate_log",
+        json!({"task": "t7", "source": "log", "path": ".jonggrang/gates/t7.log", "bytes": 10, "truncated": false, "text": "ok\n"}),
+    );
+    let r = remote(&mock);
+    let log = r.gate_log("t7", None).await.unwrap();
+    assert!(log.from_ledger());
+    assert_eq!(log.path, None);
+    assert_eq!((log.run.as_deref(), log.exit.as_deref(), log.passed), (Some("isolated"), Some("exit code 101"), Some(false)));
+    assert!(log.text.ends_with("FAILED\n"));
+    let v = serde_json::to_value(&log).unwrap();
+    assert_eq!(v["path"], Value::Null);
+    assert_eq!(v["source"], "ledger");
+    let file = r.gate_log("t7", None).await.unwrap();
+    assert!(!file.from_ledger());
+    assert_eq!(file.path.as_deref(), Some(".jonggrang/gates/t7.log"));
+}
+
+#[tokio::test]
+async fn a_052_gate_log_decodes_without_source() {
+    let mock = MockTransport::new();
+    mock.reply_json("gate_log", json!({"task": "t3", "path": "/p/g.log", "bytes": 3, "truncated": false, "text": "x\n"}));
+    let log = remote(&mock).gate_log("t3", None).await.unwrap();
+    assert_eq!((log.source.as_deref(), log.path.as_deref()), (None, Some("/p/g.log")));
+    assert!(serde_json::to_value(&log).unwrap().get("source").is_none());
+}
+
+#[tokio::test]
+async fn team_status_json_keeps_needs_input_pending() {
+    let mock = MockTransport::new();
+    mock.reply_json(
+        "team_status",
+        json!({"project": "/p", "tasks": [], "leases": [], "approvals": [],
+               "agents": [
+                 {"id": "a1", "name": "worker-1", "state": "needs_input", "state_since": 5,
+                  "needs_input": {"kind": "permission", "tool": "Bash", "pending": 3, "options": [{"key": "1", "label": "Yes"}]}},
+                 {"id": "a2", "name": "worker-2", "state": "needs_input", "needs_input": {"kind": "question"}},
+                 {"id": "a3", "name": "worker-3", "state": "working"}]}),
+    );
+    let v = remote(&mock).team_status_json().await.unwrap();
+    let agents = v["agents"].as_array().unwrap();
+    assert_eq!(agents[0]["needs_input"]["pending"], 3);
+    assert_eq!(agents[0]["needs_input"]["tool"], "Bash");
+    assert!(agents[1]["needs_input"].get("pending").is_none());
+    assert!(agents[2]["needs_input"].is_null());
+}
+
+#[test]
+fn restore_pending_ignores_text_that_is_not_json() {
+    let mut v = json!({"agents": [{"id": "a1", "needs_input": {}}]});
+    jg_bridge::restore_needs_input_pending(&mut v, "no tasks");
+    assert_eq!(v, json!({"agents": [{"id": "a1", "needs_input": {}}]}));
+}

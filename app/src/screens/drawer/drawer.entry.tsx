@@ -36,6 +36,12 @@ const AUTH_DIFF = [
 ].join("\n");
 
 class DrawerMock extends MockBackend {
+  // 0.53: api-auth's gate ran in another checkout: the host answers from the ledger (path null).
+  gateLog(task: string, maxBytes?: number) {
+    if (task !== "api-auth") return super.gateLog(task, maxBytes);
+    this.calls.push(["gateLog", [task, maxBytes]]);
+    return Promise.resolve({ task, source: "ledger", path: null, bytes: 90000, truncated: true, passed: false, run: "isolated", exit: "exit code 101", at: 1798786100, text: "test limit::refill ... ok\ntest limit::burst ... FAILED\n" });
+  }
   diff(task?: string, maxBytes?: number) {
     this.calls.push(["diff", [task, maxBytes]]);
     return Promise.resolve(task === "api-auth" ? AUTH_DIFF : "");
@@ -71,6 +77,9 @@ mount(() => (
           </View>
           <View testID="open-failed" onPress={() => openTaskDrawer("billing", { tab: "gate" })}>
             <Text class="text-foreground">failed</Text>
+          </View>
+          <View testID="open-ledger" onPress={() => openTaskDrawer("api-auth", { tab: "gate" })}>
+            <Text class="text-foreground">ledger gate</Text>
           </View>
           <View testID="open-running" onPress={() => openTaskDrawer("login-form")}>
             <Text class="text-foreground">running</Text>

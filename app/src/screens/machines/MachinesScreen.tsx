@@ -125,6 +125,8 @@ function MachineSection(props: { store: Store; shell: ShellApi; machine: Machine
   const problem = () => connProblem(store.conn(), props.machine);
   const host = () => machineTarget(props.machine) ?? (machineKind(props.machine) === "local" ? "this computer" : name());
 
+  // "Install jonggrang on <host>" (0.53 `jonggrang machine install`): ssh machines only.
+  const installTarget = () => (machineKind(props.machine) === "ssh" && store.canMachineInstall() ? machineTarget(props.machine) : null);
   const connect = () => {
     error.set(null);
     menu.set(false);
@@ -212,7 +214,15 @@ function MachineSection(props: { store: Store; shell: ShellApi; machine: Machine
               <ActionButton testID={`machine-${id()}-connect`} label={here() ? "Reconnect" : "Connect"} kind="neutral" size={props.touch ? "lg" : "md"} onPress={connect} />
             </View>
             <If when={problem()}>
-              {(p) => <StdioProblem testID={`machine-${id()}-problem`} problem={p()} host={host()} />}
+              {(p) => (
+                <StdioProblem
+                  testID={`machine-${id()}-problem`}
+                  problem={p()}
+                  host={host()}
+                  onInstall={installTarget() ? () => store.machineInstall(installTarget()!) : undefined}
+                  onInstalled={connect}
+                />
+              )}
             </If>
           </InsetCard>
         }

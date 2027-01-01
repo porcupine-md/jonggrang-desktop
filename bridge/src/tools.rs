@@ -99,14 +99,21 @@ pub fn is_valid_key(key: &str) -> bool {
 }
 
 /// `gate_log`: the end of a task's newest gate log (0.49). A task whose
-/// gate never ran answers `no gate log for task …` as an error.
+/// gate never ran answers `no gate log for task …` as an error. 0.53 hosts
+/// fall back to the gate output the ledger keeps (the last 64 KiB of the
+/// task's last gate run) when the log file is gone, e.g. for a gate run in
+/// another checkout: `source` is `ledger`, `path` is null, and `passed`,
+/// `run`, `exit` and `at` describe that run (API_GAPS 36).
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct GateLog {
     #[serde(default)]
     pub task: String,
-    /// The log file on the host.
+    /// `log` (the log file) or `ledger` (0.53); absent before 0.53.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    /// The log file on the host; null for `source: ledger`.
     #[serde(default)]
-    pub path: String,
+    pub path: Option<String>,
     /// The log's full size.
     #[serde(default)]
     pub bytes: u64,
@@ -116,6 +123,25 @@ pub struct GateLog {
     /// The log text, secrets redacted.
     #[serde(default)]
     pub text: String,
+    /// `source: ledger` only: whether that gate run passed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passed: Option<bool>,
+    /// `source: ledger` only: where the gate ran (e.g. `isolated`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+    /// `source: ledger` only: how it ended (e.g. `exit code 101`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit: Option<String>,
+    /// `source: ledger` only: when it ran (Unix seconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<i64>,
+}
+
+impl GateLog {
+    /// Whether the text comes from the ledger's copy, not a log file (0.53).
+    pub fn from_ledger(&self) -> bool {
+        self.source.as_deref() == Some("ledger")
+    }
 }
 
 // 0.53: files_list, grep, git_status/log/branches/diff, host_info and the

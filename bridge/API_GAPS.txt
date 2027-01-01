@@ -1,27 +1,21 @@
 jg-bridge: gaps in jonggrang-sdk / the operator API for a fully native UI
 ==========================================================================
 
-Status against jonggrang-sdk 0.53.0 (git rev d3a4053e, the v0.53.0 tag).
-0.53 closed in the bridge (sdk-053): 7 (pane.process has no exit_code:
-nothing reads it), 13 (project.opened/closed -> Event::Project; candi
-toasts as host.notify source "candi"), 17 (data.code: Error::code() stable,
-`detail` finer; the native module maps them to the app's kinds, never the
-text), 20 (typed files/git/host_info/session_* from the SDK, re-exported
-under the old names), 16 (uptime on macOS), 30 (`jonggrang machine install`,
-CLI only), 41 latency (Remote::host_ping / native ping: `ping` tool, older
-hosts time host_info), 42 (pane_resize), 43 (pane_write), 47 (panes opened
-with pane_open_shell need no confirm), 48 (agent_* resolve the project's
-session), 49 (--ask pre-allows mcp__jonggrang__*), 45 partly (tab_create
-takes project). The app side (store/screens) of ping, project events and
-the terminal is not wired yet. Still OPEN: 50 (NeedsInput.pending).
-0.52 closed items 24, 25, 27, 28, 35, 36, 40, 41 and 44 in the bridge; the
-app side of 35, 36, 40 and 41 (the new fields and calls in the store and
-UI) is done (t7). Items 1-30 were checked against 0.48.0, 31-38 against
-0.49.0 and 0.50.0, 39 against 0.51.0. Each entry: the gap, then CLOSED (by
-which API, and the bridge call) or OPEN (what the bridge does meanwhile,
-what would close it). Hosts on older versions get the old behaviour: the
-bridge degrades per feature (`is_unsupported`, the grant, `pushes_events`,
-StdioTransport::concurrent), as each entry's older-host note says.
+Status against jonggrang 0.53.0 (git rev d3a4053e, the v0.53.0 tag; the
+installed binary) and its CHANGELOG up to [0.53.1]; re-audited by
+gaps-audit-053b. Still OPEN: 23 (NSH QR), 29 (startup failure reasons
+from ssh text), 31 opencode transcripts, 32 Claude answer keys, 34
+(logged_in from a credential file), 37 (by design), 45 (no pane name),
+50 (SDK NeedsInput has no `pending`), 51 (fixed in 0.53.1; the 0.53.0 host
+still needs the workaround). Everything else is CLOSED, each with the
+version and the bridge/app code that uses it. Items 1-30 were first
+checked against 0.48.0, 31-38 against 0.49.0 and 0.50.0, 39-49 against
+0.51.0, 50 against 0.52.0, 51 against 0.53.0. Each entry: the gap, then
+CLOSED (by which API, and the bridge call) or OPEN (what the bridge does
+meanwhile, what would close it). Hosts on older versions get the old
+behaviour: the bridge degrades per feature (`is_unsupported`, the grant,
+`pushes_events`, StdioTransport::concurrent), as each entry's older-host
+note says.
 
 TERMINAL / PANES
 1. Per-pane live output stream. CLOSED: pane stream jonggrang/pane/1
@@ -29,7 +23,10 @@ TERMINAL / PANES
    raw output, resize, exit, lagged. Bridge: Remote::pane_stream ->
    PaneWatch. 0.47 hosts: VersionMismatch -> poll pane_read_with.
 2. No terminal over lite. CLOSED: lite serves term and pane streams.
-   OPEN detail: over lite, detaching a terminal ends the whole connection.
+   The detail that detaching a terminal over lite ended the whole
+   connection is CLOSED in 0.53 by lite multiplexing (per-stream close);
+   the Rust SDK multiplexes itself, so the bridge needed no change and the
+   app had no workaround for it.
 3. pane_read paging. CLOSED: pane_read `offset` and `ansi`
    (Remote::pane_read_with, PaneRead).
 4. pane_keys key names. CLOSED: spec `key_names`. Bridge: KEY_NAMES,
@@ -47,8 +44,9 @@ EVENTS
 7. Program status. CLOSED: pane_list program_status + unseen (typed
    `unseen`; program_status via jg_bridge::program_status, still an
    untyped Value in the SDK), events pane.program_status_changed /
-   process / title / cwd (Event::PaneChange). OPEN: pane.process
-   exit_code is always null.
+   process / title / cwd (Event::PaneChange). The null pane.process
+   exit_code is CLOSED in 0.53: the field is gone (it was always null);
+   nothing in the bridge or app reads it.
 8. pane.output events. CLOSED: pane.output (no content; at most one per
    pane per 250 ms) -> Event::PaneChange{what:"output"}.
 9. Long-poll only. CLOSED: events/subscribe server push. Bridge:
@@ -61,11 +59,18 @@ EVENTS
     agent). Bridge: LedgerEvent::delta, apply_delta(board, ev);
     Event::needs_board_refetch is true only without a delta (0.47).
 12. One project per filter. CLOSED: `projects` (EventFilter::projects).
-    OPEN: cursor retention is still undocumented; reset is the signal.
+    Cursor retention: CLOSED in 0.53 docs (operator-mcp.md: the last 32
+    cursors per server process); an older cursor still answers reset,
+    which the store already handles by refetching.
 13. Host notifications. CLOSED: host.notify / host.seen /
-    host.confirm_pending / host.confirm_resolved (Event::Host). OPEN:
-    host.notify covers only the operator notify tool, not candi toasts;
-    no project open/close events.
+    host.confirm_pending / host.confirm_resolved (Event::Host). Candi
+    toasts and project events: CLOSED in 0.53. candi's own toasts are
+    host.notify with source "candi" (shell/Toasts.tsx candiAgentToast: a
+    finished / needs_attention toast raises the agent's toast, and once one
+    is seen the isRealFinish guess stops for that connection; older hosts
+    keep the guess). project.opened / project.closed -> Event::Project
+    (bridge events.rs); the store still finds projects by projects_list
+    refetch (up to ~2 s late upstream anyway).
 
 MODES / CONNECTION
 14. Granted mode. CLOSED: initialize returns the grant (Operator::grant);
@@ -77,10 +82,12 @@ MODES / CONNECTION
     Machine.lite; the old lite-fallbacks.json is migrated once on open
     (renamed .migrated). Lite-only machines stay in the app dir.
 16. Host info. CLOSED: host_info (Remote::host_info -> HostInfo).
-    OPEN: uptime is Linux only.
+    uptime on macOS: CLOSED in 0.53 (uptime_secs on every OS).
 17. Error not Clone, no codes. CLOSED: Error is Clone with code();
-    clone_error() removed. OPEN: host codes come from refusal texts, a
-    new text may report `failed`.
+    clone_error() removed. Host codes: CLOSED in 0.53 by data.code
+    (Error::code() stable, `detail` finer). The native module maps codes to
+    the app's kinds (ui/errors.ts: not_running, conflict ...), never the
+    text; see the conflict-beats-detail gotcha in project memory.
 
 PAIRING / CONFIRMS
 18. Pair progress/cancel. CLOSED: PairProgress, PairCancel. Bridge:
@@ -101,9 +108,10 @@ TYPED RESULTS
     team_get, review_list are typed; Remote returns them. review_list ->
     Remote::review_list (ReviewQueue with lanes and reviewers);
     Remote::reviews keeps task_list(approval) for the app's JSON shape.
-    OPEN: files_list, grep, git_*, host_info, session_* are Value in the
-    SDK; the bridge types them itself (FileList, GrepResult, GitStatus,
-    GitLog, GitBranches, GitDiff, HostInfo).
+    files_list, grep, git_*, host_info, session_*: CLOSED in 0.53 (typed
+    in the SDK); the bridge re-exports the SDK types under its old names
+    (FileList, GrepResult, GitStatus, GitLog, GitBranches, GitDiff,
+    HostInfo), so the app's JSON shapes did not change.
 21. AgentSummary details. CLOSED: task, harness, model, usage.
 
 FILES
@@ -151,28 +159,37 @@ STDIO (ssh / local, `jonggrang mcp --operator`)
     attach --remote` installs this same binary to ~/.local/bin on the host
     when it is missing (`jonggrang runtime`), but no command or SDK call
     exposes that step, and `jonggrang mcp --operator` over ssh needs
-    jonggrang to be on the host already. OPEN. Bridge: a missing remote
-    jonggrang fails with `[jonggrang_missing]`, and the app tells the user
-    to install it (or to run `jonggrang attach --remote <target>` once).
-    Closing it: a `jonggrang machine install <target>` (or an `--install`
-    flag on `mcp --operator` over ssh), or an SDK function that copies and
-    checks the binary over an ssh target.
+    jonggrang to be on the host already. CLOSED in 0.53 by `jonggrang
+    machine install <ssh-target> --json` (local CLI only, never over the
+    operator API). Bridge: stdio.rs machine_install / Bridge::machine_install
+    runs it and fails with [install_failed] or, on an older local binary,
+    [install_unsupported]; native machine_install(target). App: a missing
+    remote jonggrang still fails with `[jonggrang_missing]`; where that
+    error shows (AddMachine SSH form, the machines list card, the machine
+    page) an ssh machine gets "Install jonggrang on <host>"
+    (machines/parts.tsx StdioProblem onInstall, store.canMachineInstall /
+    machineInstall), which connects again on success. The install.sh
+    command stays below it as the fallback (no local jonggrang, mobile).
 
 V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
 31. No agent_transcript. CLOSED in 0.50: agent_transcript {agent, after,
     limit} (Remote::agent_transcript -> TranscriptPage: user, assistant,
     tool_use, tool_result, permission_request, system, with a cursor) and
     the agent.transcript event (Event::AgentTranscript, cursor only).
-    OPEN detail: only Claude Code and Codex logs are read; pi and opencode
-    answer supported: false, and 0.49 hosts have no tool (Remote::features
-    .transcript false). For both the bridge keeps parse_transcript(scrollback,
-    harness) over pane_read text.
+    Pi transcripts: CLOSED in 0.52 (supported: true; 0 events until the
+    first turn, so store.transcript() falls back to the pane's scrollback
+    while host items are empty, lead-page-harness). OPEN detail: opencode
+    answers supported: false (0.53 Known limits: its SQLite schema changes
+    too often), and 0.49 hosts have no tool (Remote::features.transcript
+    false). For both the bridge keeps parse_transcript(scrollback, harness)
+    over pane_read text.
 32. No needs-input state. CLOSED in 0.50: team_status agents carry state
     (working, needs_input, idle, blocked, failed), state_since and
     needs_input {text, answer_keys}; each change is an agent.state event
-    (Event::AgentState, apply_agent_state patches the board). OPEN detail:
-    Claude's answer keys are always 1/2/3 and Codex has no approval hook
-    (host CHANGELOG, Known limits). 0.49 hosts: detect_needs_input(screen,
+    (Event::AgentState, apply_agent_state patches the board). Codex: 0.53
+    --ask runs it with --ask-for-approval untrusted (not tested upstream
+    against a real codex). OPEN detail: Claude's answer keys are always
+    1/2/3. 0.49 hosts: detect_needs_input(screen,
     harness) over pane_read {screen: true} stays the fallback. Host confirms
     still come from pending_confirms / host.confirm_*.
 33. No prompt queue. CLOSED in 0.50: agent_prompt {queue, answer} ->
@@ -200,9 +217,13 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
 36. task_get had no gate result and no commit field. CLOSED in 0.52 by
     `commit` and `gate {passed, at, summary}` on task_get (Remote::task_get;
     TaskDetail keeps them in its extra fields, read by the Rail's last run and store.taskMeta). The gate's
-    output is still gate_log {task, max_bytes} (Remote::gate_log -> GateLog),
-    which answers "no gate log for task …" for a gate that ran elsewhere or
-    never. Older hosts: the commit is only in review_list's approvals and in
+    output is gate_log {task, max_bytes} (Remote::gate_log -> GateLog). A
+    gate that ran elsewhere: CLOSED in 0.53, gate_log answers path: null,
+    source "ledger" and passed / run / exit / at from the last 64 KiB the
+    ledger keeps (the old GateLog with path: String failed to decode it;
+    now path is Option and GateLog::from_ledger). The drawer's Gate log tab
+    captions the source (drawer/model.ts gateSourceText, testID
+    drawer-gate-source). A gate that never ran still answers "no gate log". Older hosts: the commit is only in review_list's approvals and in
     the board-update text.
 37. Host confirms can only be answered on the host (candi), by design.
     The app shows pending_confirms / host.confirm_* as waiting, with no
@@ -220,7 +241,9 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     qualified_id, pane tools take <session>/<pane> or project. Bridge:
     Remote::pane_sessions (pane_list schema) / Remote::panes; the store keys panes
     by qualified id and session-follow runs only on hosts before 0.51. Still
-    own-session only: workspace_list / tab_list / layout. Was: OPEN. Meanwhile the app
+    own-session only in 0.51: workspace_list / tab_list / layout; CLOSED in
+    0.53, they (and agent_*) take session / project and resolve the
+    project's session. Was: OPEN. Meanwhile the app
     moves an ssh/local connection to the open project's session
     (set_machine_session reconnects with --session S), and on iroh/lite,
     which cannot move, shows a "runs in session S" banner; panes are
@@ -243,27 +266,33 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     read). Older hosts:
     the sidebar's activity line reads agent_transcript for working agents
     nobody watches (at most every 5 s, after agent.transcript events), and
-    0.49 hosts and pi/opencode fall back to program_status msg. Still OPEN:
-    no latency call; the footer times host_info once per connection.
-42. No pane_resize {pane, cols, rows}. OPEN. The pane's grid size is
-    candi's (the host window). Meanwhile the Terminal tab draws it 1:1 with
+    0.49 hosts and pi/opencode fall back to program_status msg. Latency:
+    CLOSED in 0.53 by the `ping` tool (Remote::host_ping, native ping,
+    store backend.ping); older hosts time host_info.
+42. No pane_resize {pane, cols, rows}. CLOSED in 0.53: pane_resize on panes
+    the connection opened (panes/controller.ts, store paneResize). Older hosts and
+    the user's own panes: the grid size is candi's (the host window), and
+    the Terminal tab draws it 1:1 with
     horizontal scroll while in focus mode (no soft wrap), so full-screen
     TUIs (vim, htop, less) line up; reflow stays for reading when
-    unfocused. Closing it: pane_resize, so focus mode can size the pane to
-    the view.
-43. No raw input bytes (pane_write {pane, data}). OPEN. Focus mode maps
+    unfocused.
+43. No raw input bytes (pane_write {pane, data}). CLOSED in 0.53: pane_write
+    (Remote::pane_write / pane_write_bytes, always base64, see 51;
+    panes/controller.ts). Older hosts: focus mode maps
     keystrokes to pane_send (text, no Enter) and pane_keys names
     (panes/model.ts parseTerminalData); a sequence the host cannot name
     goes through pane_send as text, and mouse reports / emulator answers
-    are dropped. Closing it: pane_write with the bytes the terminal emits.
+    are dropped.
 44. No pane output stream over stdio (planned upstream as
     op-stdio-concurrent). CLOSED in 0.52 by pane/subscribe over stdio (see
     27); ssh/local hosts stream panes like iroh/lite. Older stdio hosts:
     polling pane_read (panes/stream.ts FOCUS_POLL_MS 120, POLL_MS 250
     unfocused).
 45. tab_create / pane_split take no project or session and cannot name the
-    pane (a new shell shows as its program). OPEN. Closing it: {project,
-    name} on tab_create and pane_split.
+    pane (a new shell shows as its program). Partly CLOSED in 0.53:
+    tab_create / pane_split take session / project, and pane_open_shell
+    {cwd} gives the app its own shells. OPEN: no `name` on tab_create /
+    pane_split / pane_open_shell, so a shell still shows as its program.
 46. GTK host: application menu accelerators may fire before the keymap
     bindings focus mode adds (overFocused) while typing into a pane.
     CLOSED (verified under Xvfb + xdotool on a real 0.51 host, agent pane):
@@ -272,36 +301,42 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     Also found: the GTK Terminal takes the click, so pane-frame's onPress
     never fires there; the first keystroke starts focus mode instead.
 47. Typing into a shell pane needs a candi confirm in control mode (0.51:
-    pane_send / pane_keys to a pane that is not an agent's). OPEN. With
-    nobody attached to the operator's session every key is denied at once
+    pane_send / pane_keys to a pane that is not an agent's). CLOSED in 0.53:
+    panes the connection opened with pane_open_shell take pane_send /
+    pane_keys / pane_write / pane_close with no confirm (store ownsPane);
+    the user's own panes keep the confirm. For those
+    (and on older hosts), with nobody attached to the operator's session every key is denied at once
     (confirm_nobody); the app stops focus mode and shows a banner
     (panes/model.ts typingRefusal). "a: this kind" lasts one operator
-    connection. Closing it: pre-allow operator writes to panes the operator
-    opened itself (e.g. pane_open_shell, or tab_create/pane_split marking
-    the pane as the device's), without a confirm.
+    connection.
 48. agent_interrupt resolves the agent's pane through the operator's own
     candi session, not the project's (0.51, jg-mcp operator_agents.rs
-    interrupt(): pane_keys with the bare pane id and no project). OPEN. An
+    interrupt(): pane_keys with the bare pane id and no project). CLOSED in
+    0.53: agent_interrupt / prompt / stop / restart resolve the project's
+    session and fail `not_running` when it is stopped. On 0.51/0.52 an
     operator started with --session S (a saved machine session, often a
     stopped throwaway) fails with "candi is not running", or presses esc in
     another team's pane with the same id. The bridge works around it on
     0.51 hosts (agents.rs interrupt_agent: team_status pane, then pane_keys
-    with project). Closing it: interrupt() passes the project (or the
-    session that runs it) to pane_action.
+    with project).
 49. No way to pre-allow jonggrang's own MCP tools for a running team
     (0.51). Under --ask every mcp__jonggrang__* tool prompts once per agent
     (12 answers for a 2-task toy, v6 F7); team_set has no allow rule and
-    the operator cannot write Claude's allowedTools. OPEN. The app works
-    around it (screens/inbox/autoAllow.ts): with "Always allow jonggrang
-    tools" on, it answers each jonggrang tool prompt with Claude's "don't
-    ask again" key as it appears. Closing it: jonggrang pre-allows
-    mcp__jonggrang__* at team start even in --ask, or team_set
-    {allow_tools: ["mcp__jonggrang__*"]} writes the rule for each agent.
+    the operator cannot write Claude's allowedTools. CLOSED in 0.53: --ask
+    pre-allows mcp__jonggrang__* per run (team key
+    ask.allow_jonggrang_tools, default true, read via team_get team.ask).
+    Older hosts (and the key set to false): screens/inbox/autoAllow.ts,
+    with "Always allow jonggrang tools" on, answers each jonggrang tool
+    prompt with Claude's "don't ask again" key as it appears.
 50. team_status needs_input has no `pending` (0.52). The SDK's NeedsInput
     struct (kind, text, tool, target, options, options_source, dialog,
     answer_keys) has no `pending` field and no flatten, so the count of
     stacked prompts is dropped from team_status; only the agent.state
-    event's raw data.detail carries it. OPEN. The store reads it from
+    event's raw data.detail carries it. 0.53 hosts send `pending` in
+    team_status too; the SDK still drops it. OPEN upstream. The bridge
+    restores it (Remote::team_status_json + restore_needs_input_pending,
+    used by native team_status / team_status_of; tests/sdk053.rs). The
+    store also reads it from
     agent.state (applyAgentState) and keys an answered prompt by
     state_since plus pending (agentModel promptKeyOf); without it, by
     state_since alone. Closing it: `pending` on NeedsInput (or #[serde(flatten)]
@@ -311,7 +346,8 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     its emptiness check, so a lone Enter ("\r"), space or tab written with
     encoding utf8 fails "[bad_argument] pane_write: missing required
     argument `data`" (found by e2e-real flow 15: `echo hi` typed, Return
-    refused). OPEN. Worked around: the bridge sends every write base64
+    refused). CLOSED in 0.53.1 (data passed byte-exact); the installed
+    0.53.0 still has the bug, so the workaround stays. Worked around: the bridge sends every write base64
     (Remote::pane_write and pane_write_bytes; tests/sdk053.rs checks a lone
     "\r" and whitespace-only writes against a fake that refuses them in
     utf8), so the app never sends utf8. Closing it: write()

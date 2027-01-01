@@ -14,6 +14,15 @@ backend.savedSsh = [{ id: "p1", label: "gpu", target: "me@gpu.lan", session: "ma
 backend.sshFailures = {
   "me@bad": "[ssh_auth] ssh me@bad: login refused. The app runs ssh with BatchMode (no password prompt) (stderr: me@bad: Permission denied (publickey).)",
   "me@nojg": "[jonggrang_missing] jonggrang is not installed on the host (not on PATH, nor ~/.local/bin/jonggrang)",
+  "me@noinst": "[jonggrang_missing] jonggrang is not installed on the host (not on PATH, nor ~/.local/bin/jonggrang)",
+};
+// `jonggrang machine install` (0.53): me@noinst fails; a successful install makes the next connect work.
+backend.installs = { "me@noinst": "refused by the host: [install_failed] ssh me@noinst: connection reset by peer" };
+const machineInstall = backend.machineInstall.bind(backend);
+backend.machineInstall = async (target: string) => {
+  const r = await machineInstall(target);
+  delete backend.sshFailures[target.trim()];
+  return r;
 };
 const store = setStore(backend, FAST);
 /** A local jonggrang appears: "This computer" is listed. */

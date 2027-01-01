@@ -245,6 +245,18 @@ impl Remote {
         self.run(TeamStatusArgs::new()).await
     }
 
+    /// `team_status` as the app's JSON: the typed [`BoardStatus`] plus
+    /// `needs_input.pending` (0.53: stacked permission prompts), which the
+    /// SDK's `NeedsInput` drops (API_GAPS 50), copied back from the host's
+    /// text per agent id.
+    pub async fn team_status_json(&self) -> Result<Value> {
+        let text = self.run_text(TeamStatusArgs::new()).await?;
+        let board = TeamStatusArgs::decode(text.clone())?;
+        let mut v = serde_json::to_value(&board).map_err(|e| Error::Invalid(e.to_string()))?;
+        restore_needs_input_pending(&mut v, &text);
+        Ok(v)
+    }
+
     /// `task_list`, optionally by status (`queued`, `review`, `approval`, ...).
     pub async fn task_list(&self, status: Option<&str>) -> Result<Vec<TaskSummary>> {
         let mut a = TaskListArgs::new();
@@ -623,5 +635,34 @@ mod task_ledger_tests {
         assert_eq!(l[0], TaskLedger { task: "a".into(), claimed_at: Some(200.0), claimed_by: Some("a3".into()), done_at: Some(400.0), commit: Some("9f2c3e1".into()) });
         assert_eq!(l[1].claimed_at, Some(210.0));
         assert_eq!(l[1].commit, None);
+    }
+}
+
+/// Copies each agent's `needs_input.pending` from the host's `team_status`
+/// text into `board` (the serialized [`BoardStatus`]), matched by agent id.
+/// A text that is not JSON, or agents without it, change nothing.
+pub fn restore_needs_input_pending(board: &mut Value, host_text: &str) {
+    let Ok(raw) = serde_json::from_str::<Value>(host_text) else {
+        return;
+    };
+    let pending: std::collections::HashMap<&str, &Value> = raw["agents"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            let p = a.get("needs_input")?.get("pending")?;
+            p.is_u64().then_some((a.get("id")?.as_str()?, p))
+        })
+        .collect();
+    if pending.is_empty() {
+        return;
+    }
+    for a in board["agents"].as_array_mut().into_iter().flatten() {
+        let Some(p) = a["id"].as_str().and_then(|id| pending.get(id)) else {
+            continue;
+        };
+        if let Some(n) = a.get_mut("needs_input").and_then(Value::as_object_mut) {
+            n.insert("pending".into(), (*p).clone());
+        }
     }
 }

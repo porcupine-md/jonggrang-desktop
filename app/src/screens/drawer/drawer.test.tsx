@@ -11,6 +11,7 @@ import {
   diffTotals,
   drawerState,
   gateEmptyText,
+  gateSourceText,
   gateLines,
   historyLines,
   leaseRows,
@@ -450,4 +451,20 @@ test("model: activity history from the claim, gate and commit (BB-16)", () => {
   expect(historyLines(meta, { passed: true, at: 1_500 }, 1_200_000).map((l) => l.text)).toEqual(["task claimed · worker-1"]);
   expect(historyLines({ claimedAt: null, claimedBy: null, doneAt: null, commit: null }, null)).toEqual([]);
   expect(historyLines({ ...meta, commit: null }, { passed: false, at: 2_000, summary: "2 tests failed" }).map((l) => l.text)).toEqual(["task claimed · worker-1", "gate failed · 2 tests failed"]);
+});
+
+test("model: gate log source caption (0.53 ledger fallback)", () => {
+  expect(gateSourceText({ path: ".jonggrang/gates/t.log", truncated: false })).toBeNull();
+  expect(gateSourceText({ path: ".jonggrang/gates/t.log", truncated: true })).toBe("Showing the end of .jonggrang/gates/t.log");
+  expect(gateSourceText({ path: null, truncated: false, source: "ledger", run: "isolated", exit: "exit code 101" })).toBe("The last gate output the host kept in its ledger (isolated, exit code 101): the log file is gone.");
+  expect(gateSourceText({ path: null, truncated: true, source: "ledger" })).toBe("The end of the last gate output the host kept in its ledger: the log file is gone.");
+});
+
+test("drawer: a gate run elsewhere shows the ledger's copy (0.53)", async () => {
+  const app = await open(ENTRY, DESKTOP);
+  await app.press("id:open-ledger");
+  await app.waitFor("id:drawer-gate");
+  await app.waitUntil(() => app.texts("id:drawer-gate").join("\n").includes("limit::burst ... FAILED"));
+  expect(app.texts("id:drawer-gate-source").join("")).toContain("kept in its ledger (isolated, exit code 101)");
+  expect(app.shows("id:drawer-gate-empty")).toBe(false);
 });

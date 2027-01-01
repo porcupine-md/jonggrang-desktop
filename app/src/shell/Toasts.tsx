@@ -4,7 +4,7 @@
 // (v3 Banner + Pill, UI font); red stays for the error toasts below.
 import { cleanup, effect, signal, Text, untracked, View } from "nsh";
 import { Toast as BaseToast, ToastStack } from "nsh/base";
-import type { Store } from "../store";
+import type { JgEvent, Store } from "../store";
 import { resolveAgentStatus, type AgentStatus } from "../ui/tokens";
 import type { NavItem, ShellApi } from "../screens";
 import { inboxCounts, isNeedsYou, observeStatuses, paneOf } from "../screens/inbox/model";
@@ -34,6 +34,21 @@ export const TOAST_INSET = 8;
  * again, or one seen for the first time is not.
  */
 export const isRealFinish = (workedSinceFinish: boolean, status: AgentStatus): boolean => status === "done" && workedSinceFinish;
+
+/**
+ * 0.53: candi's own toasts arrive as `host.notify` with `source: "candi"`, `toast`
+ * (`finished` / `needs_attention` / `info`) and the `pane` it is about. What one says about an agent:
+ * the agent whose pane it names and the toast kind, or null (another source, no pane, no agent).
+ * The pane is candi's bare id (`w1:p2`); the store's may be session-qualified (`s/w1:p2`).
+ */
+export function candiAgentToast(e: JgEvent, agents: readonly { name: string; pane?: unknown }[]): { agent: string; toast: string } | null {
+  if (e.type !== "host" || e.what !== "notify") return null;
+  const raw = e.raw ?? {};
+  if (raw.source !== "candi" || typeof raw.toast !== "string" || typeof raw.pane !== "string" || !raw.pane) return null;
+  const pane = raw.pane;
+  const a = agents.find((x) => typeof x.pane === "string" && (x.pane === pane || x.pane.endsWith(`/${pane}`)));
+  return a ? { agent: a.name, toast: raw.toast } : null;
+}
 
 /** The stack lays toasts out a toast's height (at most) plus a gap apart, collapsed too: two
  * toasts never draw on top of each other (v5 real-host round, open item 4). A needs-you toast is
@@ -103,12 +118,49 @@ export function createAppToasts(props: { store: Store; shell: ShellApi; shown?: 
     queueMicrotask(() => untracked(() => toasts.set(toasts().filter((t) => !(t.tone === "amber" && redundant(t))))));
   });
 
+  /** Shows `fresh` toasts (newest kept) and dismisses each after TOAST_MS. */
+  const raise = (fresh: AppToast[]) => {
+    // Written outside the observing run so the graph does not re-run from inside it.
+    queueMicrotask(() => toasts.set(nextToasts(toasts(), fresh, redundant)));
+    for (const t of fresh) {
+      const h = setTimeout(() => {
+        timers.delete(h);
+        dismiss(t.id);
+      }, TOAST_MS);
+      timers.add(h);
+    }
+  };
+
+  /** 0.53: the host relays candi's own agent toasts (host.notify, source candi). Once one came, the
+   * finished toasts are candi's (it saw the agent finish) and the status guess below stops raising
+   * them; an older host, or candi with its toasts off, keeps the guess. Needs-you toasts stay on the
+   * host's agent state either way (it knows stacked prompts and the prompt's kind). */
+  let candiToasts = false;
+  const stopEvents = store.onEvents(
+    (events) => {
+      const agents = untracked(() => store.agents());
+      const fresh: AppToast[] = [];
+      for (const e of events) {
+        const c = candiAgentToast(e, agents);
+        if (!c || (c.toast !== "finished" && c.toast !== "needs_attention")) continue;
+        candiToasts = true;
+        if (c.toast !== "finished") continue;
+        const pane = untracked(() => paneOf(store, c.agent));
+        if (pane && untracked(() => store.visiblePanes()).includes(pane.id)) continue; // already on screen
+        fresh.push({ id: ++seq, agent: c.agent, title: `${c.agent} finished`, tone: "blue" });
+      }
+      if (fresh.length) raise(fresh);
+    },
+    { replay: false }, // a toast from before this stack mounted is old news
+  );
+  cleanup(() => void stopEvents());
+
   /** Agents seen working since this stack mounted (since connect) and since their last finish. */
   const worked = new Set<string>();
   effect(() => {
     store.agents();
     store.panes();
-    const changed = observeStatuses(store).filter((c) => isNeedsYou(c.status) || isRealFinish(worked.has(c.name), c.status));
+    const changed = observeStatuses(store).filter((c) => isNeedsYou(c.status) || (!candiToasts && isRealFinish(worked.has(c.name), c.status)));
     for (const a of untracked(() => store.agents())) {
       const st = untracked(() => resolveAgentStatus(paneOf(store, a), a.status));
       if (st === "working") worked.add(a.name);
@@ -130,15 +182,7 @@ export function createAppToasts(props: { store: Store; shell: ShellApi; shown?: 
         });
       }
       if (fresh.length === 0) return;
-      // Written outside the observing run so the graph does not re-run from inside it.
-      queueMicrotask(() => toasts.set(nextToasts(toasts(), fresh, redundant)));
-      for (const t of fresh) {
-        const h = setTimeout(() => {
-          timers.delete(h);
-          dismiss(t.id);
-        }, TOAST_MS);
-        timers.add(h);
-      }
+      raise(fresh);
     });
   });
 

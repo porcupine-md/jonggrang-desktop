@@ -52,6 +52,7 @@ import type {
   PaneProcess,
   Project,
   SavedSshMachine,
+  MachineInstall,
   SessionList,
   Tab,
   TaskAddInput,
@@ -1742,6 +1743,15 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       const m = await backend.addSshMachine(target.trim(), label?.trim() || undefined, session?.trim() || undefined);
       await refreshMachines();
       return m;
+    },
+    /** Whether "Install jonggrang on this host" can be offered: desktop, a local jonggrang, and a
+     * core that runs `jonggrang machine install` (0.53). */
+    canMachineInstall: (): boolean => !!backend.machineInstall && stdioSupported() === true && localAvailable(),
+    /** Installs or updates jonggrang on the ssh host `target` (`jonggrang machine install`, 0.53).
+     * Rejects with the reason; the caller shows it (no toast) and connects again on success. */
+    machineInstall(target: string): Promise<MachineInstall> {
+      if (!backend.machineInstall) return Promise.reject(new Error("unsupported: this core cannot install jonggrang on a host"));
+      return backend.machineInstall(target.trim());
     },
     async addLocalMachine(label?: string): Promise<Machine> {
       const m = await backend.addLocalMachine(label?.trim() || undefined);

@@ -1,7 +1,7 @@
 // Task drawer model (design/v4-SPEC.md §3.4): pure functions the drawer and its
 // tests share. The unified diff parser, the review comment batch, gate log
 // highlighting, the state pill, the check strip and the activity lines.
-import { taskStepsOf, type Approval, type JgEvent, type TaskDetail, type TaskStep, type TaskSummary, type TranscriptItem } from "../../store";
+import { taskStepsOf, type Approval, type GateLog, type JgEvent, type TaskDetail, type TaskStep, type TaskSummary, type TranscriptItem } from "../../store";
 import { toolVerb } from "../agent/model";
 
 export type DrawerTab = "overview" | "conversation" | "changes" | "gate" | "activity";
@@ -167,6 +167,20 @@ export function gateLines(text: string): GateLine[] {
     .replace(/\n$/, "")
     .split("\n")
     .map((t) => ({ text: t, fail: FAIL_LINE.test(t) && !/\b0 failed\b/i.test(t) && !/^\s*(PASS|ok)\b/.test(t) }));
+}
+
+/**
+ * The caption over the Gate log text: where it comes from. A whole log file needs none; the end of
+ * one names the file; 0.53's ledger copy (the log file is gone, e.g. the gate ran in another
+ * checkout) says so, with where it ran and how it ended.
+ */
+export function gateSourceText(log: Pick<GateLog, "path" | "truncated" | "source" | "run" | "exit">): string | null {
+  if (log.source === "ledger") {
+    const how = [log.run, log.exit].filter((x) => !!x).join(", ");
+    return `${log.truncated ? "The end of the" : "The"} last gate output the host kept in its ledger${how ? ` (${how})` : ""}: the log file is gone.`;
+  }
+  if (!log.truncated) return null;
+  return log.path ? `Showing the end of ${log.path}` : "Showing the end of the gate log";
 }
 
 /**

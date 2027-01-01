@@ -1259,6 +1259,93 @@ pub fn parse_saved_ssh(text: &str) -> Vec<SavedSshMachine> {
 }
 
 
+/// What `jonggrang machine install <target> --json` did (0.53,
+/// [`Bridge::machine_install`](crate::Bridge::machine_install)).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MachineInstall {
+    /// The ssh target.
+    #[serde(default)]
+    pub target: String,
+    /// False when the host was already up to date.
+    #[serde(default)]
+    pub installed: bool,
+    /// The version now on the host.
+    #[serde(default)]
+    pub version: Option<String>,
+    /// Where it is (`~/.local/bin/jonggrang`).
+    #[serde(default)]
+    pub path: Option<String>,
+    /// The version found before, if any.
+    #[serde(default)]
+    pub was: Option<String>,
+    /// `local` (this binary copied) or `release` (downloaded); null when nothing was copied.
+    #[serde(default)]
+    pub source: Option<String>,
+    /// The host's OS/arch.
+    #[serde(default)]
+    pub platform: Option<String>,
+}
+
+/// How long `jonggrang machine install` may take (a release download plus the copy over ssh).
+pub const MACHINE_INSTALL_SECS: u64 = 600;
+
+/// Reads what `jonggrang machine install <target> --json` printed and how it
+/// exited. Success: its JSON. A failure is `[install_failed] <its error>`
+/// ([`Error::Refused`], from `{"error": …}` or the stderr tail), and a local
+/// jonggrang before 0.53 (no `install` subcommand) `[install_unsupported]`
+/// ([`Error::VersionMismatch`]).
+pub fn parse_machine_install(success: bool, stdout: &str, stderr: &str) -> Result<MachineInstall> {
+    let json = serde_json::from_str::<Value>(stdout.trim()).ok();
+    if success {
+        if let Some(v) = json.clone().filter(|v| v.get("error").is_none()) {
+            return serde_json::from_value(v).map_err(|e| Error::Invalid(format!("machine install: {e}")));
+        }
+    }
+    let err = json
+        .as_ref()
+        .and_then(|v| v.get("error"))
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| stderr.trim().lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_owned());
+    if json.is_none() && (stderr.contains("unrecognized subcommand") || stderr.contains("unexpected argument")) {
+        return Err(Error::VersionMismatch(
+            "[install_unsupported] this computer's jonggrang has no `machine install` (0.53 or later has)".into(),
+        ));
+    }
+    Err(Error::Refused(format!(
+        "[install_failed] {}",
+        if err.is_empty() { "jonggrang machine install failed" } else { &err }
+    )))
+}
+
+/// Runs `jonggrang machine install <target> --json` with `bin` (this
+/// computer's jonggrang): installs or updates jonggrang as
+/// `~/.local/bin/jonggrang` on the ssh host (0.53, API_GAPS 30). Desktop only.
+pub async fn machine_install(bin: &Path, target: &str) -> Result<MachineInstall> {
+    #[cfg(any(target_os = "ios", target_os = "android"))]
+    {
+        let _ = (bin, target);
+        Err(unsupported())
+    }
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    {
+        SshTarget::parse(target)?;
+        let out = tokio::time::timeout(
+            Duration::from_secs(MACHINE_INSTALL_SECS),
+            tokio::process::Command::new(bin)
+                .args(["machine", "install", target.trim(), "--json"])
+                .stdin(std::process::Stdio::null())
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .map_err(|_| Error::Refused("[install_failed] jonggrang machine install timed out".into()))?
+        .map_err(|e| Error::Refused(format!("[install_failed] could not run {}: {e}", bin.display())))?;
+        parse_machine_install(out.status.success(), &String::from_utf8_lossy(&out.stdout), &String::from_utf8_lossy(&out.stderr))
+    }
+}
+
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1355,5 +1442,30 @@ mod tests {
         assert!(matches!(tool_text("x", &r), Err(Error::ModeTooLow(_))));
         let r = json!({"content":[{"type":"text","text":"a"},{"type":"text","text":"b"}]});
         assert_eq!(tool_text("x", &r).unwrap(), "a\nb");
+    }
+}
+
+#[cfg(test)]
+mod install_tests {
+    use super::*;
+
+    #[test]
+    fn machine_install_json_and_errors() {
+        let ok = parse_machine_install(
+            true,
+            r#"{"target":"me@box","installed":true,"version":"0.53.0","path":"/home/me/.local/bin/jonggrang","was":null,"source":"local","platform":"linux-x86_64"}"#,
+            "",
+        )
+        .unwrap();
+        assert!(ok.installed);
+        assert_eq!((ok.version.as_deref(), ok.was.as_deref(), ok.source.as_deref()), (Some("0.53.0"), None, Some("local")));
+        let e = parse_machine_install(false, r#"{"error":"ssh me@box: Permission denied (publickey)"}"#, "").unwrap_err();
+        assert!(matches!(&e, Error::Refused(m) if m == "[install_failed] ssh me@box: Permission denied (publickey)"), "{e:?}");
+        let e = parse_machine_install(false, "", "error: unrecognized subcommand 'install'\n\nUsage: jonggrang machine <COMMAND>\n").unwrap_err();
+        assert!(matches!(&e, Error::VersionMismatch(m) if m.starts_with("[install_unsupported]")), "{e:?}");
+        let e = parse_machine_install(false, "", "boom\n").unwrap_err();
+        assert!(matches!(&e, Error::Refused(m) if m == "[install_failed] boom"), "{e:?}");
+        let e = parse_machine_install(false, "", "").unwrap_err();
+        assert!(matches!(&e, Error::Refused(m) if m == "[install_failed] jonggrang machine install failed"), "{e:?}");
     }
 }
