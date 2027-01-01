@@ -1,0 +1,302 @@
+// Task drawer model (design/v4-SPEC.md §3.4): pure functions the drawer and its
+// tests share. The unified diff parser, the review comment batch, gate log
+// highlighting, the state pill, the check strip and the activity lines.
+import type { Approval, JgEvent, TaskDetail, TaskSummary } from "../../store";
+
+export type DrawerTab = "overview" | "conversation" | "changes" | "gate" | "activity";
+
+export const DRAWER_TABS: readonly { id: DrawerTab; label: string }[] = [
+  { id: "overview", label: "Overview" },
+  { id: "conversation", label: "Conversation" },
+  { id: "changes", label: "Changes" },
+  { id: "gate", label: "Gate log" },
+  { id: "activity", label: "Activity" },
+];
+
+// ---------------------------------------------------------------- diff
+
+export type DiffLineKind = "add" | "del" | "ctx" | "hunk" | "note";
+
+export interface DiffLine {
+  kind: DiffLineKind;
+  /** The text without its " "/"+"/"-" prefix (the whole header for "hunk"). */
+  text: string;
+  /** Line number in the old file (del, ctx). */
+  oldNo: number | null;
+  /** Line number in the new file (add, ctx). */
+  newNo: number | null;
+}
+
+export interface DiffFile {
+  path: string;
+  /** The old path of a rename. */
+  from: string | null;
+  additions: number;
+  deletions: number;
+  binary: boolean;
+  lines: DiffLine[];
+}
+
+const HUNK = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+
+/** Splits `git diff` text (the operator's `diff {task}`) into files with numbered lines. */
+export function parseUnifiedDiff(text: string): DiffFile[] {
+  const files: DiffFile[] = [];
+  let f: DiffFile | null = null;
+  let oldNo = 0;
+  let newNo = 0;
+  let inHunk = false;
+  for (const raw of text.split("\n")) {
+    if (raw.startsWith("diff --git ")) {
+      const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(raw);
+      f = { path: m?.[2] ?? raw.slice(11), from: null, additions: 0, deletions: 0, binary: false, lines: [] };
+      if (m && m[1] !== m[2]) f.from = m[1];
+      files.push(f);
+      inHunk = false;
+      continue;
+    }
+    if (!f) continue;
+    const h = HUNK.exec(raw);
+    if (h) {
+      oldNo = Number(h[1]);
+      newNo = Number(h[2]);
+      inHunk = true;
+      f.lines.push({ kind: "hunk", text: raw, oldNo: null, newNo: null });
+      continue;
+    }
+    if (!inHunk) {
+      if (raw.startsWith("Binary files")) f.binary = true;
+      else if (raw.startsWith("rename from ")) f.from = raw.slice(12);
+      else if (raw.startsWith("+++ b/")) f.path = raw.slice(6);
+      else if (raw.startsWith("+") && !raw.startsWith("+++")) {
+        // A header-less snippet (no @@): number the added lines from 1.
+        inHunk = true;
+        newNo = 1;
+        oldNo = 1;
+      } else continue;
+      if (!inHunk) continue;
+    }
+    if (raw.startsWith("+")) {
+      f.lines.push({ kind: "add", text: raw.slice(1), oldNo: null, newNo: newNo++ });
+      f.additions += 1;
+    } else if (raw.startsWith("-")) {
+      f.lines.push({ kind: "del", text: raw.slice(1), oldNo: oldNo++, newNo: null });
+      f.deletions += 1;
+    } else if (raw.startsWith(" ")) {
+      f.lines.push({ kind: "ctx", text: raw.slice(1), oldNo: oldNo++, newNo: newNo++ });
+    } else if (raw.startsWith("\\")) {
+      f.lines.push({ kind: "note", text: raw, oldNo: null, newNo: null });
+    }
+  }
+  return files;
+}
+
+export function diffTotals(files: readonly DiffFile[]): { files: number; additions: number; deletions: number } {
+  return {
+    files: files.length,
+    additions: files.reduce((n, f) => n + f.additions, 0),
+    deletions: files.reduce((n, f) => n + f.deletions, 0),
+  };
+}
+
+/** The line number a comment on `line` refers to: the new side, else the old one. */
+export const lineNo = (line: DiffLine): number | null => line.newNo ?? line.oldNo;
+
+/** A stable key of one diff line: `path:n` (new side) or `path:-n` (a removed line). */
+export function lineKey(path: string, line: DiffLine): string {
+  return line.newNo != null ? `${path}:${line.newNo}` : `${path}:-${line.oldNo}`;
+}
+
+// ---------------------------------------------------------------- review comments
+
+export interface PendingComment {
+  id: string;
+  file: string;
+  line: number;
+  /** The comment is on a removed line (old numbering). */
+  removed?: boolean;
+  text: string;
+}
+
+/** `path:line` as the batch writes it (a removed line says so). */
+export const commentRef = (c: PendingComment) => `${c.file}:${c.line}${c.removed ? " (removed line)" : ""}`;
+
+function sorted(comments: readonly PendingComment[]): PendingComment[] {
+  return [...comments].sort((a, b) => (a.file === b.file ? a.line - b.line : a.file < b.file ? -1 : 1));
+}
+
+/** Send to <assignee>: every pending comment in one prompt, with file:line references. */
+export function commentsPrompt(task: string, comments: readonly PendingComment[]): string {
+  const n = comments.length;
+  const lines = sorted(comments).map((c) => `- ${commentRef(c)}: ${c.text.trim()}`);
+  return [`Review comments on ${task} (${n} comment${n === 1 ? "" : "s"}). Address each, then run the gate again:`, ...lines].join("\n");
+}
+
+/** Reject with comments: the comments become the reason. */
+export function rejectReason(comments: readonly PendingComment[]): string {
+  return sorted(comments)
+    .map((c) => `${commentRef(c)}: ${c.text.trim()}`)
+    .join("\n");
+}
+
+// ---------------------------------------------------------------- gate log
+
+export interface GateLine {
+  text: string;
+  fail: boolean;
+}
+
+const FAIL_LINE = /\b(FAIL(ED)?|fail(ed|ure|ures)?|error(\[E\d+\])?|panicked|assertion|✗|✖)\b|^\s*●\s|\bexpected\b.*\breceived\b|exit [1-9]/i;
+/** The gate output split in lines, each marked when it reads as a failure ("0 failed" and PASS lines are not). */
+export function gateLines(text: string): GateLine[] {
+  return text
+    .replace(/\n$/, "")
+    .split("\n")
+    .map((t) => ({ text: t, fail: FAIL_LINE.test(t) && !/\b0 failed\b/i.test(t) && !/^\s*(PASS|ok)\b/.test(t) }));
+}
+
+// ---------------------------------------------------------------- state pill
+
+export type DrawerPillTone = "amber" | "red" | "blue" | "violet" | "green" | "neutral";
+
+export interface DrawerState {
+  /** Board column: Queued · Doing · Review · Blocked · Done (or Failed, Cancelled). */
+  label: string;
+  tone: DrawerPillTone;
+  /** The task is in approval: the review footer shows. */
+  review: boolean;
+  /** The gate failed (task in review after a failed gate): R retries. */
+  failed: boolean;
+}
+
+/** The lanes of `approval` not yet approved. */
+export const openLanes = (a: Approval | null | undefined): string[] => (a?.lanes ?? []).filter((l) => !l.approved).map((l) => l.lane);
+
+/** The drawer's state pill: `Review · code lane` in approval, else the column. */
+export function drawerState(task: Pick<TaskSummary, "status"> | null, approval?: Approval | null): DrawerState {
+  const s = task?.status ?? "queued";
+  switch (s) {
+    case "approval": {
+      const lanes = openLanes(approval);
+      const label = lanes.length ? `Review · ${lanes.join(", ")} lane${lanes.length > 1 ? "s" : ""}` : "Review";
+      return { label, tone: "amber", review: true, failed: false };
+    }
+    case "review":
+      return { label: "Gate failed", tone: "red", review: false, failed: true };
+    case "blocked":
+    case "waiting":
+      return { label: "Blocked", tone: "violet", review: false, failed: false };
+    case "claimed":
+    case "running":
+      return { label: "Doing", tone: "blue", review: false, failed: false };
+    case "done":
+      return { label: "Done", tone: "green", review: false, failed: false };
+    case "cancelled":
+      return { label: "Cancelled", tone: "neutral", review: false, failed: false };
+    default:
+      return { label: "Queued", tone: "neutral", review: false, failed: false };
+  }
+}
+
+// ---------------------------------------------------------------- check strip
+
+export type CheckState = "done" | "active" | "failed" | "todo";
+
+export interface Check {
+  id: "leases" | "gate" | "review" | "commit";
+  label: string;
+  state: CheckState;
+}
+
+/** Leases › Gate › Review › Commit, from the task status. */
+export function checkStrip(status: string | null | undefined): Check[] {
+  const s = status ?? "queued";
+  const st = (leases: CheckState, gate: CheckState, review: CheckState, commit: CheckState): Check[] => [
+    { id: "leases", label: "Leases", state: leases },
+    { id: "gate", label: "Gate", state: gate },
+    { id: "review", label: "Review", state: review },
+    { id: "commit", label: "Commit", state: commit },
+  ];
+  switch (s) {
+    case "claimed":
+    case "running":
+    case "waiting":
+    case "blocked":
+      return st("done", "todo", "todo", "todo");
+    case "review":
+      return st("done", "failed", "todo", "todo");
+    // A passed gate commits, then waits for the reviewer lanes.
+    case "approval":
+      return st("done", "done", "active", "done");
+    case "done":
+      return st("done", "done", "done", "done");
+    default:
+      return st("todo", "todo", "todo", "todo");
+  }
+}
+
+// ---------------------------------------------------------------- overview / activity
+
+/** The leases to show: the board's leases of the task, else its declared paths. */
+export function leaseRows(task: TaskDetail | null, leases: readonly { glob: string; holder?: string | null; task?: string | null }[]): { glob: string; holder: string | null }[] {
+  const held = leases.filter((l) => l.task === task?.id).map((l) => ({ glob: l.glob, holder: l.holder ?? null }));
+  if (held.length) return held;
+  return (task?.paths ?? []).map((glob) => ({ glob, holder: null }));
+}
+
+export interface MemoryNote {
+  id: string | null;
+  kind: string | null;
+  title: string;
+  body: string;
+}
+
+/** `memory_search` answers an array of nodes (or `{ results: [...] }`); anything else is none. */
+export function memoryNotes(raw: unknown): MemoryNote[] {
+  const list = Array.isArray(raw) ? raw : raw && typeof raw === "object" && Array.isArray((raw as { results?: unknown }).results) ? (raw as { results: unknown[] }).results : [];
+  const out: MemoryNote[] = [];
+  for (const n of list) {
+    if (!n || typeof n !== "object") continue;
+    const o = n as Record<string, unknown>;
+    if (typeof o.title !== "string") continue;
+    out.push({
+      id: typeof o.id === "string" ? o.id : null,
+      kind: typeof o.kind === "string" ? o.kind : null,
+      title: o.title,
+      body: typeof o.body === "string" ? o.body : "",
+    });
+  }
+  return out;
+}
+
+export interface ActivityLine {
+  at: number;
+  text: string;
+  family: string;
+}
+
+/** The ledger events about `task` as timeline lines ("review approved · reviewer"). */
+export function activityLines(task: string, batches: readonly { at: number; events: readonly JgEvent[] }[]): ActivityLine[] {
+  const out: ActivityLine[] = [];
+  for (const b of batches) {
+    for (const e of b.events) {
+      if (e.type !== "ledger" || e.task !== task) continue;
+      const who = e.agent ? ` · ${e.agent}` : "";
+      out.push({ at: e.at ? Date.parse(e.at) || b.at : b.at, text: `${e.family} ${e.action}${who}`, family: e.family });
+    }
+  }
+  return out;
+}
+
+/** 24h clock time of `ms` ("13:40"). */
+export function clock(ms: number): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+/** A short commit hash from review_list's `commit` (a hash, or the commit subject when the host gives one). */
+export function shortCommit(commit: string | null | undefined): string | null {
+  if (!commit) return null;
+  return /^[0-9a-f]{7,40}$/i.test(commit) ? commit.slice(0, 7) : commit;
+}

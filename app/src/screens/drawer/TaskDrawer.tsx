@@ -1,0 +1,753 @@
+// The v4 task drawer (design/v4-SPEC.md §3.4, design/previews/v4/05-task-drawer.png):
+// an 800-wide panel over the Board with a scrim. Head (id, state pill, title,
+// people, commit · files · ±, check strip), tabs Overview / Conversation /
+// Changes / Gate log / Activity, and the review footer. Esc closes it.
+import { cleanup, effect, keymap, Scroll, signal, Text, untracked, View } from "nsh";
+import { Button as BaseButton, Input } from "nsh/base";
+import type { JSX } from "nsh";
+import type { Approval, GateLog, Store, TaskDetail, TranscriptItem } from "../../store";
+import { ActionButton, HarnessIcon, Icon, Label, V3_RADIUS, errorText } from "../../ui";
+import type { ShellApi } from "../types";
+import {
+  addComment,
+  clearComments,
+  closeTaskDrawer,
+  openTaskDrawer,
+  pendingComments,
+  removeComment,
+  setDrawerTab,
+  taskDrawerState,
+} from "./controller";
+import {
+  activityLines,
+  checkStrip,
+  clock,
+  commentsPrompt,
+  diffTotals,
+  drawerState,
+  gateLines,
+  leaseRows,
+  lineKey,
+  lineNo,
+  memoryNotes,
+  parseUnifiedDiff,
+  rejectReason,
+  shortCommit,
+  DRAWER_TABS,
+  type ActivityLine,
+  type CheckState,
+  type DiffFile,
+  type DiffLine,
+  type DrawerPillTone,
+  type DrawerTab,
+  type MemoryNote,
+} from "./model";
+
+export interface TaskDrawerProps {
+  store: Store;
+  /** The task id. */
+  id: string;
+  /** The selected tab (controlled with `onTab`; else the drawer keeps its own, starting here). */
+  tab?: DrawerTab;
+  onTab?: (tab: DrawerTab) => void;
+  /** Changes tab: the file to show expanded. */
+  file?: string | null;
+  onClose: () => void;
+  /** Opens an agent (people row, Conversation). */
+  onOpenAgent?: (name: string) => void;
+  /** Opens another task (a dep). Default: the drawer on that task. */
+  onSelectTask?: (id: string) => void;
+}
+
+/** A testID-safe form of a path or line key. */
+const tid = (s: string) => s.replace(/[^A-Za-z0-9_-]/g, "-");
+
+const DIFF_BYTES = 256 * 1024;
+const GATE_BYTES = 64 * 1024;
+
+const PILL: Record<DrawerPillTone, { box: string; text: string }> = {
+  amber: { box: "bg-tone-amber-bg", text: "text-tone-amber" },
+  red: { box: "bg-tone-red-bg", text: "text-tone-red" },
+  blue: { box: "bg-primary/20", text: "text-tone-blue" },
+  violet: { box: "bg-tone-violet-bg", text: "text-tone-violet" },
+  green: { box: "bg-tone-green/15", text: "text-tone-green" },
+  neutral: { box: "bg-raised", text: "text-muted-foreground" },
+};
+
+function StatePill(props: { label: string; tone: DrawerPillTone; testID?: string }) {
+  return (
+    <View testID={props.testID} accessibilityLabel={props.label} class={`h-[18px] flex-row items-center px-1.5 ${V3_RADIUS.row} ${PILL[props.tone].box}`}>
+      <Text class={`font-sans text-[11px] leading-[14px] font-medium ${PILL[props.tone].text}`}>{props.label}</Text>
+    </View>
+  );
+}
+
+function Mono(props: { children: string; tone?: "faint" | "muted" | "text" | "strong" | "green" | "red" | "amber"; class?: string; testID?: string }) {
+  const tone = () =>
+    ({ faint: "text-faint", muted: "text-muted-foreground", text: "text-foreground", strong: "text-strong", green: "text-tone-green", red: "text-tone-red", amber: "text-tone-amber" })[props.tone ?? "text"];
+  return <Text testID={props.testID} class={`font-mono text-[12px] leading-[18px] ${tone()} ${props.class ?? ""}`}>{props.children}</Text>;
+}
+
+const CHECK: Record<CheckState, { glyph: string; text: string }> = {
+  done: { glyph: "✓", text: "text-tone-green" },
+  active: { glyph: "◌", text: "text-tone-blue" },
+  failed: { glyph: "✗", text: "text-tone-red" },
+  todo: { glyph: "○", text: "text-faint" },
+};
+
+function Section(props: { title: string; children?: JSX.Element; testID?: string }) {
+  return (
+    <View testID={props.testID} class="flex-col gap-1.5">
+      <Label size="xs" tone="faint">{props.title.toUpperCase()}</Label>
+      {props.children}
+    </View>
+  );
+}
+
+function Empty(props: { text: string; testID?: string }) {
+  return (
+    <View testID={props.testID} class="items-center py-10">
+      <Label tone="muted">{props.text}</Label>
+    </View>
+  );
+}
+
+/** The drawer itself: scrim + panel. Mount it over the Board (or use TaskDrawerHost). */
+export function TaskDrawer(props: TaskDrawerProps) {
+  const store = props.store;
+  const localTab = signal<DrawerTab>(props.tab ?? (props.file ? "changes" : "overview"));
+  const tab = (): DrawerTab => (props.onTab ? props.tab ?? "overview" : localTab());
+  const selectTab = (t: DrawerTab) => (props.onTab ? props.onTab(t) : localTab.set(t));
+
+  // ---- data, keyed by task id so a new id starts empty
+  const diffText = signal<{ id: string; text?: string; error?: string } | null>(null);
+  const gate = signal<{ id: string; log?: GateLog; error?: string } | null>(null);
+  const memory = signal<{ id: string; key: string; notes: MemoryNote[] } | null>(null);
+  const activity = signal<{ id: string; lines: ActivityLine[] }>({ id: "", lines: [] });
+  const actionError = signal<string | null>(null);
+  const busy = signal<string | null>(null);
+
+  const summary = () => store.tasks().find((t) => t.id === props.id) ?? null;
+  const detail = (): TaskDetail | null => {
+    const d = store.taskDetail();
+    const s = summary();
+    return d && d.id === props.id ? { ...d, ...(s ?? {}) } : s;
+  };
+  const approval = (): Approval | null => store.reviewQueue()?.approvals.find((a) => a.task === props.id) ?? null;
+  const state = () => drawerState(detail(), approval());
+  const assignee = () => detail()?.assignee ?? null;
+  const view = () => (assignee() ? store.agentView(assignee()!) : null);
+  const files = (): DiffFile[] => {
+    const d = diffText();
+    return d && d.id === props.id && d.text ? parseUnifiedDiff(d.text) : [];
+  };
+  const totals = () => diffTotals(files());
+  const comments = () => pendingComments(props.id);
+  const canAct = () => store.canAct();
+
+  async function loadDiff(id: string) {
+    try {
+      const text = await store.diff(id, DIFF_BYTES);
+      if (props.id === id) diffText.set({ id, text });
+    } catch (e) {
+      if (props.id === id) diffText.set({ id, error: errorText(e) });
+    }
+  }
+  async function loadGate(id: string) {
+    try {
+      const log = await store.gateLog(id, GATE_BYTES);
+      if (props.id === id) gate.set({ id, log });
+    } catch (e) {
+      if (props.id === id) gate.set({ id, error: errorText(e) });
+    }
+  }
+  async function loadMemory(id: string, key: string, paths: string[]) {
+    const all: MemoryNote[] = [];
+    const seen = new Set<string>();
+    for (const p of paths.slice(0, 4)) {
+      try {
+        for (const n of memoryNotes(await store.memorySearch(undefined, p, 5))) {
+          const k = n.id ?? n.title;
+          if (!seen.has(k)) {
+            seen.add(k);
+            all.push(n);
+          }
+        }
+      } catch {
+        // memory is optional: show none
+      }
+    }
+    if (props.id === id) memory.set({ id, key, notes: all });
+  }
+
+  effect(() => {
+    const id = props.id;
+    untracked(() => {
+      diffText.set(null);
+      gate.set(null);
+      memory.set(null);
+      actionError.set(null);
+      store.openTask(id).catch(() => undefined);
+      store.refreshReviewQueue().catch(() => undefined);
+      void loadDiff(id);
+      void loadGate(id);
+      // The timeline: recent batches, then live ones; a ledger event on this task reloads the changes and the gate.
+      activity.set({ id, lines: activityLines(id, store.recentEvents()) });
+      const off = store.onEvents(
+        (events, at) => {
+          const lines = activityLines(id, [{ at, events }]);
+          if (!lines.length) return;
+          activity.set({ id, lines: [...(activity().id === id ? activity().lines : []), ...lines] });
+          void loadDiff(id);
+          void loadGate(id);
+          store.refreshReviewQueue().catch(() => undefined);
+        },
+        { replay: false },
+      );
+      cleanup(off);
+    });
+  });
+  // Memory for the task's paths, once the detail has them.
+  effect(() => {
+    const id = props.id;
+    const paths = detail()?.paths ?? [];
+    const key = paths.join("|");
+    untracked(() => {
+      if (memory()?.id === id && memory()!.key === key) return;
+      if (paths.length) void loadMemory(id, key, paths);
+      else memory.set({ id, key, notes: [] });
+    });
+  });
+  // The assignee's scrollback is polled while Conversation shows.
+  effect(() => {
+    const a = assignee();
+    if (tab() !== "conversation" || !a) return;
+    const stop = untracked(() => store.watchTranscript(a));
+    cleanup(stop);
+  });
+
+  // ---- actions
+  async function run(name: string, fn: () => Promise<unknown>) {
+    if (busy()) return;
+    busy.set(name);
+    actionError.set(null);
+    try {
+      await fn();
+    } catch (e) {
+      actionError.set(errorText(e));
+    } finally {
+      busy.set(null);
+    }
+  }
+  const canReview = () => canAct() && state().review;
+  const approve = () => {
+    if (!canReview()) return;
+    const id = props.id;
+    const cs = comments();
+    void run("approve", async () => {
+      await store.reviewApprove(id, cs.length ? rejectReason(cs) : undefined);
+      clearComments(id);
+    });
+  };
+  const reject = () => {
+    if (!canReview() || !comments().length) return;
+    const id = props.id;
+    const reason = rejectReason(comments());
+    void run("reject", async () => {
+      await store.reviewReject(id, reason);
+      clearComments(id);
+    });
+  };
+  const sendToAssignee = () => {
+    const a = assignee();
+    if (!canAct() || !a || !comments().length) return;
+    const id = props.id;
+    const text = commentsPrompt(id, comments());
+    void run("send", async () => {
+      await store.prompt(a, text);
+      clearComments(id);
+    });
+  };
+  const retry = () => {
+    if (!canAct() || !state().failed) return;
+    const id = props.id;
+    void run("retry", () => store.taskRetry(id));
+  };
+
+  // ---- Changes: hover, focused line, the comment editor
+  const collapsed = signal<Record<string, boolean>>({});
+  const hovered = signal<string | null>(null);
+  const focused = signal<{ file: string; line: DiffLine } | null>(null);
+  const editing = signal<{ file: string; line: DiffLine } | null>(null);
+  const draft = signal("");
+  const isCollapsed = (f: DiffFile, i: number) => {
+    const c = collapsed()[f.path];
+    if (c !== undefined) return c;
+    if (props.file) return f.path !== props.file;
+    return i > 0 && files().length > 3;
+  };
+  const startComment = (file: string, line: DiffLine) => {
+    if (lineNo(line) == null) return;
+    focused.set({ file, line });
+    editing.set({ file, line });
+    draft.set("");
+  };
+  const saveComment = () => {
+    const e = editing();
+    const text = draft().trim();
+    if (!e || !text) return;
+    addComment(props.id, { file: e.file, line: lineNo(e.line)!, removed: e.line.newNo == null, text });
+    editing.set(null);
+    draft.set("");
+  };
+  const commentsAt = (file: string, line: DiffLine) =>
+    comments().filter((c) => c.file === file && c.line === lineNo(line) && !!c.removed === (line.newNo == null));
+
+  // ---- keys (removed with the component)
+  keymap.bind("escape", () => {
+    if (editing()) editing.set(null);
+    else props.onClose();
+  });
+  keymap.bind("mod+enter", () => approve());
+  keymap.bind("mod+shift+r", () => reject());
+  keymap.bind("r", () => retry(), { when: "notEditing" });
+  keymap.bind(
+    "c",
+    () => {
+      const f = focused();
+      if (tab() === "changes" && f) startComment(f.file, f.line);
+    },
+    { when: "notEditing" },
+  );
+
+  // ---------------------------------------------------------------- head
+  const people = () => {
+    const out: string[] = [];
+    if (assignee()) out.push(`${assignee()} wrote it`);
+    for (const l of approval()?.lanes ?? []) {
+      if (l.approved) out.push(`${l.reviewer ?? l.lane} approved ${l.lane}`);
+      else if (l.reviewer) out.push(`${l.reviewer} reviewing`);
+      else out.push(`${l.lane} lane open`);
+    }
+    return out.join(" · ");
+  };
+  const stats = () => {
+    const parts: string[] = [];
+    const c = shortCommit(approval()?.commit);
+    if (c) parts.push(`commit ${c}`);
+    if (totals().files) parts.push(`${totals().files} file${totals().files === 1 ? "" : "s"}`, `+${totals().additions} -${totals().deletions}`);
+    return parts.join(" · ");
+  };
+
+  const head = (
+    <View testID="drawer-head" class="flex-col gap-2 px-5 pt-4">
+      <View class="flex-row items-center gap-2">
+        <Mono testID="drawer-id" tone="muted">{props.id}</Mono>
+        <StatePill testID="drawer-state" label={state().label} tone={state().tone} />
+        <View class="flex-1" />
+        <BaseButton testID="drawer-close" accessibilityLabel="Close" onPress={() => props.onClose()} class={`h-6 w-6 items-center justify-center ${V3_RADIUS.row} hover:bg-raised`}>
+          <Icon name="close" size={14} />
+        </BaseButton>
+      </View>
+      <Label testID="drawer-title" size="xl" tone="strong">{detail()?.title ?? props.id}</Label>
+      <View class="flex-row flex-wrap items-center gap-2">
+        <If when={assignee()}>
+          <BaseButton testID="drawer-assignee" accessibilityLabel={assignee()!} onPress={() => props.onOpenAgent?.(assignee()!)} class="flex-row items-center">
+            <HarnessIcon harness={view()?.harness ?? null} name={assignee()!} />
+          </BaseButton>
+        </If>
+        <If when={people()}>
+          <Label testID="drawer-people" size="sm" tone="muted">{people()}</Label>
+        </If>
+        <If when={stats()}>
+          <Mono testID="drawer-stats" tone="faint">{stats()}</Mono>
+        </If>
+      </View>
+      <View testID="drawer-checks" class="flex-row items-center gap-1.5">
+        <Each of={checkStrip(detail()?.status)} key={(c) => c.id}>
+          {(c) => (
+            <View class="flex-row items-center gap-1.5">
+              <If when={c().id !== "leases"}>
+                <Text class="font-sans text-[12px] leading-[16px] text-faint">›</Text>
+              </If>
+              <View testID={`drawer-check-${c().id}`} accessibilityLabel={`${c().label} ${c().state}`} class="flex-row items-center gap-1">
+                <Text class={`font-sans text-[12px] leading-[16px] ${CHECK[c().state].text}`}>{CHECK[c().state].glyph}</Text>
+                <Label size="sm" tone={c().state === "todo" ? "faint" : "text"}>{c().label}</Label>
+              </View>
+            </View>
+          )}
+        </Each>
+      </View>
+      <View testID="drawer-tabs" class="mt-1 flex-row gap-5 border-b border-hairline">
+        <Each of={DRAWER_TABS} key={(t) => t.id}>
+          {(t) => (
+            <BaseButton
+              testID={`drawer-tab-${t().id}`}
+              accessibilityLabel={t().label}
+              accessibilityState={{ selected: tab() === t().id }}
+              onPress={() => selectTab(t().id)}
+              class={`flex-row items-center gap-1 pb-2 ${tab() === t().id ? "border-b-2 border-tone-blue" : ""}`}
+            >
+              <Label size="md" medium tone={tab() === t().id ? "strong" : "muted"}>{t().label}</Label>
+              <If when={t().id === "changes" && totals().files > 0}>
+                <Label size="sm" tone="faint">{String(totals().files)}</Label>
+              </If>
+            </BaseButton>
+          )}
+        </Each>
+      </View>
+    </View>
+  );
+
+  // ---------------------------------------------------------------- tabs
+  const overview = (
+    <View testID="drawer-overview" class="flex-col gap-5">
+      <If when={detail()?.goal}>
+        <Section title="Goal">
+          <Label testID="drawer-goal">{detail()!.goal!}</Label>
+        </Section>
+      </If>
+      <If when={detail()?.accept}>
+        <Section title="Acceptance">
+          <View class={`bg-surface px-3 py-2 ${V3_RADIUS.row}`}>
+            <Mono testID="drawer-accept">{detail()!.accept!}</Mono>
+          </View>
+        </Section>
+      </If>
+      <If when={detail()?.deps?.length}>
+        <Section title="Deps">
+          <View class="flex-row flex-wrap gap-1">
+            <Each of={detail()!.deps ?? []}>
+              {(d) => (
+                <ActionButton
+                  testID={`drawer-dep-${d()}`}
+                  label={`↳ ${d()}`}
+                  kind="neutral"
+                  size="sm"
+                  onPress={() => (props.onSelectTask ? props.onSelectTask(d()) : openTaskDrawer(d()))}
+                />
+              )}
+            </Each>
+          </View>
+        </Section>
+      </If>
+      <If when={leaseRows(detail(), store.board()?.leases ?? []).length}>
+        <Section title="Leases" testID="drawer-leases">
+          <Each of={leaseRows(detail(), store.board()?.leases ?? [])}>
+            {(l) => (
+              <View class="flex-row items-center gap-2">
+                <Mono>{l().glob}</Mono>
+                <If when={l().holder}>
+                  <Label size="sm" tone="faint">{l().holder!}</Label>
+                </If>
+              </View>
+            )}
+          </Each>
+        </Section>
+      </If>
+      <If when={detail()?.note}>
+        <Section title="Note">
+          <Label>{detail()!.note!}</Label>
+        </Section>
+      </If>
+      <Section title="Memory learned" testID="drawer-memory">
+        <If when={memory()?.id === props.id && memory()!.notes.length} else={<Label size="sm" tone="faint">{memory()?.id === props.id ? "Nothing recorded for these paths." : "Loading…"}</Label>}>
+          <Each of={memory()?.notes ?? []}>
+            {(n) => (
+              <View class={`flex-col gap-0.5 bg-surface px-3 py-2 ${V3_RADIUS.row}`}>
+                <View class="flex-row items-center gap-2">
+                  <If when={n().kind}>
+                    <StatePill label={n().kind!} tone="neutral" />
+                  </If>
+                  <Label size="md" medium tone="strong" class="flex-1">{n().title}</Label>
+                </View>
+                <If when={n().body}>
+                  <Label size="sm" tone="muted">{n().body}</Label>
+                </If>
+              </View>
+            )}
+          </Each>
+        </If>
+      </Section>
+    </View>
+  );
+
+  const transcript = (): TranscriptItem[] => (assignee() ? store.transcript(assignee()!) : []);
+  const conversation = (
+    <View testID="drawer-conversation" class="flex-col gap-2">
+      <If when={assignee()} else={<Empty testID="drawer-conversation-empty" text="No assignee: nothing to show." />}>
+        <If when={transcript().length} else={<Empty testID="drawer-conversation-empty" text={view()?.pane ? `Loading ${assignee()}'s conversation…` : `${assignee()} has no pane.`} />}>
+          <Each of={transcript()}>{(it) => <TranscriptRow item={it()} />}</Each>
+        </If>
+        <View class="flex-row">
+          <ActionButton testID="drawer-open-agent" label={`Open ${assignee()}`} trailing="›" kind="ghost" size="sm" onPress={() => props.onOpenAgent?.(assignee()!)} />
+        </View>
+      </If>
+    </View>
+  );
+
+  const lineRow = (file: DiffFile, line: DiffLine) => {
+    const key = lineKey(file.path, line);
+    const bg = line.kind === "add" ? "bg-diff-add" : line.kind === "del" ? "bg-diff-remove" : "";
+    const sign = line.kind === "add" ? "+" : line.kind === "del" ? "-" : " ";
+    const isFocused = () => focused()?.file === file.path && focused()!.line === line;
+    return (
+      <View class="flex-col">
+        <View
+          testID={`diff-line-${tid(key)}`}
+          onMouseEnter={() => hovered.set(key)}
+          onMouseLeave={() => hovered() === key && hovered.set(null)}
+          onPress={() => focused.set({ file: file.path, line })}
+          class={`min-h-5 flex-row items-center ${bg} ${isFocused() ? "bg-selection" : ""}`}
+        >
+          <Mono tone="faint" class="w-10 pr-2 text-right">{String(lineNo(line) ?? "")}</Mono>
+          <Mono tone={line.kind === "add" ? "green" : line.kind === "del" ? "red" : "faint"} class="w-4">{sign}</Mono>
+          <Mono class="flex-1">{line.text}</Mono>
+          <If when={canAct() && (hovered() === key || isFocused()) && editing()?.line !== line}>
+            <BaseButton
+              testID={`diff-comment-${tid(key)}`}
+              accessibilityLabel="+ comment"
+              onPress={() => startComment(file.path, line)}
+              class={`mr-2 h-[18px] flex-row items-center bg-tone-blue px-1.5 ${V3_RADIUS.row}`}
+            >
+              <Text class="font-sans text-[11px] leading-[14px] font-medium text-on-tone">+ comment</Text>
+            </BaseButton>
+          </If>
+        </View>
+        <Each of={commentsAt(file.path, line)} key={(c) => c.id}>
+          {(c) => (
+            <View testID={`drawer-comment-${c().id}`} class={`mx-3 my-1.5 flex-col gap-1 border border-tone-amber/60 bg-surface px-3 py-2 ${V3_RADIUS.row}`}>
+              <View class="flex-row items-center gap-2">
+                <Label size="sm" medium tone="strong">You</Label>
+                <Label size="sm" tone="faint" class="flex-1">{`on line ${c().line} · pending`}</Label>
+                <BaseButton testID={`drawer-comment-remove-${c().id}`} accessibilityLabel="Remove comment" onPress={() => removeComment(props.id, c().id)}>
+                  <Label size="sm" tone="faint">Remove</Label>
+                </BaseButton>
+              </View>
+              <Label>{c().text}</Label>
+            </View>
+          )}
+        </Each>
+        <If when={editing()?.file === file.path && editing()!.line === line}>
+          <View testID="drawer-comment-editor" class={`mx-3 my-1.5 flex-col gap-2 border border-tone-blue bg-surface px-3 py-2 ${V3_RADIUS.row}`}>
+            <Input
+              testID="drawer-comment-input"
+              class="font-sans text-[13px] leading-[18px] text-foreground"
+              placeholder={`Comment on line ${lineNo(line)}…`}
+              autoFocus
+              value={draft()}
+              onChange={(e) => draft.set(e.value)}
+              onSubmit={() => saveComment()}
+            />
+            <View class="flex-row justify-end gap-2">
+              <ActionButton testID="drawer-comment-cancel" label="Cancel" kind="ghost" size="sm" onPress={() => editing.set(null)} />
+              <ActionButton testID="drawer-comment-save" label="Add comment" kind="primary" size="sm" disabled={!draft().trim()} onPress={() => saveComment()} />
+            </View>
+          </View>
+        </If>
+      </View>
+    );
+  };
+
+  const changes = (
+    <View testID="drawer-changes" class="flex-col gap-3">
+      <If when={diffText()?.id === props.id} else={<Empty text="Loading changes…" />}>
+        <If when={!diffText()!.error} else={<Label testID="drawer-changes-error" tone="red">{diffText()!.error!}</Label>}>
+          <If when={files().length} else={<Empty testID="drawer-changes-empty" text="No changes." />}>
+            <Each of={files()} key={(f) => f.path}>
+              {(f, i) => {
+                const n = () => comments().filter((c) => c.file === f().path).length;
+                return (
+                  <View testID={`drawer-file-${tid(f().path)}`} class={`flex-col overflow-hidden bg-surface ${V3_RADIUS.row}`}>
+                    <BaseButton
+                      testID={`drawer-file-head-${tid(f().path)}`}
+                      accessibilityLabel={f().path}
+                      onPress={() => collapsed.set({ ...collapsed(), [f().path]: !isCollapsed(f(), i()) })}
+                      class="h-8 flex-row items-center gap-2 px-3 hover:bg-raised"
+                    >
+                      <Icon name={isCollapsed(f(), i()) ? "chevron" : "chevron-down"} size={12} />
+                      <Mono tone="strong" class="flex-1">{f().from ? `${f().from} → ${f().path}` : f().path}</Mono>
+                      <If when={f().additions}>
+                        <Mono tone="green">{`+${f().additions}`}</Mono>
+                      </If>
+                      <If when={f().deletions}>
+                        <Mono tone="red">{`-${f().deletions}`}</Mono>
+                      </If>
+                      <If when={n()}>
+                        <Label size="sm" tone="amber">{`${n()} comment${n() === 1 ? "" : "s"}`}</Label>
+                      </If>
+                    </BaseButton>
+                    <If when={!isCollapsed(f(), i())}>
+                      <View class="flex-col bg-background py-1">
+                        <If when={!f().binary} else={<Label size="sm" tone="faint" class="px-3">Binary file</Label>}>
+                          <Each of={f().lines}>
+                            {(l) =>
+                              l().kind === "hunk" || l().kind === "note" ? (
+                                <Mono tone="faint" class="px-3 py-0.5">{l().text}</Mono>
+                              ) : (
+                                lineRow(f(), l())
+                              )
+                            }
+                          </Each>
+                        </If>
+                      </View>
+                    </If>
+                  </View>
+                );
+              }}
+            </Each>
+          </If>
+        </If>
+      </If>
+    </View>
+  );
+
+  const gateView = (
+    <View testID="drawer-gate" class="flex-col gap-2">
+      <If when={detail()?.accept}>
+        <Mono tone="muted">{`$ ${detail()!.accept!}`}</Mono>
+      </If>
+      <If when={state().failed && canAct()}>
+        <View class="flex-row items-center gap-2">
+          <ActionButton testID="drawer-retry" label="Retry gate" trailing="R" kind="primary" size="sm" busy={busy() === "retry"} onPress={() => retry()} />
+        </View>
+      </If>
+      <If when={gate()?.id === props.id} else={<Empty text="Loading the gate log…" />}>
+        <If when={gate()!.log} else={<Empty testID="drawer-gate-empty" text={gate()!.error ?? "No gate log."} />}>
+          <If when={gate()!.log!.truncated}>
+            <Label size="sm" tone="faint">{`Showing the end of ${gate()!.log!.path}`}</Label>
+          </If>
+          <View class={`flex-col bg-background py-2 ${V3_RADIUS.row}`}>
+            <Each of={gateLines(gate()!.log!.text)}>
+              {(l, i) => (
+                <View testID={l().fail ? `gate-fail-${i()}` : undefined} class={`px-3 ${l().fail ? "bg-tone-red-bg" : ""}`}>
+                  <Mono tone={l().fail ? "red" : "text"}>{l().text || " "}</Mono>
+                </View>
+              )}
+            </Each>
+          </View>
+        </If>
+      </If>
+    </View>
+  );
+
+  const activityView = (
+    <View testID="drawer-activity" class="flex-col gap-1">
+      <If when={activity().id === props.id && activity().lines.length} else={<Empty testID="drawer-activity-empty" text="No events for this task since the app connected." />}>
+        <Each of={activity().lines}>
+          {(l) => (
+            <View class="flex-row items-center gap-3 py-1">
+              <Mono tone="faint" class="w-12">{clock(l().at)}</Mono>
+              <Label>{l().text}</Label>
+            </View>
+          )}
+        </Each>
+      </If>
+    </View>
+  );
+
+  // ---------------------------------------------------------------- footer
+  const n = () => comments().length;
+  const footer = (
+    <View testID="drawer-footer" class="h-14 flex-row items-center gap-2 border-t border-hairline px-5">
+      <If when={n()} else={<Label size="sm" tone="faint" class="flex-1">Hover a changed line to comment</Label>}>
+        <StatePill testID="drawer-pending" label={`${n()} pending comment${n() === 1 ? "" : "s"}`} tone="amber" />
+        <Label size="sm" tone="muted" class="flex-1">sent as one batch</Label>
+      </If>
+      <If when={assignee()}>
+        <ActionButton testID="drawer-send" label={`Send to ${assignee()}`} kind="neutral" disabled={!n()} busy={busy() === "send"} onPress={() => sendToAssignee()} />
+      </If>
+      <If when={state().review}>
+        <ActionButton testID="drawer-reject" label="Reject with comments" trailing="⇧⌘R" kind="danger" disabled={!n()} busy={busy() === "reject"} onPress={() => reject()} />
+        <ActionButton testID="drawer-approve" label="Approve" trailing="⌘⏎" kind="primary" busy={busy() === "approve"} onPress={() => approve()} />
+      </If>
+    </View>
+  );
+
+  return (
+    <View testID="task-drawer" class="absolute inset-0 flex-row">
+      <View testID="drawer-scrim" onPress={() => props.onClose()} class="flex-1 bg-crust/60" />
+      <View testID="drawer-panel" class="w-[800px] max-w-full flex-col border-l border-hairline bg-background">
+        {head}
+        <Scroll class="flex-1">
+          <View class="flex-col px-5 py-4">
+            <If when={tab() === "overview"}>{overview}</If>
+            <If when={tab() === "conversation"}>{conversation}</If>
+            <If when={tab() === "changes"}>{changes}</If>
+            <If when={tab() === "gate"}>{gateView}</If>
+            <If when={tab() === "activity"}>{activityView}</If>
+          </View>
+        </Scroll>
+        <If when={actionError()}>
+          <Label testID="drawer-error" size="sm" tone="red" class="px-5 pb-1">{`✖ ${actionError()}`}</Label>
+        </If>
+        <If when={canAct() && (state().review || n() > 0)}>{footer}</If>
+      </View>
+    </View>
+  );
+}
+
+/** One transcript item as a plain row (until the agent workspace's cards are shared). */
+function TranscriptRow(props: { item: TranscriptItem }) {
+  const it = props.item;
+  switch (it.type) {
+    case "user":
+      return (
+        <View class="flex-row justify-end">
+          <View class={`max-w-[80%] bg-raised px-3 py-2 ${V3_RADIUS.card}`}>
+            <Label tone="strong">{it.text}</Label>
+          </View>
+        </View>
+      );
+    case "assistant":
+      return <Label>{it.text}</Label>;
+    case "tool": {
+      const meta = [
+        it.lines != null ? `${it.lines} lines` : null,
+        it.added != null || it.removed != null ? `+${it.added ?? 0} −${it.removed ?? 0}` : null,
+        it.exit_code != null ? `exit ${it.exit_code}` : null,
+        it.elapsed ?? null,
+      ]
+        .filter(Boolean)
+        .join(" · ");
+      const failed = it.ok === false || (it.exit_code != null && it.exit_code !== 0);
+      return (
+        <View class={`min-h-[34px] flex-row items-center gap-2 px-3 ${V3_RADIUS.row} ${failed ? "bg-tone-red-bg" : "bg-surface"}`}>
+          <Label size="md" medium tone={failed ? "red" : "strong"}>{it.name}</Label>
+          <Mono tone="muted" class="flex-1">{it.target ?? ""}</Mono>
+          <Mono tone="faint">{meta}</Mono>
+        </View>
+      );
+    }
+    case "status":
+    case "activity":
+      return <Label size="sm" tone="faint">{it.text}</Label>;
+    default:
+      return <Mono tone="muted">{it.text}</Mono>;
+  }
+}
+
+export interface TaskDrawerHostProps {
+  store: Store;
+  shell: ShellApi;
+}
+
+/** Draws the drawer while `openTaskDrawer(id)` has opened it. Mount once over the main area. */
+export function TaskDrawerHost(props: TaskDrawerHostProps) {
+  return (
+    <If when={taskDrawerState()}>
+      <TaskDrawer
+        store={props.store}
+        id={taskDrawerState()!.id}
+        tab={taskDrawerState()!.tab}
+        onTab={setDrawerTab}
+        file={taskDrawerState()!.file}
+        onClose={closeTaskDrawer}
+        onOpenAgent={(name) => {
+          closeTaskDrawer();
+          props.shell.open({ kind: "agent", name });
+        }}
+      />
+    </If>
+  );
+}

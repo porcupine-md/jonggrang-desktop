@@ -1,0 +1,254 @@
+// The task drawer (§3.4): the pure model, then the drawer over the v4 mock host:
+// open / esc / scrim, head and check strip, tabs, comments on diff lines (hover
+// "+ comment", C), the review footer (Send, Reject ⇧⌘R, Approve ⌘⏎), gate log
+// failures and R retry.
+import { expect, open, test } from "nsh/test";
+import {
+  activityLines,
+  checkStrip,
+  commentsPrompt,
+  diffTotals,
+  drawerState,
+  gateLines,
+  leaseRows,
+  memoryNotes,
+  parseUnifiedDiff,
+  rejectReason,
+  shortCommit,
+} from "./model";
+
+const ENTRY = "./drawer.entry.tsx";
+const DESKTOP = { width: 1440, height: 900, platform: "linux" as const };
+
+const DIFF = [
+  "diff --git a/a.rs b/a.rs",
+  "--- a/a.rs",
+  "+++ b/a.rs",
+  "@@ -10,3 +10,3 @@ fn x",
+  " one",
+  "-two",
+  "+TWO",
+  " three",
+  "diff --git a/old.rs b/new.rs",
+  "rename from old.rs",
+  "rename to new.rs",
+  "diff --git a/img.png b/img.png",
+  "Binary files a/img.png and b/img.png differ",
+  "",
+].join("\n");
+
+test("model: unified diff → files with numbered lines", () => {
+  const files = parseUnifiedDiff(DIFF);
+  expect(files.map((f) => f.path)).toEqual(["a.rs", "new.rs", "img.png"]);
+  const a = files[0];
+  expect(a.additions).toBe(1);
+  expect(a.deletions).toBe(1);
+  expect(a.lines.map((l) => [l.kind, l.oldNo, l.newNo])).toEqual([
+    ["hunk", null, null],
+    ["ctx", 10, 10],
+    ["del", 11, null],
+    ["add", null, 11],
+    ["ctx", 12, 12],
+  ]);
+  expect(files[1].from).toBe("old.rs");
+  expect(files[2].binary).toBe(true);
+  expect(diffTotals(files)).toEqual({ files: 3, additions: 1, deletions: 1 });
+  expect(parseUnifiedDiff("")).toEqual([]);
+  // The mock's header-less snippet still gives a file with a numbered line.
+  expect(parseUnifiedDiff("diff --git a/x b/x\n+// hi\n")[0].lines[0]).toEqual({ kind: "add", text: "// hi", oldNo: null, newNo: 1 });
+});
+
+test("model: comments batch as one prompt with file:line refs, and as a reject reason", () => {
+  const cs = [
+    { id: "c2", file: "b.rs", line: 3, text: "rename " },
+    { id: "c1", file: "a.rs", line: 44, text: "read it from config" },
+    { id: "c3", file: "a.rs", line: 7, removed: true, text: "keep this" },
+  ];
+  expect(commentsPrompt("rate-limit", cs)).toBe(
+    [
+      "Review comments on rate-limit (3 comments). Address each, then run the gate again:",
+      "- a.rs:7 (removed line): keep this",
+      "- a.rs:44: read it from config",
+      "- b.rs:3: rename",
+    ].join("\n"),
+  );
+  expect(rejectReason(cs)).toBe("a.rs:7 (removed line): keep this\na.rs:44: read it from config\nb.rs:3: rename");
+});
+
+test("model: gate failures, state pill, check strip, leases, memory, activity, commit", () => {
+  const g = gateLines(" PASS src/a.test.ts\n FAIL src/b.test.ts\n   ● b › rounds\nTests: 1 failed, 41 passed\nok 0 failed\ngate failed: exit 1\n");
+  expect(g.map((l) => l.fail)).toEqual([false, true, true, true, false, true]);
+
+  const approval = { task: "t", title: "T", lanes: [{ lane: "code", approved: false }, { lane: "product", approved: true }] };
+  expect(drawerState({ status: "approval" }, approval)).toEqual({ label: "Review · code lane", tone: "amber", review: true, failed: false });
+  expect(drawerState({ status: "review" }).failed).toBe(true);
+  expect(drawerState({ status: "waiting" }).tone).toBe("violet");
+  expect(drawerState({ status: "running" }).label).toBe("Doing");
+  expect(drawerState(null).label).toBe("Queued");
+
+  expect(checkStrip("approval").map((c) => c.state)).toEqual(["done", "done", "active", "done"]);
+  expect(checkStrip("review").map((c) => c.state)).toEqual(["done", "failed", "todo", "todo"]);
+  expect(checkStrip("queued").every((c) => c.state === "todo")).toBe(true);
+
+  const task = { id: "t", title: "T", paths: ["src/x/**"] };
+  expect(leaseRows(task, [{ glob: "src/y/**", task: "other" }])).toEqual([{ glob: "src/x/**", holder: null }]);
+  expect(leaseRows(task, [{ glob: "src/x/**", task: "t", holder: "w1" }])).toEqual([{ glob: "src/x/**", holder: "w1" }]);
+
+  expect(memoryNotes([{ id: "m1", kind: "gotcha", title: "T", body: "B" }, { nope: 1 }])).toEqual([{ id: "m1", kind: "gotcha", title: "T", body: "B" }]);
+  expect(memoryNotes({ results: [{ title: "x" }] }).length).toBe(1);
+  expect(memoryNotes("junk")).toEqual([]);
+
+  const lines = activityLines("t", [
+    {
+      at: 5,
+      events: [
+        { type: "ledger", family: "review", action: "approved", kind: "review.approved", task: "t", agent: "rev" },
+        { type: "ledger", family: "task", action: "claimed", kind: "task.claimed", task: "other" },
+        { type: "host", what: "notify" },
+      ],
+    },
+  ]);
+  expect(lines).toEqual([{ at: 5, text: "review approved · rev", family: "review" }]);
+
+  expect(shortCommit("a41c9e2ffff")).toBe("a41c9e2");
+  expect(shortCommit("api-auth: Auth API")).toBe("api-auth: Auth API");
+  expect(shortCommit(null)).toBe(null);
+});
+
+test("drawer: opens over the board, esc and the scrim close it", async () => {
+  const app = await open(ENTRY, DESKTOP);
+  expect(app.shows("id:task-drawer")).toBe(false);
+  await app.press("id:open-running");
+  await app.waitFor("id:task-drawer");
+  expect(app.texts("id:drawer-title")).toEqual(["Login form"]);
+  expect(app.texts("id:drawer-state")).toContain("Doing");
+  expect(app.layout("id:drawer-panel")!.width).toBe(800);
+  // Overview: goal, acceptance, leases.
+  expect(app.texts("id:drawer-goal")).toEqual(["Build the login form."]);
+  expect(app.texts("id:drawer-accept")).toEqual(["cd app && npm test"]);
+  expect(app.texts("id:drawer-leases").join(" ")).toContain("src/login/**");
+  // No review footer for a running task.
+  expect(app.shows("id:drawer-footer")).toBe(false);
+  await app.keyboard.press("escape");
+  expect(app.shows("id:task-drawer")).toBe(false);
+
+  await app.press("id:open-running");
+  await app.waitFor("id:task-drawer");
+  await app.press("id:drawer-scrim");
+  expect(app.shows("id:task-drawer")).toBe(false);
+  await app.press("id:open-running");
+  await app.press("id:drawer-close");
+  expect(app.shows("id:task-drawer")).toBe(false);
+});
+
+test("drawer: review task: head, changes, comments, send to the assignee", async () => {
+  const app = await open(ENTRY, DESKTOP);
+  await app.press("id:open-review");
+  await app.waitFor("id:drawer-changes");
+  expect(app.texts("id:drawer-state")).toContain("Review · product lane");
+  expect(app.texts("id:drawer-people").join(" ")).toContain("worker-7 wrote it");
+  await app.waitFor("id:drawer-stats");
+  expect(app.texts("id:drawer-stats").join(" ")).toContain("2 files · +3 -1");
+  expect(app.accessibility("id:drawer-check-review")!.label).toBe("Review active");
+  // Both files expanded (≤ 3 files); the diff lines are numbered.
+  expect(app.shows("id:diff-line-src-api-auth-rs-41")).toBe(true);
+  expect(app.shows("id:diff-line-src-api-auth-rs--41")).toBe(true);
+  expect(app.shows("id:diff-line-src-api-lib-rs-2")).toBe(true);
+  // Collapse a file.
+  await app.press("id:drawer-file-head-src-api-lib-rs");
+  expect(app.shows("id:diff-line-src-api-lib-rs-2")).toBe(false);
+
+  // Hover a line → "+ comment" → type → add: a pending comment under the line.
+  expect(app.shows("id:diff-comment-src-api-auth-rs-42")).toBe(false);
+  await app.hover("id:diff-line-src-api-auth-rs-42");
+  await app.press("id:diff-comment-src-api-auth-rs-42");
+  await app.type("id:drawer-comment-input", "Read IDLE_SWEEP from config");
+  await app.press("id:drawer-comment-save");
+  expect(app.shows("id:drawer-comment-editor")).toBe(false);
+  expect(app.texts("id:drawer-pending")).toContain("1 pending comment");
+  expect(app.texts().join(" ")).toContain("Read IDLE_SWEEP from config");
+  expect(app.texts("id:drawer-file-head-src-api-auth-rs").join(" ")).toContain("1 comment");
+
+  // C on the focused line opens the editor.
+  await app.press("id:diff-line-src-api-auth-rs-40");
+  await app.keyboard.press("c");
+  await app.waitFor("id:drawer-comment-editor");
+  await app.type("id:drawer-comment-input", "Why 20?");
+  await app.press("id:drawer-comment-save");
+  expect(app.texts("id:drawer-pending")).toContain("2 pending comments");
+
+  // Comments stay pending across close / reopen.
+  await app.keyboard.press("escape");
+  await app.press("id:open-review");
+  await app.waitFor("id:drawer-pending");
+  expect(app.texts("id:drawer-pending")).toContain("2 pending comments");
+
+  // Send to worker-7: one prompt with file:line refs, then the batch clears.
+  await app.press("id:drawer-send");
+  await app.waitUntil(() => !app.shows("id:drawer-pending"));
+  await app.waitUntil(() => app.texts("id:calls").join("\n").includes("agentPrompt"));
+  const calls = app.texts("id:calls").join("\n");
+  expect(calls).toContain("agentPrompt");
+  expect(calls).toContain("src/api/auth.rs:40: Why 20?");
+  expect(calls).toContain("src/api/auth.rs:42: Read IDLE_SWEEP from config");
+});
+
+test("drawer: reject with comments (⇧⌘R) sends them as the reason; approve (⌘⏎)", async () => {
+  const app = await open(ENTRY, DESKTOP);
+  await app.press("id:open-review");
+  await app.waitFor("id:diff-line-src-api-auth-rs-41");
+  // Reject needs comments.
+  expect(app.enabled("id:drawer-reject")).toBe(false);
+  expect(app.enabled("id:drawer-send")).toBe(false);
+  await app.hover("id:diff-line-src-api-auth-rs-41");
+  await app.press("id:diff-comment-src-api-auth-rs-41");
+  await app.type("id:drawer-comment-input", "Keep 2.0");
+  await app.press("id:drawer-comment-save");
+  expect(app.enabled("id:drawer-reject")).toBe(true);
+  await app.keyboard.press("mod+shift+r");
+  await app.waitUntil(() => !app.shows("id:drawer-pending"));
+  await app.waitUntil(() => app.texts("id:calls").join("\n").includes("reviewReject"));
+  expect(app.texts("id:calls").join("\n")).toContain('reviewReject(["api-auth","src/api/auth.rs:41: Keep 2.0"])');
+});
+
+test("drawer: approve with ⌘⏎", async () => {
+  const app = await open(ENTRY, DESKTOP);
+  await app.press("id:open-review");
+  await app.waitFor("id:drawer-approve");
+  await app.keyboard.press("mod+enter");
+  await app.waitUntil(() => app.texts("id:drawer-state").includes("Done"));
+  await app.waitUntil(() => app.texts("id:calls").join("\n").includes("reviewApprove"));
+  // A done task has no review footer.
+  expect(app.shows("id:drawer-approve")).toBe(false);
+});
+
+test("drawer: failed gate: log with failures highlighted, R retries", async () => {
+  const app = await open(ENTRY, DESKTOP);
+  await app.press("id:open-failed");
+  await app.waitFor("id:drawer-gate");
+  expect(app.texts("id:drawer-state")).toContain("Gate failed");
+  expect(app.accessibility("id:drawer-check-gate")!.label).toBe("Gate failed");
+  await app.waitUntil(() => app.texts("id:drawer-gate").join("\n").includes("FAIL src/billing/invoice.test.ts"));
+  // Line 3 ("FAIL …") is highlighted; line 2 ("PASS …") is not.
+  expect(app.shows("id:gate-fail-3")).toBe(true);
+  expect(app.shows("id:gate-fail-2")).toBe(false);
+  const failing = app.texts("id:drawer-gate").filter((t) => t.includes("FAIL"));
+  expect(failing.length).toBeGreaterThan(0);
+  expect(app.shows("id:drawer-retry")).toBe(true);
+  await app.keyboard.press("r");
+  await app.waitUntil(() => app.texts("id:calls").join("\n").includes("taskRetry"), { timeout: 2000 });
+});
+
+test("drawer: tabs: conversation shows the assignee's transcript, activity, people link", async () => {
+  const app = await open(ENTRY, DESKTOP);
+  await app.press("id:open-running");
+  await app.press("id:drawer-tab-conversation");
+  await app.waitFor("id:drawer-conversation");
+  await app.waitUntil(() => !app.shows("id:drawer-conversation-empty"), { timeout: 3000 });
+  expect(app.texts("id:drawer-conversation").join(" ")).toContain("You are worker-1");
+  await app.press("id:drawer-tab-activity");
+  expect(app.shows("id:drawer-activity")).toBe(true);
+  await app.press("id:drawer-assignee");
+  expect(app.texts("id:opened")).toEqual(["agent:::worker-1"]);
+  expect(app.shows("id:task-drawer")).toBe(false);
+});
