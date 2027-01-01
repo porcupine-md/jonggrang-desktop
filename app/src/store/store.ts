@@ -841,8 +841,9 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   let teamsAt = 0;
   let teamsGen = -1;
   let teamsRunning: Promise<void> | null = null;
-  /** Reads every running project's team (one team_status {project} each, 2 at a time: the stdio
-   * server answers one call at a time, so a wider sweep only queues the user's own calls behind it).
+  /** Reads every running project's team (one team_status {project} each, one at a time: the stdio
+   * server answers one call at a time, so a wider sweep is no faster and only queues the user's own
+   * calls behind it; 2 at a time made an Open wait up to 2 × 470 ms, store.perf.test.tsx).
    * Throttled to `projectTeamsMinMs` per connection unless `force`; a sweep already running is
    * joined, even when forced. Failures leave that project out (its count is then unknown). */
   function refreshProjectTeams(force = false): Promise<void> {
@@ -856,17 +857,13 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     const names = [...new Set(projects().filter((p) => p.running).map((p) => p.name))];
     const out: Record<string, ProjectTeam> = {};
     const run = async () => {
-      for (let i = 0; i < names.length; i += 2) {
-        await Promise.all(
-          names.slice(i, i + 2).map((n) =>
-            read(scopeOf(n) ?? n).then(
-              (b) => {
-                out[n] = { agents: liveAgents(b.agents ?? []), at: Date.now() };
-                learnFromBoard(n, { ...b, agents: b.agents ?? [] });
-              },
-              () => undefined,
-            ),
-          ),
+      for (const n of names) {
+        await read(scopeOf(n) ?? n).then(
+          (b) => {
+            out[n] = { agents: liveAgents(b.agents ?? []), at: Date.now() };
+            learnFromBoard(n, { ...b, agents: b.agents ?? [] });
+          },
+          () => undefined,
         );
         if (myGen !== gen) return;
       }

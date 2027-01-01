@@ -176,7 +176,24 @@ serial line. **What it doesn't prove:** the mock serves every call in 15 ms, so 
 
 **C2 (done in perf-store):** `teamDebounceMs` is 50 ms (was 250); ledger events with `data.delta` were already
 patched without a re-fetch, so only delta-less events (and `agent_status`) wait for it. A board move is now the
-`events_wait` cadence plus ≈50 ms plus the call. Not measured on a real host.
+`events_wait` cadence plus ≈50 ms plus the call.
+
+**Measured (headless, perf-store):** `app/src/store/store.perf.test.tsx` runs the production store timings over a
+`MockBackend` whose calls are served **one at a time** with the profile's host costs (`team_status {project}` 470 ms,
+`pane_list` 160 ms, `team_status`/`review_list` 2 ms, `pane_read`/`workspace_list`/`tab_list` 15 ms, `events_history`
+28 ms), 14 running projects, and `events_wait` answering on a 575 ms grid off the serial line (the bridge's second
+child). A delta-less `task.claimed` is emitted at a random phase of the grid, 16 times, after the project sweep is over;
+the time runs until `store.tasks()` shows the task running.
+
+| event → board move (ms) | total p50 / p90 / max | `events_wait` part (host) p50 / p90 | app part (delivery → move) p50 / p90 |
+|---|---|---|---|
+| parent (`f16fb3d^`, 250 ms debounce) | 513 / 758 / 769 | 258 / 503 | **255 / 256** |
+| this change (50 ms debounce) | 274–417 / 595–624 / 628 | 218–361 / 539–568 | **55 / 56–60** |
+
+The app's part went from ≈255 ms to ≈55 ms (50 ms debounce + the 2 ms `team_status`). The rest is where in the 575 ms
+cadence the event lands: 0–575 ms, ≈290 ms on average. So **<0.4 s holds at p50 but not at p90 on 0.51** (p90 ≈0.6 s);
+only 0.52's push (or concurrent stdio) can remove the cadence. The test asserts the app part p90 <150 ms and every move
+<575 + 150 ms.
 
 **C2 (done here):** an `agent_state` needs_input event, or an `agent_status` of blocked/needs-you, reads the screen at
 once and again once output is quiet.
@@ -212,10 +229,28 @@ serial child, so those took ≈4.9 s on the first-run screen.
 **Expected:** the board is ready ≈1–4 s sooner on a machine with many projects.
 
 **Done (perf-store):** `refreshAll` awaits only the open project's snapshot (projects, team, workspaces, tabs, panes,
-host), runs `afterSnapshot()`, then starts `refreshProjectTeams()` without awaiting it. The sweep reads 2 projects at a
-time (was 4). It is throttled per connection: a new connection always sweeps, a reset or re-check within
+host), runs `afterSnapshot()`, then starts `refreshProjectTeams()` without awaiting it. The sweep reads **one project at
+a time** (was 4; 2 at a time measured too slow, below). It is throttled per connection: a new connection always sweeps, a reset or re-check within
 `projectTeamsMinMs` (10 s) does not, and a forced call while a sweep runs joins it, so FirstRun's focus re-check
-(`refreshAll().then(refreshProjectTeams(true))`) reads each project once, not twice. Not measured on a real host.
+(`refreshAll().then(refreshProjectTeams(true))`) reads each project once, not twice.
+
+**Measured (headless, perf-store):** the same serial mock as C2's (14 running projects, `team_status {project}`
+470 ms each). First run: connect with no project, FirstRun's sweep starts when the list shows, and Open
+(`setProject`) is pressed 0/150/300/450/600/900 ms later, each on a fresh host; the time runs from the press until the
+open project's board and tasks are set. Reopening: `connect(machine, project)` until the same.
+
+| Open → board usable (ms) | first run, Open at 0 / 150 / 300 / 450 / 600 / 900 ms | reopen |
+|---|---|---|
+| parent (`f16fb3d^`: sweep inside `refreshAll`, 4 at a time) | 4 / **1945** / 1854 / 1703 / 1554 / 1253 | 34 |
+| perf-store's first commit (`f16fb3d`, 2 at a time) | 4 / **1004** / 913 / 762 / 611 / 317 | 34 |
+| this change (one at a time) | 4 / **534** / 442 / 292 / 143 / 313 | 35 |
+
+On a serial host a wider sweep is no faster in total, and the board's `team_status` waits for every sweep call already
+sent: 2 at a time can cost up to 2 × 470 ms, so the sweep now reads one project at a time, and at worst one call is
+ahead of the board. **Board usable <1 s holds** (worst ≈0.55 s); the test asserts <1 s for every press and for
+reopening. **What it doesn't prove:** the mock's costs are fixed; the profile saw single `team_status {project}` calls
+up to 4.9 s on a busy project, and one of those ahead of the board would still delay it by its length. A real-host run
+is still worth doing.
 
 ### C6. `views` recomputes 9×/s and rebuilds every agent's object. Fix now, M
 `agentModel.ts`:

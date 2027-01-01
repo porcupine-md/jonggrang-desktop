@@ -564,7 +564,7 @@ async function realHostConnected() {
   return { mock, store };
 }
 
-test("v6-PERF C5: the open project's snapshot goes first, then the project sweep 2 at a time; a forced sweep right after joins it", async () => {
+test("v6-PERF C5: the open project's snapshot goes first, then the project sweep one at a time; a forced sweep right after joins it", async () => {
   const mock = realHostBackend();
   let inFlight = 0;
   let most = 0;
@@ -590,7 +590,7 @@ test("v6-PERF C5: the open project's snapshot goes first, then the project sweep
     const i = order.indexOf(snap);
     expect(i >= 0 && i < firstSweep).toBe(true);
   }
-  expect(most).toBeLessThanOrEqual(2);
+  expect(most).toBe(1);
   // A re-check (FirstRun's focus: refreshAll, then a forced sweep) reads each project once more, not twice.
   const n = mock.callsOf("teamStatusOf").length;
   const running = mock.data.projects.projects.filter((p) => p.running).length;
