@@ -17,6 +17,28 @@ use tokio::sync::mpsc;
 use crate::conn::is_connection_error;
 use crate::transport::{Transport, TransportKind};
 
+/// The operator tools whose input schema has a `project` argument (0.49
+/// `tools/list`, saved in `tests/fixtures/tools_list_049.json`). On a host
+/// with several projects in scope, such a call without `project` is refused
+/// with `project_ambiguous`: [`Remote::call`] adds the scoped project to
+/// these, and only these (pane_*, tab_*, workspace_* take none). Typed calls
+/// ([`Remote::run`]) fill it from the SDK argument struct's `project` slot.
+pub const PROJECT_TOOLS: &[&str] = &[
+    "project_open", "team_up", "team_down", "session_move", "team_status", "task_list", "task_get",
+    "task_add", "task_cancel", "agent_add", "agent_stop", "agent_restart", "agent_prompt",
+    "review_list", "review_approve", "review_reject", "task_retry", "task_revert", "task_import",
+    "memory_search", "memory_get", "team_get", "team_set", "layout", "board_hide", "board_show",
+    "compact", "branch", "report", "layout_apply", "events_wait", "events_history", "gate_log",
+    "diff", "files_read", "files_list", "grep", "git_status", "git_log", "git_branches", "git_diff",
+    "git_stage", "git_unstage", "git_commit", "git_branch_switch", "peer_list", "link_list",
+    "link_send", "peer_status", "disk_status", "settings_get",
+];
+
+/// Whether `tool` takes a `project` argument ([`PROJECT_TOOLS`]).
+pub fn takes_project(tool: &str) -> bool {
+    PROJECT_TOOLS.contains(&tool)
+}
+
 /// One connected host. Cheap to clone; clones share the connection. Calls
 /// may run at the same time. A call that fails because the connection is
 /// gone (closed, revoked, mode changed ...) is also reported to the
@@ -137,9 +159,10 @@ impl Remote {
     }
 
     /// Calls any tool by name; its text parsed as JSON (a JSON string when
-    /// it is not JSON). Adds `project` when set and the arguments lack it.
+    /// it is not JSON). Adds `project` when set, the tool takes one
+    /// ([`takes_project`]) and the arguments lack it.
     pub async fn call(&self, tool: &str, mut args: Value) -> Result<Value> {
-        if let (Some(p), Value::Object(m)) = (&self.project, &mut args) {
+        if let (Some(p), Value::Object(m), true) = (&self.project, &mut args, takes_project(tool)) {
             m.entry("project").or_insert_with(|| Value::String(p.clone()));
         }
         let text = self.report(self.t.call_text(tool, args).await)?;

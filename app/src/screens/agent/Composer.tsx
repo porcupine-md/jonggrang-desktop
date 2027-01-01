@@ -23,14 +23,20 @@ export interface QueuedChipProps {
 
 export function QueuedChip(props: QueuedChipProps) {
   return (
-    <View testID="queued-chip" class="h-9 flex-row items-center gap-2 rounded-lg border border-hairline bg-surface px-3">
-      <Text class="rounded-[4px] bg-primary/20 px-1.5 text-[11px] leading-[16px] text-tone-blue">Queued</Text>
-      <Label testID="queued-text" class="flex-1" tone="text" truncate>{`“${props.queued.text}”`}</Label>
-      <Label size="sm" tone="faint">{`sends when ${props.agent} is free${props.queued.volatile ? " · lost if the app quits" : ""}`}</Label>
-      <If when={props.canAct}>
-        <ActionButton testID="queued-edit" label="Edit" kind="ghost" size="sm" onPress={props.onEdit} />
-        <ActionButton testID="queued-remove" label="Remove" kind="ghost" size="sm" onPress={props.onRemove} />
-        <ActionButton testID="queued-send" label="Send now" kind="neutral" size="sm" onPress={props.onSendNow} />
+    <View class="gap-1">
+      <View testID="queued-chip" class="h-9 flex-row items-center gap-2 rounded-lg border border-hairline bg-surface px-3">
+        <Text class="rounded-[4px] bg-primary/20 px-1.5 text-[11px] leading-[16px] text-tone-blue">Queued</Text>
+        <Label testID="queued-text" class="flex-1" tone="text" truncate>{`“${props.queued.text}”`}</Label>
+        <Label size="sm" tone="faint">{`sends when ${props.agent} is free${props.queued.volatile ? " · lost if the app quits" : ""}`}</Label>
+        <If when={props.canAct}>
+          <ActionButton testID="queued-edit" label="Edit" kind="ghost" size="sm" onPress={props.onEdit} />
+          <ActionButton testID="queued-remove" label="Remove" kind="ghost" size="sm" onPress={props.onRemove} />
+          <ActionButton testID="queued-send" label="Send now" kind="neutral" size="sm" onPress={props.onSendNow} />
+        </If>
+      </View>
+      {/* A failed send is never silent: the reason under the chip, the text still queued. */}
+      <If when={props.queued.error}>
+        <Label testID="queued-error" size="sm" tone="red">{`✖ Not sent: ${props.queued.error ?? ""}`}</Label>
       </If>
     </View>
   );

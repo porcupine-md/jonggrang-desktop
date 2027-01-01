@@ -1341,6 +1341,17 @@ mod tests {
         block(Jg::team_status_of("other".into())).unwrap();
         assert_eq!(mock.calls_of("team_status")[1]["project"], "other");
 
+        // A message to an agent names the open project (else project_ambiguous on a host with
+        // several), and follows a project switch.
+        mock.reply_json("agent_prompt", json!({"agent": "lead", "delivered": true}));
+        block(Jg::agent_prompt("lead".into(), "hi".into(), None)).unwrap();
+        Jg::set_project(Some("jg-uji".into()));
+        block(Jg::agent_prompt("lead".into(), "again".into(), None)).unwrap();
+        let sent = mock.calls_of("agent_prompt");
+        assert_eq!((sent[0]["project"].as_str(), sent[0]["text"].as_str()), (Some("app"), Some("hi")));
+        assert_eq!(sent[1]["project"], "jg-uji");
+        Jg::set_project(Some("app".into()));
+
         assert_eq!(block(Jg::pane_read("w1:p1".into(), Some(50), None)).unwrap(), "hello");
 
         block(Jg::pane_zoom("w1:p1".into(), Some("on".into()))).unwrap();

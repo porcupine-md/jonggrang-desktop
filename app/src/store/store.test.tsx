@@ -589,3 +589,38 @@ test("agentName: a forgotten agent's id shows the name it had, else 'former agen
   expect(store.agentName("a31")).toBe("worker-9");
   store.stop();
 });
+
+test("project scope: a repeated name goes to the host as its root path (else project_ambiguous), the UI keeps the name", async () => {
+  const data = mockData();
+  const app = data.projects.projects[0];
+  // Two checkouts named "app": the host refuses the bare name on every project-scoped call.
+  data.projects.projects = [
+    { ...app, name: "app", path: "/old/app", running: true, last_used: 100 },
+    app,
+    { ...app, name: "app", path: "/gone/app", running: false, last_used: 999 },
+  ];
+  app.running = true;
+  app.last_used = 500;
+  const mock = new MockBackend(data);
+  const store = createStore(mock, FAST);
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", "app");
+  // Before the list is known the name goes out as it is; once it is known, the running, most recent root.
+  await until(() => store.online() && store.projects().length === 3);
+  await until(() => mock.callsOf("setProject").some((c) => c[0] === app.path));
+  expect(store.currentProject()).toBe("app");
+  await store.setProject("app");
+  expect(mock.callsOf("setProject").at(-1)).toEqual([app.path]);
+  expect(store.currentProject()).toBe("app");
+  // A root is passed as it is; an unknown name too.
+  await store.setProject("/old/app");
+  expect(mock.callsOf("setProject").at(-1)).toEqual(["/old/app"]);
+  await store.setProject("elsewhere");
+  expect(mock.callsOf("setProject").at(-1)).toEqual(["elsewhere"]);
+  // The connection echoing the resolved root does not rename the open project.
+  await store.setProject("app");
+  await new Promise((r) => setTimeout(r, 100));
+  expect(store.currentProject()).toBe("app");
+  store.stop();
+});

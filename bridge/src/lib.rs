@@ -73,7 +73,7 @@ pub use tools::{
     GateLog, HostInfo, PaneRead, KEY_ALIASES, KEY_MODIFIERS, KEY_MODIFIER_ALIASES, KEY_NAMES,
 };
 pub use confirms::{pending_confirms, PendingConfirm, CONFIRM_HISTORY, CONFIRM_KINDS};
-pub use remote::{Remote, Snapshot};
+pub use remote::{takes_project, Remote, Snapshot, PROJECT_TOOLS};
 pub use screen::{
     detect_needs_input, parse_transcript, Harness, InputOption, Item, NeedsInput, NeedsInputKind,
 };

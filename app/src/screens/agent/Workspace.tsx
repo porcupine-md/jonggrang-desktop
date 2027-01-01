@@ -120,7 +120,8 @@ export function AgentPanel(props: PanelProps) {
 
   const canAct = () => s.canAct() && !!c.pane();
   const needs = () => (canAct() ? (view()?.needsInput ?? null) : null);
-  const busy = () => view()?.state === "working";
+  /** Clearly busy (program_status): Stop shows and Enter queues; otherwise Enter sends at once. */
+  const busy = () => !!view()?.busy;
   /**
    * A box in the pane reads keys as answers (permission, question, host confirm): text + Enter typed
    * there would pick an option, so the composer never types into the pane while one is up (the same

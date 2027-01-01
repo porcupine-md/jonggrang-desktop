@@ -1,18 +1,23 @@
 // Pure helpers of the agent pane view: which pane an item shows, the agent
 // and task behind it, the status phrase, and terminal input → pane actions.
 // No UI here (tested through panes.test.tsx).
-import type { Agent, Pane, Store, TaskSummary } from "../../store";
+import { paneInRoot, type Agent, type Pane, type Store, type TaskSummary } from "../../store";
 import { resolveAgentStatus, type AgentStatus, type ConfirmSpec } from "../../ui";
 import type { NavItem } from "../types";
 
-/** The pane an agent item shows: its `pane` id, else the agent's pane, else a pane titled `name`. */
-export function resolvePane(panes: Pane[], item: NavItem): Pane | null {
+/**
+ * The pane an agent item shows: its `pane` id, else the agent's pane, else a pane titled `name`.
+ * With `root` (the open project's path) never a pane of another project: pane ids repeat across
+ * candi sessions and every team has a `lead`, so keys and text would go to someone else's agent.
+ */
+export function resolvePane(panes: Pane[], item: NavItem, root?: string | null): Pane | null {
   if (item.kind !== "agent") return null;
+  const mine = root ? panes.filter((p) => paneInRoot(p, root)) : panes;
   if (item.pane) {
-    const byId = panes.find((p) => p.id === item.pane);
+    const byId = mine.find((p) => p.id === item.pane);
     if (byId) return byId;
   }
-  return panes.find((p) => p.agent?.name === item.name) ?? panes.find((p) => !p.agent && p.title === item.name) ?? null;
+  return mine.find((p) => p.agent?.name === item.name) ?? mine.find((p) => !p.agent && p.title === item.name) ?? null;
 }
 
 /** The team agent of a pane (by name), if it is an agent pane. */

@@ -275,6 +275,36 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       projects.set(p.projects);
       session.set(p.session ?? null);
     });
+    // A name given before the list was known (relaunch, connect) now resolves to its root.
+    const want = scopeOf(currentProject());
+    if (want !== sentScope) {
+      scope(currentProject());
+      // Only a repeated name was refused (project_ambiguous): read that board again now.
+      const repeated = projects().filter((x) => x.name === currentProject()).length > 1;
+      if (repeated && online()) await refreshTeam().catch(fail);
+    }
+  }
+
+  /**
+   * What the host is told for `ref` (a project name or root): the project's root path. Names repeat
+   * across folders (two `jg-uji` checkouts), and the host refuses an ambiguous name with
+   * project_ambiguous on every project-scoped call: agent_prompt never arrived. A repeated name goes
+   * to its running, most recently used project; an unknown name is passed as it is.
+   */
+  function scopeOf(ref: string | null | undefined): string | null {
+    if (!ref) return null;
+    if (ref.startsWith("/") || ref.startsWith("~") || /^[A-Za-z]:[\\/]/.test(ref)) return ref;
+    const same = projects().filter((p) => p.name === ref && p.path);
+    if (same.length === 0) return ref;
+    const recent = (a: Project, b: Project) => Number(b.running) - Number(a.running) || (b.last_used ?? 0) - (a.last_used ?? 0);
+    return [...same].sort(recent)[0].path;
+  }
+  /** The scope last handed to the backend (connect / setProject). */
+  let sentScope: string | null = null;
+  function scope(ref: string | null | undefined): string | null {
+    sentScope = scopeOf(ref);
+    backend.setProject(sentScope);
+    return sentScope;
   }
 
   const projectKey = (p: string | null | undefined) => p ?? "";
@@ -447,7 +477,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       for (let i = 0; i < names.length; i += 4) {
         await Promise.all(
           names.slice(i, i + 4).map((n) =>
-            read(n).then(
+            read(scopeOf(n) ?? n).then(
               (b) => {
                 out[n] = { agents: liveAgents(b.agents ?? []), at: Date.now() };
                 learnFromBoard(n, { ...b, agents: b.agents ?? [] });
@@ -696,7 +726,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       const was = last.state === "online";
       last = next;
       conn.set(next);
-      if (next.project !== undefined && next.project !== currentProject()) currentProject.set(next.project);
+      // The connection reports the scope it was given: the root path the store resolved, not news.
+      if (next.project !== undefined && next.project !== currentProject() && next.project !== sentScope) currentProject.set(next.project);
       if (next.state === "online" && !was) wentOnline();
       if (next.state !== "online" && was) gen += 1;
     }
@@ -759,6 +790,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     projects,
     session,
     currentProject,
+    /** The open project's root path (a name when the host's list does not know it yet). */
+    projectRoot: (): string | null => scopeOf(currentProject()),
     sessions,
     board,
     reviews,
@@ -891,7 +924,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       lastError.set(null);
       currentProject.set(project ?? null);
       loadedStatus.set({});
-      await backend.connect(name, project ?? null);
+      sentScope = scopeOf(project);
+      await backend.connect(name, sentScope);
     },
     async renameMachine(machine: string, name: string): Promise<Machine> {
       const m = await backend.renameMachine(machine, name.trim());
@@ -913,7 +947,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       lastError.set(null);
       currentProject.set(project ?? null);
       loadedStatus.set({});
-      await backend.connect(machine, project ?? null);
+      sentScope = scopeOf(project);
+      await backend.connect(machine, sentScope);
     },
     disconnect(): void {
       backend.disconnect();
@@ -939,7 +974,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     reconnect: () => backend.reconnect(),
     /** Scopes the board to `project` and reloads it. */
     async setProject(project: string | null): Promise<void> {
-      backend.setProject(project);
+      scope(project);
       currentProject.set(project);
       if (online()) await refreshTeam().catch(fail);
     },
@@ -1081,6 +1116,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       agents,
       tasks,
       panes,
+      projectRoot: store.projectRoot,
       paneText,
       visiblePanes,
       confirms,

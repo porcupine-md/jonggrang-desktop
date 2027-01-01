@@ -436,7 +436,14 @@ export class MockBackend implements Backend {
   }
 
   /** Demo: shows another project's board (boards are kept per project in extras). */
-  private selectProject(project: string | null | undefined): void {
+  /** A project ref as the host takes it (a name or a root path), as the project's name. */
+  private projectName(ref: string | null | undefined): string | null {
+    if (!ref) return null;
+    return this.data.projects.projects.find((p) => p.path === ref)?.name ?? ref;
+  }
+
+  private selectProject(ref: string | null | undefined): void {
+    const project = this.projectName(ref);
     const boards = this.data.extras?.boards;
     if (!boards || !project || !boards[project]) return;
     const current = this.data.projects.projects.find((p) => p.path === this.data.board.project)?.name;
@@ -657,9 +664,10 @@ export class MockBackend implements Backend {
       return this.data.board;
     });
   }
-  teamStatusOf(project: string) {
-    return this.call("teamStatusOf", [project], () => {
+  teamStatusOf(ref: string) {
+    return this.call("teamStatusOf", [ref], () => {
       this.online();
+      const project = this.projectName(ref) ?? ref;
       const current = this.data.projects.projects.find((p) => p.path === this.data.board.project)?.name;
       if (project === current) return this.data.board;
       const b = this.projectBoards[project] ?? this.data.extras?.boards?.[project]?.board;

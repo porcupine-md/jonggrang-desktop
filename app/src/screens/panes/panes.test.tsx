@@ -68,6 +68,11 @@ test("model: pane and task resolution", () => {
   expect(resolvePane(panes, { kind: "agent", name: "zsh" })?.id).toBe("p2");
   expect(resolvePane(panes, { kind: "agent", name: "x", pane: "p2" })?.id).toBe("p2");
   expect(resolvePane(panes, { kind: "agent", name: "x" })).toBe(null);
+  // Another project's pane (same id in another candi session, same agent name) is never shown.
+  const other = { id: "p1", focused: false, tab: "t", agent: { name: "lead", project: "/home/u/other" } };
+  expect(resolvePane([other], { kind: "agent", name: "lead", pane: "p1" }, "/home/u/mine")).toBe(null);
+  expect(resolvePane([other, ...panes], { kind: "agent", name: "lead" }, "/home/u/mine")).toBe(panes[0]);
+  expect(resolvePane([other], { kind: "agent", name: "lead" }, null)).toBe(other);
   const tasks = [
     { id: "a", title: "A", status: "running", assignee: "w" },
     { id: "b", title: "B", status: "approval", assignee: "w" },

@@ -117,9 +117,21 @@ export interface AgentStateInput {
   now: number;
   /** How long output counts as working (ms, default 5000). */
   workingWindowMs?: number;
+  /** The harness (claude, pi, ...): Claude Code's output never counts as working (see agentBusy). */
+  harness?: string | null;
 }
 
 const DEAD = new Set(["stopped", "gone", "exited", "dead", "offline"]);
+
+/**
+ * The agent is clearly busy: its pane's program_status says working/busy, or (no program_status)
+ * team_status says working. Recent output is not enough: Claude Code repaints its spinner and
+ * status line while idle, so a message held until "no output" was never sent.
+ */
+export function agentBusy(i: Pick<AgentStateInput, "pane" | "agentStatus">): boolean {
+  const ps = i.pane?.program_status ?? null;
+  return ps ? ps.state === "working" || ps.state === "busy" : i.agentStatus === "working";
+}
 
 /** Every state that applies, highest priority first (never empty). */
 export function agentStatesOf(i: AgentStateInput): AgentState[] {
@@ -131,9 +143,11 @@ export function agentStatesOf(i: AgentStateInput): AgentState[] {
   if (ps?.state === "blocked" && (psKind === "permission" || psKind === "question")) out.add("needs-you");
   if (task === "review" || ps?.state === "error" || i.agentStatus === "error" || i.agentStatus === "failed") out.add("failed");
   if (task === "blocked" || task === "waiting") out.add("blocked");
-  const recent = i.lastOutputAt != null && i.now - i.lastOutputAt < (i.workingWindowMs ?? 5000);
-  const busy = ps ? ps.state === "working" || ps.state === "busy" : i.agentStatus === "working";
-  if (recent || busy) out.add("working");
+  // Recent output is a working hint only where nothing better says so: never for Claude Code
+  // (its status line repaints while idle), never when the pane has a program_status.
+  const outputCounts = !ps && (i.harness ?? "claude") !== "claude";
+  const recent = outputCounts && i.lastOutputAt != null && i.now - i.lastOutputAt < (i.workingWindowMs ?? 5000);
+  if (recent || agentBusy(i)) out.add("working");
   if (task === "done" || task === "approval") out.add("done");
   const alive = !DEAD.has(i.agentStatus ?? "");
   if (out.size === 0) out.add(alive ? "idle" : "done");
@@ -163,6 +177,9 @@ export interface AgentView {
   state: AgentState;
   /** Every state that applies, highest first. */
   states: AgentState[];
+  /** Clearly busy (agentBusy): the composer queues only then. Always set by the model
+   * (optional so hand-built views in tests need not name it). */
+  busy?: boolean;
   needsInput: NeedsInput | null;
   confirm: HostConfirm | null;
   unseen: boolean;
@@ -347,7 +364,14 @@ export interface QueuedPrompt {
   at: number;
   /** Always true until the host has a prompt queue: the chip says it is lost on quit. */
   volatile: boolean;
+  /** Why the last send failed (shown on the chip; the text stays queued). */
+  error?: string | null;
+  /** Epoch ms of that failure: auto-send waits QUEUE_RETRY_MS before trying again. */
+  failedAt?: number | null;
 }
+
+/** After a failed auto-send, the queued prompt is tried again this much later (ms). */
+export const QUEUE_RETRY_MS = 15000;
 
 // --------------------------------------------------------------- the model
 
@@ -356,6 +380,8 @@ export interface ModelHost {
   agents(): Agent[];
   tasks(): TaskSummary[];
   panes(): Pane[];
+  /** The open project's root path (panes of other projects never match an agent by name). */
+  projectRoot?(): string | null;
   paneText(): Record<string, string>;
   visiblePanes(): string[];
   confirms(): HostConfirm[];
@@ -415,15 +441,35 @@ export function taskOfAgent(a: { name: string; task?: unknown }, tasks: TaskSumm
   return live ?? mine[mine.length - 1] ?? null;
 }
 
-/** The pane of an agent: its `pane` field, else the pane whose agent has its name. */
-export function paneOfAgent(a: { name: string; pane?: unknown; status?: string | null }, panes: Pane[]): Pane | null {
+const trimPath = (p: string) => p.replace(/\/+$/, "");
+
+/**
+ * Whether `pane` may belong to the project at `root` (the open project's path): false only when
+ * the pane names another project's path (its agent's project, else its own). No root, a bare name
+ * (mocks) or a pane without a path: true.
+ */
+export function paneInRoot(pane: Pane, root: string | null | undefined): boolean {
+  if (!root || !root.startsWith("/")) return true;
+  const own = pane.agent?.project || pane.project;
+  return !own || !own.startsWith("/") || trimPath(own) === trimPath(root);
+}
+
+/**
+ * The pane of an agent: its `pane` field, else the pane whose agent has its name. With `root`
+ * (the open project's path) a pane that says it belongs to another project never matches, by id
+ * or by name: every team has a `lead`, and Stop / answers would go into another project's pane.
+ */
+export function paneOfAgent(a: { name: string; pane?: unknown; status?: string | null }, panes: Pane[], root?: string | null): Pane | null {
   // A gone agent has no pane: a pane with its name belongs to another project's agent.
   if (a.status === "gone") return null;
+  const inRoot = (p: Pane) => paneInRoot(p, root);
+  // Pane ids repeat across candi sessions (`w1:p1` in each), and pane_list lists only the
+  // connection's session: a team in another session has its `pane` id on someone else's pane.
   if (typeof a.pane === "string") {
     const p = panes.find((x) => x.id === a.pane);
-    if (p) return p;
+    if (p && inRoot(p)) return p;
   }
-  return panes.find((p) => p.agent?.name === a.name) ?? null;
+  return panes.find((p) => p.agent?.name === a.name && inRoot(p)) ?? null;
 }
 
 function activityOf(v: Omit<AgentView, "activity">, pane: Pane | null): string | null {
@@ -472,7 +518,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     const reqs = leaseRequests();
     const lanes = userLanes();
     return (host.agents() as AgentSummary[]).map((a) => {
-      const pane = paneOfAgent(a, panes);
+      const pane = paneOfAgent(a, panes, host.projectRoot?.());
       const task = taskOfAgent(a, tasks);
       const paneId = pane?.id ?? null;
       const needs = paneId ? (ni[paneId] ?? null) : null;
@@ -481,7 +527,9 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       const reviewForUser = !!appr && userLanesPending(appr, q, lanes).length > 0;
       const leaseRequest = reqs.some((r) => r.from === a.name);
       const lastOutputAt = paneId ? (out[paneId] ?? null) : null;
+      const harness = harnessOf(a);
       const states = agentStatesOf({
+        harness,
         agentStatus: a.status ?? null,
         pane,
         task,
@@ -497,11 +545,12 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         id: a.id,
         name: a.name,
         role: a.role ?? null,
-        harness: harnessOf(a),
+        harness,
         pane: paneId,
         task,
         state: states[0],
         states,
+        busy: agentBusy({ pane, agentStatus: a.status ?? null }),
         needsInput: needs,
         confirm,
         unseen: !!pane?.unseen,
@@ -541,7 +590,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
 
   function harnessOfPane(pane: string): string {
     const panes = host.panes();
-    const a = (host.agents() as AgentSummary[]).find((x) => paneOfAgent(x, panes)?.id === pane);
+    const a = (host.agents() as AgentSummary[]).find((x) => paneOfAgent(x, panes, host.projectRoot?.())?.id === pane);
     return a ? harnessOf(a) : "claude";
   }
 
@@ -597,7 +646,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
 
   const agentPaneIds = () => {
     const panes = host.panes();
-    return (host.agents() as AgentSummary[]).map((a) => paneOfAgent(a, panes)?.id).filter((x): x is string => !!x);
+    return (host.agents() as AgentSummary[]).map((a) => paneOfAgent(a, panes, host.projectRoot?.())?.id).filter((x): x is string => !!x);
   };
 
   function onEvents(events: JgEvent[], at: number): void {
@@ -676,9 +725,13 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         notify({ id: it.id, kind: "review", agent: it.agent, title: "Review ready", body: it.task ? `${it.task.id} · ${it.task.title}` : "" });
       }
     }
-    // Auto-send a queued prompt when its agent goes idle.
+    // Auto-send a queued prompt as soon as its agent is not clearly busy (never held forever),
+    // unless its pane shows a prompt box; after a failure, wait QUEUE_RETRY_MS.
     for (const v of vs) {
-      if (v.state === "idle" && queue()[v.name] && host.canAct()) void sendQueued(v.name);
+      const q = queue()[v.name];
+      if (!q || v.busy || !host.canAct() || awaitingAnswer(v.name)) continue;
+      if (q.failedAt != null && now - q.failedAt < QUEUE_RETRY_MS) continue;
+      void sendQueued(v.name, true);
     }
     prevStates = Object.fromEntries(vs.map((v) => [v.name, v.state]));
     prevItems = ids;
@@ -705,11 +758,12 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     return ps?.state === "blocked" && (ps.kind === "permission" || ps.kind === "question");
   }
 
-  async function sendQueued(agent: string): Promise<void> {
+  /** Sends the queued prompt. A failure stays on the chip (error, text kept); `auto` sends never toast. */
+  async function sendQueued(agent: string, auto = false): Promise<void> {
     const q = queue()[agent];
     if (!q || sending.has(agent)) return;
     if (awaitingAnswer(agent)) {
-      host.fail(new Error(`${agent} is waiting for an answer: answer its prompt first (the message stays queued)`));
+      markFailed(agent, q.text, `${agent} is waiting for an answer: answer its prompt first (the message stays queued)`);
       return;
     }
     sending.add(agent);
@@ -720,7 +774,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       lastOutput.set({ ...lastOutput(), ...paneStamp(agent) });
       clock.set(Date.now());
     } catch (e) {
-      host.fail(e);
+      markFailed(agent, q.text, message(e));
+      if (!auto) host.fail(e);
     } finally {
       sending.delete(agent);
     }
@@ -730,6 +785,12 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   function paneStamp(agent: string): Record<string, number> {
     const v = views().find((x) => x.name === agent);
     return v?.pane ? { [v.pane]: Date.now() } : {};
+  }
+
+  function markFailed(agent: string, text: string, error: string): void {
+    const cur = queue()[agent];
+    if (!cur || cur.text !== text) return;
+    queue.set({ ...queue(), [agent]: { ...cur, error, failedAt: Date.now() } });
   }
 
   function queuePrompt(agent: string, text: string): QueuedPrompt {
@@ -837,7 +898,9 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     async prompt(agent: string, text: string): Promise<"sent" | "queued"> {
       const v = views().find((x) => x.name === agent || x.id === agent);
       const name = v?.name ?? agent;
-      if (v && (v.state === "working" || queue()[name] || awaitingAnswer(name))) {
+      // Queued only while clearly busy (program_status) or a prompt box is up; otherwise sent now,
+      // and a failure rejects (the composer shows it and keeps the text). The host queues too.
+      if (v && (v.busy || queue()[name] || awaitingAnswer(name))) {
         queuePrompt(name, text);
         return "queued";
       }

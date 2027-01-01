@@ -36,7 +36,7 @@ export function createPaneController(store: Store, item: () => NavItem) {
   const pane = computed(() => {
     const list = store.panes();
     const o = override();
-    return (o && list.find((p) => p.id === o)) || resolvePane(list, item());
+    return (o && list.find((p) => p.id === o)) || resolvePane(list, item(), store.projectRoot?.());
   });
   const agent = computed(() => agentOf(store, pane(), name()));
   const isAgent = computed(() => !!pane()?.agent || !!agent());

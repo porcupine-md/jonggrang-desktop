@@ -8,6 +8,7 @@ import {
   createStore,
   MockBackend,
   nativeParsers,
+  paneOfAgent,
   TranscriptCache,
   V4_AGENTS,
   V4_SCREENS,
@@ -63,10 +64,16 @@ test("status priority: needs-you > failed > blocked > working > idle > done", ()
   const needs = { kind: "permission" as const, title: "Bash command", question: "Do you want to proceed?", options: [], raw_box: "" };
   expect(agentStatesOf({ now, needsInput: needs, task: { id: "t", title: "t", status: "review" }, pane: pane("working") })).toEqual(["needs-you", "failed", "working"]);
   expect(agentStatesOf({ now, task: { id: "t", title: "t", status: "review" }, pane: pane("working") })).toEqual(["failed", "working"]);
-  expect(agentStatesOf({ now, task: { id: "t", title: "t", status: "waiting" }, lastOutputAt: now - 1000 })).toEqual(["blocked", "working"]);
+  // Recent output is a working hint only for a harness other than Claude Code and a pane without program_status.
+  expect(agentStatesOf({ now, harness: "pi", task: { id: "t", title: "t", status: "waiting" }, lastOutputAt: now - 1000 })).toEqual(["blocked", "working"]);
   // Output older than the window is not working.
-  expect(agentStatesOf({ now, agentStatus: "idle", lastOutputAt: now - 6000 })).toEqual(["idle"]);
-  expect(agentStatesOf({ now, agentStatus: "idle", lastOutputAt: now - 6000, workingWindowMs: 7000 })).toEqual(["working"]);
+  expect(agentStatesOf({ now, harness: "pi", agentStatus: "idle", lastOutputAt: now - 6000 })).toEqual(["idle"]);
+  expect(agentStatesOf({ now, harness: "pi", agentStatus: "idle", lastOutputAt: now - 6000, workingWindowMs: 7000 })).toEqual(["working"]);
+  // Claude Code repaints its spinner / status line while idle: its output never means working.
+  expect(agentStatesOf({ now, harness: "claude", agentStatus: "idle", lastOutputAt: now - 100 })).toEqual(["idle"]);
+  expect(agentStatesOf({ now, agentStatus: "idle", lastOutputAt: now - 100 })).toEqual(["idle"]);
+  // A program_status says more than output, whatever the harness.
+  expect(agentStatesOf({ now, harness: "pi", pane: pane("idle"), lastOutputAt: now - 100 })).toEqual(["idle"]);
   expect(agentStatesOf({ now, task: { id: "t", title: "t", status: "done" } })).toEqual(["done"]);
   expect(agentStatesOf({ now, agentStatus: "stopped" })).toEqual(["done"]);
   // program_status blocked on a permission is needs-you; an error exit is failed.
@@ -184,18 +191,44 @@ test("a prompt clears itself once it leaves the screen; approve sends the exact 
   store.stop();
 });
 
-test("output is debounced: a burst reads the screen once, marks working, then goes idle", async () => {
+test("output is debounced: a burst reads the screen once; a status-line repaint never makes an idle agent working", async () => {
   const { store, mock } = await v4({ workingWindowMs: 250, quietMs: 60 });
   const screenReads = () => mock.callsOf("paneRead").filter((c) => c[0] === "w1:p1" && c[2] === true).length;
   await sleep(80);
   const before = screenReads();
   for (let i = 0; i < 5; i++) mock.appendPane("w1:p1", `line ${i}\n`);
-  await until(() => store.agentView("lead")?.state === "working");
   await until(() => screenReads() === before + 1);
   await sleep(150);
   expect(screenReads()).toBe(before + 1);
-  // No output for longer than the window: back to idle.
-  await until(() => store.agentView("lead")?.state === "idle", 2000);
+  // The lead's program_status is idle: the repaint is not work, so a message goes out at once.
+  expect(store.agentView("lead")?.state).toBe("idle");
+  expect(store.agentView("lead")?.busy).toBe(false);
+  expect(await store.prompt("lead", "hello")).toBe("sent");
+  expect(mock.callsOf("agentPrompt").map((c) => c.slice(0, 2))).toEqual([["lead", "hello"]]);
+  store.stop();
+});
+
+test("prompt queue never holds a message forever: it sends once the agent is not clearly busy; a failure stays on the chip", async () => {
+  const { store, mock } = await v4();
+  // worker-5 is blocked (task waiting), not busy: a queued message goes out on the next tick.
+  store.queuePrompt("worker-5", "are you stuck?");
+  await until(() => mock.callsOf("agentPrompt").some((c) => c[0] === "worker-5"));
+  await until(() => store.queue()["worker-5"] === undefined);
+  // A failed send keeps the text and says why; it is not retried at once and never toasts.
+  mock.failures.agentPrompt = "project_ambiguous: several projects in scope";
+  store.queuePrompt("worker-6", "hello?");
+  await until(() => !!store.queue()["worker-6"]?.error);
+  expect(store.queue()["worker-6"].text).toBe("hello?");
+  expect(store.queue()["worker-6"].error).toContain("project_ambiguous");
+  const tries = mock.callsOf("agentPrompt").filter((c) => c[0] === "worker-6").length;
+  await sleep(300);
+  expect(mock.callsOf("agentPrompt").filter((c) => c[0] === "worker-6").length).toBe(tries);
+  // Sent directly to an idle agent, a failure rejects (the composer shows it and keeps the text).
+  let err = "";
+  await store.prompt("lead", "hi").catch((e) => (err = String(e)));
+  expect(err).toContain("project_ambiguous");
+  expect(store.queue()["lead"]).toBe(undefined);
+  delete mock.failures.agentPrompt;
   store.stop();
 });
 
@@ -292,4 +325,20 @@ test("transcript: parsed from the watched scrollback, updated as it grows", asyn
   store.disconnect();
   expect(store.transcript("worker-3")).toEqual([]);
   store.stop();
+});
+
+test("paneOfAgent: with the open project's root, another project's pane of the same name never matches", () => {
+  const mine = { id: "w1:p1", focused: false, kind: "agent", agent: { name: "lead", project: "/home/u/jg-uji" } } as Pane;
+  const theirs = { id: "w2:p1", focused: false, kind: "agent", agent: { name: "lead", project: "/home/u/jonggrang2" } } as Pane;
+  expect(paneOfAgent({ name: "lead" }, [theirs, mine], "/home/u/jg-uji")).toBe(mine);
+  expect(paneOfAgent({ name: "lead" }, [theirs], "/home/u/jg-uji/")).toBe(null);
+  // Pane ids repeat across candi sessions: the agent's own `pane` id on another project's pane is not its pane.
+  expect(paneOfAgent({ name: "lead", pane: "w2:p1" }, [theirs], "/home/u/jg-uji")).toBe(null);
+  expect(paneOfAgent({ name: "lead", pane: "w1:p1" }, [theirs, mine], "/home/u/jg-uji")).toBe(mine);
+  // No root known (or a bare name, as mocks give): the name alone still matches.
+  expect(paneOfAgent({ name: "lead" }, [theirs], null)).toBe(theirs);
+  expect(paneOfAgent({ name: "lead" }, [theirs], "jg-uji")).toBe(theirs);
+  // A pane without a project is not ruled out.
+  const bare = { id: "w3:p1", focused: false, agent: { name: "lead" } } as Pane;
+  expect(paneOfAgent({ name: "lead" }, [bare], "/home/u/jg-uji")).toBe(bare);
 });
