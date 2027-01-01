@@ -24,7 +24,8 @@ test("terminal input: keys immediately, text batched, pastes as text", () => {
   expect(parseTerminalData("ls\r")).toEqual([{ text: "ls" }, { key: "enter" }]);
   expect(parseTerminalData("\x1b[A\x1b")).toEqual([{ key: "up" }, { key: "esc" }]);
   expect(parseTerminalData("\x03\t\x7f")).toEqual([{ key: "ctrl+c" }, { key: "tab" }, { key: "backspace" }]);
-  expect(parseTerminalData("\x1b[200~a\nb\x1b[201~")).toEqual([{ text: "a\nb" }]);
+  // A multi-line paste stays bracketed (model.ts pasteText), its line ends as Return.
+  expect(parseTerminalData("\x1b[200~a\nb\x1b[201~")).toEqual([{ text: "\x1b[200~a\rb\x1b[201~" }]);
   expect(coalesce([{ text: "a" }, { text: "b" }, { key: "enter" }])).toEqual([{ text: "ab" }, { key: "enter" }]);
   expect(yesNoPrompt("x\n> Allow edit? (y/n)\n")).toBe("> Allow edit? (y/n)");
   expect(yesNoPrompt("done\n")).toBe(null);

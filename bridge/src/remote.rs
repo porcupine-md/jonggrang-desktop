@@ -475,13 +475,11 @@ impl Remote {
         self.run(ReviewRejectArgs::new(reason, task)).await
     }
 
-    /// `pane_send`: types `text`, then Enter when `enter`.
+    /// `pane_send`: types `text`, then Enter when `enter`. `enter` always goes
+    /// out: the host presses Enter when it is missing ("Enter unless
+    /// `enter: false`"), which would submit every batch of typed text.
     pub async fn pane_send(&self, pane: &str, text: &str, enter: bool) -> Result<String> {
-        let mut a = PaneSendArgs::new(pane, text);
-        if enter {
-            a = a.enter(true);
-        }
-        self.run(a).await
+        self.run(PaneSendArgs::new(pane, text).enter(enter)).await
     }
 
     /// `pane_keys`: named keys (`ctrl+c`, `enter`, `up`, ...).

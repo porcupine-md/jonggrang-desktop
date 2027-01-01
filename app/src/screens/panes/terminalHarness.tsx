@@ -1,7 +1,7 @@
 // Test harness: a plain shell pane (w2:p1) through AgentScreen on the desktop, the
 // framed terminal in focus mode (terminal.test.tsx). `?047` in the harness options
 // makes the mock refuse the pane stream, so the pane is polled (stdio host).
-import { mount, signal, Text, View } from "nsh";
+import { Clipboard, mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { MockBackend, setStore } from "../../store";
 import type { NavItem } from "../types";
@@ -30,6 +30,16 @@ export function mountTerminal(opts: { poll?: boolean } = {}) {
     inspect: () => record("inspect"),
     openPalette: () => record("palette"),
   };
+  // Like a 0.51 host in control mode with nobody in candi: writes to a shell pane are denied.
+  const deny = () => {
+    const refuse = (m: string, args: unknown[]) => {
+      mock.calls.push([m, args]);
+      return Promise.reject(new Error(`[confirm_nobody] ${m === "paneSend" ? "pane_send" : "pane_keys"} denied: nobody attached to confirm (no candi client is attached to the operator's session; ask the user to attach, or to run it themselves)`));
+    };
+    mock.paneSend = (pane: string, text: string, enter?: boolean) => refuse("paneSend", [pane, text, enter]);
+    mock.paneKeys = (pane: string, keys: string[]) => refuse("paneKeys", [pane, keys]);
+    record("deny");
+  };
   const item: NavItem = { kind: "agent", name: "zsh", pane: "w2:p1", project: "app", machine: "devbox" };
   mount(() => (
     <Window id="main">
@@ -44,6 +54,15 @@ export function mountTerminal(opts: { poll?: boolean } = {}) {
             </View>
             <View testID="ctl-clear" role="button" onPress={() => (mock.calls.length = 0)}>
               <Text class="text-foreground">clear</Text>
+            </View>
+            <View testID="ctl-clip" role="button" onPress={() => void Clipboard.writeText("echo 1\necho 2").then(() => record("clip"))}>
+              <Text class="text-foreground">clip</Text>
+            </View>
+            <View testID="ctl-deny" role="button" onPress={deny}>
+              <Text class="text-foreground">deny</Text>
+            </View>
+            <View testID="ctl-clip1" role="button" onPress={() => void Clipboard.writeText("pwd").then(() => record("clip"))}>
+              <Text class="text-foreground">clip1</Text>
             </View>
           </View>
           <Text testID="shell-log" class="text-xs text-foreground">{log().join("\n")}</Text>

@@ -241,6 +241,17 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     pane (a new shell shows as its program). OPEN. Closing it: {project,
     name} on tab_create and pane_split.
 46. GTK host: application menu accelerators may fire before the keymap
-    bindings focus mode adds (overFocused) while typing into a pane. OPEN
-    (nsh). Unverified on a real host; focus mode binds Ctrl+A..Z, Alt+A..Z,
-    Tab, Shift+Tab, Esc and Ctrl+Shift+Esc (leave).
+    bindings focus mode adds (overFocused) while typing into a pane.
+    CLOSED (verified under Xvfb + xdotool on a real 0.51 host, agent pane):
+    Ctrl+A, Ctrl+K (palette), Ctrl+L (composer), Ctrl+C, Alt+B, Up, Esc Esc
+    and Ctrl+Shift+Esc all reach the pane or leave; no menu item fired.
+    Also found: the GTK Terminal takes the click, so pane-frame's onPress
+    never fires there; the first keystroke starts focus mode instead.
+47. Typing into a shell pane needs a candi confirm in control mode (0.51:
+    pane_send / pane_keys to a pane that is not an agent's). OPEN. With
+    nobody attached to the operator's session every key is denied at once
+    (confirm_nobody); the app stops focus mode and shows a banner
+    (panes/model.ts typingRefusal). "a: this kind" lasts one operator
+    connection. Closing it: pre-allow operator writes to panes the operator
+    opened itself (e.g. pane_open_shell, or tab_create/pane_split marking
+    the pane as the device's), without a confirm.

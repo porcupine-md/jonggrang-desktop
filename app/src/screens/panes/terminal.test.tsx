@@ -3,7 +3,7 @@
 // the pane stream, and a plain shell pane opening in focus mode.
 import { expect, open, test } from "nsh/test";
 import { ESC_ESC_MS } from "./controller";
-import { focusBindings, LEAVE_FOCUS_KEY, parseTerminalData } from "./model";
+import { focusBindings, LEAVE_FOCUS_KEY, parseTerminalData, PASTE_END, PASTE_START, pasteText, typingRefusal } from "./model";
 import { FOCUS_POLL_MS, POLL_MS } from "./stream";
 
 type App = Awaited<ReturnType<typeof open>>;
@@ -62,7 +62,9 @@ test("key mapping: every special key a terminal sends becomes its pane_keys name
   expect(parseTerminalData("\x1b\x1b")).toEqual([{ key: "esc" }, { key: "esc" }]);
   // Text around keys, and a bracketed paste as text.
   expect(parseTerminalData("ls -la\r")).toEqual([{ text: "ls -la" }, { key: "enter" }]);
-  expect(parseTerminalData("\x1b[200~echo 1\necho 2\x1b[201~")).toEqual([{ text: "echo 1\necho 2" }]);
+  // A multi-line bracketed paste stays bracketed (line ends as Return); one line goes plain.
+  expect(parseTerminalData("\x1b[200~echo 1\necho 2\x1b[201~")).toEqual([{ text: "\x1b[200~echo 1\recho 2\x1b[201~" }]);
+  expect(parseTerminalData("\x1b[200~pwd\x1b[201~")).toEqual([{ text: "pwd" }]);
   // The emulator's answers to queries (device attributes, cursor position, OSC colours, focus) are dropped.
   expect(parseTerminalData("\x1b[?1;2cq\x1b[12;40R\x1b]11;rgb:0000/0000/0000\x07\x1b[I")).toEqual([{ text: "q" }]);
   // A key the host cannot name goes as its raw sequence.
@@ -130,9 +132,73 @@ test("a shell pane opens as the framed terminal in focus mode; typing goes to th
   expect(await calls(app)).toBe('paneKeys(["w2:p1",["esc"]])');
   expect(ESC_ESC_MS).toBeGreaterThan(100);
 
-  // The toggle in the bar enters it too.
+  // Typing into the terminal enters it too (on GTK the native terminal takes the click).
+  await app.press("id:ctl-clear");
+  await app.type("id:pane-terminal", "x");
+  await app.waitFor("id:frame-typing");
+  await app.wait(100);
+  expect(await calls(app)).toBe('paneSend(["w2:p1","x",false])');
+  // The toggle in the bar leaves and enters it.
+  await app.press("id:frame-type");
+  await app.waitUntil(() => !app.shows("id:frame-typing"));
   await app.press("id:frame-type");
   await app.waitFor("id:frame-typing");
+
+  // Paste (Ctrl+Shift+V on Linux): a multi-line clipboard goes bracketed, so the shell
+  // takes it as one block; one line goes as it is.
+  await app.press("id:ctl-clip");
+  await app.waitUntil(() => app.texts("id:shell-log").join("").includes("clip"));
+  await app.press("id:ctl-clear");
+  await app.keyboard.press("ctrl+shift+v");
+  await app.wait(100);
+  expect(await calls(app)).toBe(`paneSend(${JSON.stringify(["w2:p1", "\x1b[200~echo 1\recho 2\x1b[201~", false])})`);
+  await app.press("id:ctl-clip1");
+  await app.wait(50);
+  await app.press("id:ctl-clear");
+  await app.keyboard.press("ctrl+shift+v");
+  await app.wait(100);
+  expect(await calls(app)).toBe('paneSend(["w2:p1","pwd",false])');
+});
+
+test("a host that wants a candi confirm for shell typing: focus mode stops once, the frame says why", async () => {
+  const app = await open("./terminal.entry.tsx", { width: 1200, height: 800, platform: "linux" });
+  await app.waitFor("id:frame-typing");
+  await app.press("id:ctl-deny");
+  await app.press("id:pane-frame");
+  await app.waitFor("id:frame-typing");
+  await app.press("id:ctl-clear");
+  await app.type("id:pane-terminal", "ls");
+  await app.keyboard.press("enter");
+  await app.keyboard.press("up");
+  await app.waitUntil(() => !app.shows("id:frame-typing"));
+  await app.waitFor("id:frame-refused");
+  expect(app.texts("id:frame-refused-text").join("")).toContain("needs a confirm on the host");
+  // The keys queued behind the refused call are dropped: at most the first call went out.
+  await app.wait(100);
+  expect((await calls(app)).split("|").filter(Boolean).length).toBe(1);
+  // Entering focus mode again clears it; dismiss clears it too.
+  await app.press("id:frame-type");
+  await app.waitFor("id:frame-typing");
+  expect(app.shows("id:frame-refused")).toBe(false);
+  await app.keyboard.press("ctrl+c");
+  await app.waitFor("id:frame-refused");
+  await app.press("id:frame-refused-close");
+  await app.waitUntil(() => !app.shows("id:frame-refused"));
+});
+
+test("typingRefusal: the host's confirm refusals, with or without the code", () => {
+  expect(typingRefusal(new Error("[confirm_nobody] pane_send denied: nobody attached to confirm (…)"))).toContain("attach candi");
+  expect(typingRefusal(new Error("pane_keys denied: nobody attached to confirm (no candi client …)"))).toContain("attach candi");
+  expect(typingRefusal(new Error("pane_send denied by the user in candi"))).toContain("denied");
+  expect(typingRefusal(new Error("[confirm_timeout] pane_send denied: timed out after 120s waiting for the user's confirm in candi"))).toContain("in time");
+  expect(typingRefusal(new Error("[not_found] pane_send: no pane w9:p9"))).toBe(null);
+});
+
+test("pasteText: multi-line pastes are bracketed with Return line ends", () => {
+  expect(pasteText("ls")).toBe("ls");
+  expect(pasteText("a\r\nb\nc\n")).toBe(`${PASTE_START}a\rb\rc\r${PASTE_END}`);
+  expect(PASTE_START).toBe("\x1b[200~");
+  expect(PASTE_END).toBe("\x1b[201~");
 });
 
 test("poll rate: fast screen reads while focused on a host without the stream, back off when not", async () => {

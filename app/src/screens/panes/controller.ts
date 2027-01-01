@@ -12,6 +12,8 @@ import {
   paneStatus,
   paneConfirm,
   parseTerminalData,
+  pasteText,
+  typingRefusal,
   resolvePane,
   siblings,
   statusPhrase,
@@ -91,12 +93,32 @@ export function createPaneController(store: Store, item: () => NavItem) {
   let timer: number | undefined;
   /** Calls go out one after another, so text and keys reach the pane in the order typed. */
   let chain: Promise<unknown> = Promise.resolve();
+  /** Bumped when the host refuses typing: calls queued before that are dropped. */
+  let generation = 0;
   const serial = (call: () => Promise<unknown>) => {
-    chain = chain.then(call).catch(ignore);
+    const g = generation;
+    chain = chain
+      .then(() => (g === generation ? call() : undefined))
+      .catch((e: unknown) => {
+        const why = g === generation ? typingRefusal(e) : null;
+        if (why) refuse(why);
+      });
   };
 
   /** Focus mode: every keystroke goes to the pane (see `setFocused`). */
   const focused = signal(false);
+  /** Why the host refused typing into the pane (a candi confirm); cleared when focus mode starts again. */
+  const refused = signal<string | null>(null);
+
+  /** The host refused a key or text: stop sending (one refusal, not one per key) and leave focus mode. */
+  function refuse(why: string): void {
+    generation += 1;
+    buffer = "";
+    if (timer !== undefined) clearTimeout(timer);
+    timer = undefined;
+    refused.set(why);
+    setFocused(false);
+  }
   let lastEsc = 0;
 
   function flushText(enter: boolean): void {
@@ -114,6 +136,7 @@ export function createPaneController(store: Store, item: () => NavItem) {
   function setFocused(on: boolean): void {
     if (focused() === on) return;
     if (!on && buffer) flushText(false);
+    if (on) refused.set(null);
     focused.set(on);
     const id = untracked(paneId);
     if (on) terminalFocus.set(id);
@@ -124,7 +147,8 @@ export function createPaneController(store: Store, item: () => NavItem) {
   /** Sends parsed terminal input: text batched, keys immediately. */
   function send(steps: PaneInput[]): void {
     const p = pane();
-    if (!p || !store.canAct()) return;
+    // After a refusal, input is dropped until the user types in focus mode again or dismisses it.
+    if (!p || !store.canAct() || refused()) return;
     const id = p.id;
     const wait = focused() ? FOCUS_FLUSH_MS : TYPE_FLUSH_MS;
     for (const s of coalesce(steps)) {
@@ -170,10 +194,10 @@ export function createPaneController(store: Store, item: () => NavItem) {
     onData: (data: string) => send(parseTerminalData(data, validKey)),
     /** A named key (key bar, Esc button). */
     key: (k: string) => send(validKey(k) ? [{ key: k }] : []),
-    /** Literal text (paste), not followed by Enter. */
+    /** A paste: literal text, not followed by Enter; multi-line goes bracketed (`pasteText`). */
     typeText: (t: string) => {
       const p = pane();
-      if (p && t && store.canAct()) store.paneSend(p.id, t, false).catch(ignore);
+      if (p && t && store.canAct() && !refused()) store.paneSend(p.id, pasteText(t), false).catch(ignore);
     },
     esc: () => {
       const p = pane();
@@ -219,6 +243,9 @@ export function createPaneController(store: Store, item: () => NavItem) {
     /** Focus mode: keys go to the pane, the screen is read fast, the grid is drawn 1:1. */
     focused,
     setFocused,
+    /** Why the host refused typing (focus mode stopped), or null. */
+    refused,
+    dismissRefused: () => refused.set(null),
     /** Sends named keys now, in order (focus mode's bindings: ctrl/alt + key the app would take). */
     keys: (names: string[]) => send(names.filter(validKey).map((key) => ({ key }))),
     dispose: () => {

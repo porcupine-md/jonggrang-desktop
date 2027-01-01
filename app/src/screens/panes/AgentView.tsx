@@ -27,7 +27,7 @@ import {
 import type { NavItem } from "../types";
 import type { PaneHostApi } from "./index";
 import type { PaneController } from "./controller";
-import { focusBindings, LEAVE_FOCUS_KEY, paneItem, paneLabel, stopSpec, tildePath } from "./model";
+import { focusBindings, LEAVE_FOCUS_KEY, paneItem, parseTerminalData, paneLabel, stopSpec, tildePath } from "./model";
 import { HeaderButton } from "./PaneIcons";
 import { createPaneTools, paneDisplay, PaneView } from "./PaneView";
 
@@ -189,6 +189,16 @@ export function AgentView(props: AgentViewProps) {
     bind(mac ? "mod+v" : "ctrl+shift+v", () => void Clipboard.readText().then((t) => t && c.typeText(t)));
     return () => off.forEach((f) => f());
   });
+  /**
+   * Keys the Terminal reports. On a real GTK host the native terminal takes the click, so
+   * pane-frame's onPress never fires: in the framed view the first real keystroke (not the
+   * emulator's answers to queries) starts focus mode too, then goes to the pane. Not after a
+   * refusal: the banner stays until "Type in terminal" or dismiss.
+   */
+  const typed = (data: string) => {
+    if (props.framed && canFocus() && !c.focused() && !c.refused() && parseTerminalData(data).length > 0) c.setFocused(true);
+    c.onData(data);
+  };
   // Once per pane per app session, as soon as the pane is there: leaving stays left,
   // even when the view is mounted again (pane list refresh, tab switch).
   effect(() => {
@@ -245,6 +255,14 @@ export function AgentView(props: AgentViewProps) {
           <IconButton testID="frame-copy" icon="copy" label="Copy the screen" size="sm" tone="muted" disabled={!c.pane()} onPress={copyScreen} />
           <IconButton testID="frame-search" icon="search" label="Find in pane" size="sm" tone="muted" selected={finding()} disabled={!c.pane()} onPress={() => (finding.set(!finding()), query.set(""))} />
           <IconButton testID="frame-popout" icon="external-link" label="Open the pane in its own tab" size="sm" tone="muted" disabled={!c.pane()} onPress={popOut} />
+        </View>
+      </If>
+      {/* The host refused typing (a candi confirm for shell panes): say why, once, under the bar. */}
+      <If when={props.framed && !props.bare && !typing() && c.refused()}>
+        <View testID="frame-refused" class="flex-row items-center gap-2 border-b border-hairline bg-surface px-3 py-1.5">
+          <Icon name="circle-alert" size={14} tone="amber" />
+          <Text testID="frame-refused-text" class="flex-1 font-sans text-[12px] leading-[16px] text-tone-amber">{c.refused() ?? ""}</Text>
+          <IconButton testID="frame-refused-close" icon="x" label="Dismiss" size="sm" tone="muted" onPress={c.dismissRefused} />
         </View>
       </If>
       {/* One 28 pt line: identity, muted task · cwd, inline confirm, icon buttons. */}
@@ -322,7 +340,7 @@ export function AgentView(props: AgentViewProps) {
               // One stable handler: a handler that appears on leave would take a click still in flight.
               if (canFocus() && !c.focused()) c.setFocused(true);
             }}>
-            <PaneView testID="pane" text={c.text()} softWrap={!typing() && paneDisplay.wrap()} label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined}
+            <PaneView testID="pane" text={c.text()} softWrap={!typing() && paneDisplay.wrap()} label={`${c.label()} pane`} onData={props.store.canAct() ? typed : undefined}
               source={c.feed.source}
               cols={c.feed.mode() === "stream" ? c.feed.cols() : undefined}
               revision={c.feed.revision()}

@@ -2,7 +2,7 @@
 // and task behind it, the status phrase, and terminal input → pane actions.
 // No UI here (tested through panes.test.tsx).
 import { paneInRoot, type Agent, type Pane, type Store, type TaskSummary } from "../../store";
-import { resolveAgentStatus, type AgentStatus, type ConfirmSpec } from "../../ui";
+import { parseError, resolveAgentStatus, type AgentStatus, type ConfirmSpec } from "../../ui";
 import type { NavItem } from "../types";
 
 /**
@@ -267,12 +267,32 @@ const MODIFIED_KEY = /^\x1b\[(?:1;([2-8])([ABCDHFPQS])|(\d+);([2-8])~)/;
  */
 const ANSWER = /^(?:\x1b\[\?[\d;]*c|\x1b\[>[\d;]*c|\x1b\[\d+;\d+R|\x1b\[[IO]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\))/;
 
+/** Bracketed-paste markers (xterm mode 2004). */
+export const PASTE_START = "\x1b[200~";
+export const PASTE_END = "\x1b[201~";
+
+/**
+ * The text a paste sends to a pane. A multi-line paste is wrapped in bracketed-paste
+ * markers, with its line ends as Return (what a real terminal sends), so a shell, an
+ * editor or an agent prompt that reads bracketed pastes takes it as one block instead
+ * of running each line as it arrives. We cannot read the pane's mode 2004 (pane_read
+ * gives the screen only), so the markers always go; a program that never asked for
+ * them sees them as stray input (readline, zsh, vim, less and Claude Code all ask).
+ * A single line goes as it is.
+ */
+export function pasteText(t: string): string {
+  if (!/[\r\n]/.test(t)) return t;
+  const body = t.replace(/\r\n?|\n/g, "\r");
+  return PASTE_START + body + PASTE_END;
+}
+
 /**
  * Splits what a `Terminal` reports (`onData`) into literal text and named keys
  * (`pane_keys` names): Return → `enter`, Esc, arrows, Home/End, PgUp/PgDn,
  * Insert/Delete, F1-F12 (with xterm's ctrl/alt/shift forms), Tab, Shift+Tab,
  * Backspace, `ctrl+<letter>`, `ctrl+space` and Alt+key (`\x1b` + a character →
- * `alt+<char>`). Bracketed pastes come through as text. The emulator's own
+ * `alt+<char>`). Bracketed pastes come through as text (a multi-line one
+ * stays bracketed, see `pasteText`). The emulator's own
  * answers to queries are dropped. With `valid` (the host's key names), a key it
  * cannot name (`home`, `pageup`… are not 0.48 key names) goes as its raw
  * sequence in the text instead.
@@ -297,7 +317,7 @@ export function parseTerminalData(data: string, valid?: (key: string) => boolean
     if (data.startsWith("\x1b[200~", i)) {
       const end = data.indexOf("\x1b[201~", i + 6);
       const stop = end < 0 ? data.length : end;
-      text += data.slice(i + 6, stop);
+      text += pasteText(data.slice(i + 6, stop));
       i = end < 0 ? data.length : end + 6;
       continue;
     }
@@ -356,6 +376,29 @@ export function parseTerminalData(data: string, valid?: (key: string) => boolean
   return out;
 }
 
+/**
+ * What the frame says when the host refused typing into a pane, or null for any other
+ * error. In control mode a 0.51 host asks for a confirm in candi before pane_send /
+ * pane_keys reach a pane that is not an agent's (a shell): with nobody attached to the
+ * operator's session it denies at once (`confirm_nobody`), else the user may deny it or
+ * let it time out. Matched on the code, or on the host's words when the code is lost.
+ */
+export function typingRefusal(e: unknown): string | null {
+  const { code, raw } = parseError(e);
+  const kind =
+    code === "confirm_nobody" || /nobody attached to confirm/i.test(raw)
+      ? "nobody"
+      : code === "confirm_timeout" || /waiting for the user's confirm/i.test(raw)
+        ? "timeout"
+        : code === "confirm_denied" || /denied by the user/i.test(raw)
+          ? "denied"
+          : null;
+  if (kind === "nobody") return "Typing into a shell needs a confirm on the host: attach candi there and allow operator pane_send and pane_keys (a: this kind).";
+  if (kind === "timeout") return "Typing into a shell needs a confirm on the host: nobody answered it in candi in time.";
+  if (kind === "denied") return "Typing into this shell was denied on the host (candi confirm).";
+  return null;
+}
+
 /** Leaves focus mode (the one app shortcut kept while typing into a pane). */
 export const LEAVE_FOCUS_KEY = "ctrl+shift+escape";
 
@@ -365,7 +408,8 @@ export const LEAVE_FOCUS_KEY = "ctrl+shift+escape";
  * sends: Ctrl+A..Z (Ctrl+C included; on Linux and Windows these are the app's
  * own mod+ shortcuts), Tab / Shift+Tab (so the focus never leaves), Esc (the
  * shell would go back; the controller reads Esc Esc as "leave") and, except
- * on macOS where Option types characters, Alt+A..Z.
+ * on macOS where Option types characters, Alt+A..Z. Tab, Shift+Tab and Esc are
+ * bound on macOS too (the same keys, nothing of the app's is lost there).
  */
 export function focusBindings(mac: boolean): [stroke: string, key: string][] {
   const out: [string, string][] = [
