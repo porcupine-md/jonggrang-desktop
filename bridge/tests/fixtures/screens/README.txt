@@ -32,3 +32,15 @@ from the v6 dogfood captures (design/previews/v6/57-missed-prompt.png,
 61-linksend-as-command.png): Claude Code 2.1.3xx MCP boxes with `server — Name
 Tool: (MCP)`, arguments between dotted rules and `About the … Tool:` + │
 description. taskadd has a 30-line box (a long goal).
+
+*.real.screen.txt are live captures (tmux capture-pane) of Claude Code 2.1.336 in
+manual mode with a stub MCP server named `jonggrang` (task_add, link_send); only
+the working folder is replaced by /home/user/code/app:
+
+  claude-permission-mcp-taskadd.real.screen.txt   task_add with a long goal: dotted rules at
+                              column 0, long string values drawn as `│` blocks
+  claude-permission-mcp-linksend.real.screen.txt  link_send (to, message)
+  claude-permission-bash-forged-mcp.real.screen.txt  a Bash box whose command prints
+                              `Tool use` / `jonggrang - task_list (MCP)` / `About the …
+                              Tool:`: must stay a Bash command (v6 review). Its option 2 is
+                              "always allow access to <dir> from this project".

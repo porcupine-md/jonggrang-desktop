@@ -421,7 +421,11 @@ fn option_box(raw: &[&str], lines: &[String], end: usize) -> Option<NeedsInput> 
     let mut top = q_at;
     let mut blanks = 0;
     let mut dots = 0;
-    while top > 0 && (q_at - top < 16 || (dots % 2 == 1 && q_at - top < 120)) {
+    // Lines still allowed past 16 once a dotted pair closed: an MCP box's tool line and title sit
+    // right above its arguments.
+    let mut after_pair: usize = 0;
+    while top > 0 && (q_at - top < 16 || (dots % 2 == 1 && q_at - top < 120) || after_pair > 0) {
+        after_pair = after_pair.saturating_sub(1);
         let t = lines[top - 1].trim();
         // Dotted rules frame the command inside the box (Claude Code 2.1.3xx): not its edge.
         let edge = is_top_rule(raw[top - 1]) && !is_dotted_rule(t);
@@ -430,10 +434,14 @@ fn option_box(raw: &[&str], lines: &[String], end: usize) -> Option<NeedsInput> 
         }
         if is_dotted_rule(t) {
             dots += 1;
+            if dots % 2 == 0 {
+                after_pair = 3;
+            }
         }
         if t.is_empty() {
             blanks += 1;
-            if blanks >= 2 {
+            // Blank lines inside a pair of dotted rules belong to the command (a heredoc).
+            if blanks >= 2 && dots % 2 == 0 {
                 break;
             }
         } else {
@@ -441,7 +449,10 @@ fn option_box(raw: &[&str], lines: &[String], end: usize) -> Option<NeedsInput> 
         }
         top -= 1;
     }
-    let (title, command, reason) = match mcp_box(&lines[top..q_at]) {
+    // Only a box whose top edge is on screen can be an MCP box: its title and tool line are read
+    // from the top, never from the command or arguments (agent-controlled text).
+    let edged = top > 0 && is_box_edge(raw[top - 1]);
+    let (title, command, reason) = match edged.then(|| mcp_box(&lines[top..q_at])).flatten() {
         Some((tool, reason)) => ("Tool use".to_string(), Some(tool), reason),
         None => box_body(&lines[top..q_at], &question),
     };
@@ -576,31 +587,54 @@ fn box_body(lines: &[String], question: &str) -> (String, Option<String>, Option
     }
 }
 
-/// An MCP tool's permission box as (`server · tool`, reason). Claude Code 2.1.3xx draws
-/// `jonggrang — Link Send Tool: (MCP)`, the arguments between two dotted rules (`to: "lead"` …),
-/// then `About the jonggrang — Link Send Tool:` and `│ <description>`; older ones
-/// `jonggrang - task_done(id: "x") (MCP)` and the description under it. The reason is the
-/// arguments, one per line (the app names the tool from them: "wants to message lead"), else the
-/// description. None when the box names no MCP tool.
+/// The top edge of Claude Code's permission box: a solid rule from column 0 across the pane. A
+/// command or an argument is drawn indented inside the box (or behind `│`), so it cannot draw one.
+fn is_box_edge(raw: &str) -> bool {
+    raw.chars().next().is_some_and(|c| RULE_CHARS.contains(&c))
+        && !is_dotted_rule(raw)
+        && is_rule(raw)
+}
+
+/// An MCP tool's permission box as (`server · tool`, reason), read by its structure from the top
+/// edge down, never from a line anywhere in it (v6 review: a Bash command can print
+/// `jonggrang - task_list (MCP)`):
+///
+/// 1. `Tool use`: the title (a Bash box says `Bash command`);
+/// 2. the tool line right under it: `jonggrang — Link Send Tool: (MCP)` (Claude Code 2.1.3xx) or
+///    `jonggrang - task_done(id: "x") (MCP)` (older);
+/// 3. optional arguments between two dotted rules (`to: "lead"`, long values as `│ …` blocks);
+/// 4. `About the jonggrang — Link Send Tool:` (same tool) and `│ <description>`, or (older) the
+///    description lines.
+///
+/// The reason is the arguments, one per line (the app names the tool from them: "wants to message
+/// lead"), else the description. None when the box does not have that shape. `body` starts at the
+/// line under the box's top edge (the caller checks the edge).
 fn mcp_box(body: &[String]) -> Option<(String, Option<String>)> {
-    let all: Vec<&str> = body.iter().map(|l| l.trim()).filter(|t| !t.is_empty() && (!is_rule(t) || is_dotted_rule(t))).collect();
-    let named = all.iter().position(|t| mcp_tool(t).is_some());
-    let about = all.iter().position(|t| about_tool(t).is_some());
-    let tool = named.and_then(|i| mcp_tool(all[i])).or_else(|| about.and_then(|i| about_tool(all[i])))?;
-    let dotted: Vec<usize> = all.iter().enumerate().filter(|(_, t)| is_dotted_rule(t)).map(|(i, _)| i).collect();
-    let desc_line = |t: &str| !is_dotted_rule(t) && about_tool(t).is_none() && mcp_tool(t).is_none() && t != "Tool use";
+    let all: Vec<&str> = body.iter().map(|l| l.trim()).filter(|t| !t.is_empty()).collect();
+    if all.first() != Some(&"Tool use") {
+        return None;
+    }
+    let named = *all.get(1)?;
+    let tool = mcp_tool(named)?;
     let clean = |t: &str| t.trim_start_matches(['│', '┃', '|']).trim().to_string();
-    let args: Vec<String> = match (dotted.first(), dotted.get(1)) {
-        (Some(&a), Some(&b)) => all[a + 1..b].iter().map(|t| clean(t)).collect(),
-        // Only one rule on screen (the box's top scrolled away): the arguments end at it, when
-        // the description follows it.
-        (Some(&a), None) if about.is_some_and(|i| i > a) => all[..a].iter().filter(|t| desc_line(t)).map(|t| clean(t)).collect(),
-        _ => named.and_then(|i| inline_args(all[i])).map(|a| vec![a]).unwrap_or_default(),
+    let rest = &all[2..];
+    // Arguments: from a dotted rule right under the tool line to the last dotted rule (an argument
+    // may itself hold a dotted line; it cannot change the tool, which came from line 2).
+    let (args, after): (Vec<String>, &[&str]) = match rest.first() {
+        Some(t) if is_dotted_rule(t) => {
+            let last = rest.iter().rposition(|t| is_dotted_rule(t)).filter(|&l| l > 0)?;
+            (rest[1..last].iter().map(|t| clean(t)).collect(), &rest[last + 1..])
+        }
+        _ => (inline_args(named).map(|a| vec![a]).unwrap_or_default(), rest),
     };
-    let desc: Vec<String> = match about {
-        Some(i) => all[i + 1..].iter().take_while(|t| !is_dotted_rule(t)).map(|t| clean(t)).collect(),
-        None if dotted.is_empty() => named.map(|i| all[i + 1..].iter().filter(|t| desc_line(t)).map(|t| clean(t)).collect()).unwrap_or_default(),
-        None => Vec::new(),
+    let desc: Vec<String> = match after.first() {
+        Some(t) if about_tool(t).is_some() => {
+            if about_tool(t).as_deref() != Some(tool.as_str()) {
+                return None;
+            }
+            after[1..].iter().map(|t| clean(t)).collect()
+        }
+        _ => after.iter().filter(|t| !is_rule(t)).map(|t| clean(t)).collect(),
     };
     let reason = if !args.is_empty() { Some(args.join("\n")) } else { (!desc.is_empty()).then(|| desc.join(" ")) };
     Some((tool, reason))

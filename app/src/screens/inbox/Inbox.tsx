@@ -38,7 +38,7 @@ import {
   type PromptButton,
   type Segment,
 } from "./attention";
-import { alwaysAllowKey, commandLine, isJonggrangToolPrompt, isReadingPrompt, promptDetail } from "../agent/model";
+import { commandLine, jonggrangAllowKey, isJonggrangToolPrompt, isReadingPrompt, promptDetail } from "../agent/model";
 import { autoAllowCount, autoAllowOn, setAutoAllow } from "./autoAllow";
 import { ageLabel, projectName } from "./model";
 import { shortcutLabel } from "../../shell/menu";
@@ -189,7 +189,7 @@ function PermissionBody(props: { c: Ctx; it: AttentionItem }) {
   );
   const allowTeam = () => {
     setAutoAllow(true, props.c.store);
-    const k = alwaysAllowKey(n()) ?? buttons().find((b) => b.kind === "attention")?.key;
+    const k = jonggrangAllowKey(n());
     if (k) answerCard(props.c, props.it, (a) => props.c.store.approve(a, k));
   };
   return (

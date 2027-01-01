@@ -1,12 +1,13 @@
 // v6 F7: "Always allow jonggrang tools for this team". Under `--ask` every jonggrang MCP tool
 // (task_next, link_send, lease_list …) prompts once per agent. With this on for a project, the
-// app answers each such prompt with Claude's "Yes, and don't ask again for <tool>" as it comes,
+// app answers each such prompt with Claude's "Yes, and don't ask again for <tool>" as it comes
+// (only when that option and the host's needs_input.tool name the same jonggrang tool),
 // so each agent asks at most once per tool and only while nobody is looking. The host offers no
 // allow rule for a running team (bridge/API_GAPS.txt 49), so the app does it prompt by prompt.
 // Shell commands and edits still ask.
 import { signal } from "nsh";
 import type { Store } from "../../store";
-import { alwaysAllowKey, answerButtons, isJonggrangToolPrompt } from "../agent/model";
+import { jonggrangAllowKey } from "../agent/model";
 import { promptId } from "./attention";
 import { projectName } from "./model";
 
@@ -32,8 +33,17 @@ export const autoAllowOn = (store: Store | null = active): boolean => {
   return !!p && autoAllowProjects().includes(p);
 };
 
-/** Answers every jonggrang tool prompt of the open project once (Always allow, else Allow once);
- * returns how many it sent. Pure over the store, so tests call it. */
+/** The host's name for the tool an agent's prompt is about (0.51 `needs_input.tool`, e.g.
+ * `mcp__jonggrang__task_add` or `Bash`); null when the host does not say. */
+function hostToolOf(store: Store, name: string, id?: string | null): string | null {
+  const a = store.agents().find((x) => x.name === name || (!!id && x.id === id)) as { needs_input?: { tool?: string | null } | null } | undefined;
+  return a?.needs_input?.tool ?? null;
+}
+
+/** Answers every jonggrang tool prompt of the open project once, with the option that always
+ * allows that same tool; returns how many it sent. A prompt whose option or host tool does not
+ * name the same jonggrang tool is left for the human (jonggrangAllowKey). Pure over the store,
+ * so tests call it. */
 export function sweepAutoAllow(store: Store, now = Date.now()): number {
   if (!autoAllowOn(store) || !store.canAct()) return 0;
   const project = projectOf(store)!;
@@ -42,12 +52,11 @@ export function sweepAutoAllow(store: Store, now = Date.now()): number {
   let n = 0;
   for (const v of store.liveAgentViews()) {
     const box = v.needsInput;
-    if (!isJonggrangToolPrompt(box)) continue;
+    const key = jonggrangAllowKey(box, hostToolOf(store, v.name, v.id));
+    if (!key) continue;
     const id = promptId(box)!;
     const last = log.get(v.name);
     if (last && last.id === id && now - last.at < RESEND_MS) continue;
-    const key = alwaysAllowKey(box!) ?? answerButtons(box!).find((b) => b.role === "once")?.key;
-    if (!key) continue;
     log.set(v.name, { id, at: now });
     n++;
     void store.approve(v.name, key).catch(() => {});

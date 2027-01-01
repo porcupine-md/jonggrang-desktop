@@ -696,7 +696,7 @@ export function shortLabel(label: string, n: NeedsInput): string {
   if (mode) return `${mode[1][0].toUpperCase()}${mode[1].slice(1)} mode`;
   if (/session/i.test(l)) return "Allow for session";
   if (/don't ask again|always/i.test(l)) {
-    const mcp = mcpToolOf(n.command);
+    const mcp = optionNamesTool(label, n.command) ? mcpToolOf(n.command) : null;
     if (mcp) return `Always allow ${mcp.tool}`;
     const t = allowTargets(l);
     if (t.length === 1) return `Always allow ${short(t[0])}`;
@@ -729,7 +729,7 @@ export function answerButtons(n: NeedsInput): AnswerButton[] {
     }
     if (reading && rest.length > 0) return;
     const label = shortLabel(o.label, n);
-    const allows = /^always allow/i.test(label) ? (mcpToolOf(n.command) ? [`${n.command}`] : allowTargets(o.label)) : [];
+    const allows = /^always allow/i.test(label) ? (optionNamesTool(o.label, n.command) ? [`${n.command}`] : allowTargets(o.label)) : [];
     rest.push({ key: o.key, label, hint, role: "other", ...(allows.length ? { allows } : {}) });
   });
   // Claude's permission box denies with esc whatever row number its "No" has.
@@ -741,7 +741,37 @@ export function answerButtons(n: NeedsInput): AnswerButton[] {
 /** The key of a prompt's "Always allow" answer, else null. */
 export const alwaysAllowKey = (n: NeedsInput): string | null => answerButtons(n).find((b) => /^always allow/i.test(b.label))?.key ?? null;
 
+/** The MCP tool an option's "don't ask again" names: "Yes, and don't ask again for jonggrang —
+ * Task Add commands in /x" and (older) "… for jonggrang - task_add commands …" both give
+ * { server: "jonggrang", tool: "task_add" }. Null when the label names no MCP tool. */
+export function optionTool(label: string): { server: string; tool: string } | null {
+  const l = label.replace(/’/g, "'").replace(/\s+/g, " ").trim();
+  const m = /don't ask again for:?\s+(\S+)\s+[-—–]\s+(.+?)\s+commands\b/i.exec(l);
+  if (!m) return null;
+  const tool = m[2].replace(/\(.*$/, "").trim().split(/\s+/).join("_").toLowerCase();
+  return tool ? { server: m[1], tool } : null;
+}
+
+const sameTool = (a: { server: string; tool: string } | null, b: { server: string; tool: string } | null): boolean =>
+  !!a && !!b && a.server === b.server && a.tool === b.tool;
+
+/** The option's label names the same MCP tool as the prompt's command. */
+export const optionNamesTool = (label: string, command: string | null | undefined): boolean => sameTool(optionTool(label), mcpToolOf(command));
+
+/** The key that always allows this jonggrang tool, or null when the prompt is not safely one
+ * (v6 review). The bridge reads an MCP box by its structure, and on top of that: the option must
+ * name the same tool ("… don't ask again for jonggrang — Task Add commands …"; on a Bash box key
+ * 2 allows a shell command), and where the host names the prompt's tool (0.51 `needs_input.tool`,
+ * `mcp__jonggrang__task_add`) it must agree. No fallback to Allow once: a prompt that fails any
+ * check is left for the human. */
+export function jonggrangAllowKey(n: NeedsInput | null | undefined, hostTool?: string | null): string | null {
+  if (!n || n.kind !== "permission" || isReadingPrompt(n)) return null;
+  const t = mcpToolOf(n.command);
+  if (t?.server !== "jonggrang") return null;
+  if (hostTool && !sameTool(mcpToolOf(hostTool), t)) return null;
+  return n.options.find((o) => sameTool(optionTool(o.label), t))?.key ?? null;
+}
+
 /** A jonggrang tool's permission prompt, read off the screen (the one "Always allow jonggrang
- * tools" answers by itself). */
-export const isJonggrangToolPrompt = (n: NeedsInput | null | undefined): boolean =>
-  !!n && n.kind === "permission" && !isReadingPrompt(n) && mcpToolOf(n.command)?.server === "jonggrang";
+ * tools" answers by itself): it has an option that always allows that same tool. */
+export const isJonggrangToolPrompt = (n: NeedsInput | null | undefined, hostTool?: string | null): boolean => jonggrangAllowKey(n, hostTool) !== null;

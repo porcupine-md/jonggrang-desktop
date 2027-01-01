@@ -9,7 +9,7 @@ import type { LeaseRequest, NeedsInput } from "../../store";
 import { isTrustPrompt } from "../../store/agentModel";
 import { ActionButton, HarnessIcon, Icon, Label } from "../../ui";
 import { setAutoAllow } from "../inbox/autoAllow";
-import { alwaysAllowKey, answerButtons, commandLine, isJonggrangToolPrompt, isReadingPrompt, promptDetail, promptVerb, type AnswerButton } from "./model";
+import { answerButtons, jonggrangAllowKey, commandLine, isJonggrangToolPrompt, isReadingPrompt, promptDetail, promptVerb, type AnswerButton } from "./model";
 
 export { answerButtons, commandLine, isMcpCommand, shortLabel, type AnswerButton } from "./model";
 
@@ -115,7 +115,7 @@ export function ApprovalCard(props: ApprovalCardProps) {
   };
   const allowTeam = () => {
     setAutoAllow(true);
-    const k = alwaysAllowKey(n()) ?? buttons().find((b) => b.role === "once")?.key;
+    const k = jonggrangAllowKey(n());
     if (k) props.onAnswer(k);
   };
   return (
