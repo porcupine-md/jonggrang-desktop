@@ -3,6 +3,7 @@
 // host status. Pure functions, tested in board.test.tsx.
 import type { AgentState, AgentView, Lease, ReviewQueue, TaskSummary } from "../../store";
 import { userLanesPending } from "../../store";
+import type { BoardStatus } from "../../settings";
 import { matches, taskSince, taskStatus } from "./model";
 
 export type ColumnId = "queued" | "doing" | "review" | "blocked" | "done";
@@ -246,8 +247,9 @@ export const SUGGESTIONS = [
 
 // ---------------------------------------------------------------- list view (desktop)
 
-/** The list view's sort (header menu): board order in each state group (default),
- * last updated first, by id, or by assignee (unassigned last). Rows stay grouped by state. */
+/** The list view's sort (header menu): ongoing rows first by state priority, then done
+ * newest first (default); or last updated first, by id, or by assignee (unassigned last),
+ * still with the ongoing rows above the done ones. */
 export type ListSort = "state" | "updated" | "id" | "assignee";
 
 export const LIST_SORTS: { id: ListSort; label: string }[] = [
@@ -268,28 +270,83 @@ export function sortRows(cards: readonly Card[], by: ListSort): Card[] {
   return sortCards(cards, by);
 }
 
-export interface ListGroup {
-  spec: ColumnSpec;
-  /** The rows shown (Done: the newest DONE_VISIBLE unless `showOlder`). */
+// ---------------------------------------------------------------- status filter (list and kanban)
+
+export const STATUS_FILTERS: { id: BoardStatus; label: string }[] = [
+  { id: "ongoing", label: "Ongoing" },
+  { id: "done", label: "Done" },
+  { id: "all", label: "All" },
+];
+
+/** In flight: queued, claimed, running, review, waiting, blocked or failed (everything not done). */
+export function isOngoing(c: Card): boolean {
+  return c.column !== "done";
+}
+
+/** The filter's counts over the (otherwise filtered) cards. */
+export function statusCounts(cards: readonly Card[]): Record<BoardStatus, number> {
+  const ongoing = cards.filter(isOngoing).length;
+  return { ongoing, done: cards.length - ongoing, all: cards.length };
+}
+
+/** The picked filter, else Ongoing while anything is in flight, else All. */
+export function effectiveStatus(picked: BoardStatus | null, tasks: readonly TaskSummary[]): BoardStatus {
+  if (picked) return picked;
+  return tasks.some((t) => {
+    const col = columnOf(t, tasks);
+    return col !== null && col !== "done";
+  })
+    ? "ongoing"
+    : "all";
+}
+
+/** The kanban columns the filter keeps: Ongoing hides Done, Done keeps only Done. */
+export function columnsFor<T extends { spec: ColumnSpec }>(cols: readonly T[], status: BoardStatus): T[] {
+  if (status === "all") return [...cols];
+  return cols.filter((c) => (status === "done") === (c.spec.id === "done"));
+}
+
+/** Ongoing order: needs-you > failed > running > review > waiting/blocked > queued. */
+export function ongoingRank(c: Card): number {
+  if (c.state === "needs-you") return 0;
+  if (c.state === "failed" || c.task.status === "review") return 1;
+  if (c.column === "doing") return 2;
+  if (c.column === "review") return 3;
+  if (c.column === "blocked") return 4;
+  return 5;
+}
+
+export interface ListRows {
+  /** The rows shown, top to bottom. */
   rows: Card[];
-  /** Every matching task in the group (the header count). */
-  count: number;
-  /** Done only: rows hidden behind "Show N older". */
+  /** Done rows hidden behind "Show N older" (All only; the Done filter shows every one). */
   older: number;
 }
 
-/** The list's groups, in column order (Queued · Doing · Review · Blocked · Done), each sorted. */
-export function listGroupsOf(i: KanbanInput, by: ListSort = "state"): ListGroup[] {
-  return columnsOf(i).map((col) => {
-    // Done is newest first from columnsOf; only an explicit sort reorders it.
-    const rows = col.spec.id === "done" && by === "state" ? col.cards : sortRows(col.cards, by);
-    return { spec: col.spec, rows, count: col.cards.length + col.older, older: col.older };
-  });
-}
-
-/** The rows J/K walk: the shown rows of the expanded groups, top to bottom. */
-export function visibleRowIds(groups: readonly ListGroup[], collapsed: Record<string, boolean>): string[] {
-  return groups.flatMap((g) => (collapsed[g.spec.id] ? [] : g.rows.map((r) => r.task.id)));
+/** The flat list: the filter's rows, ongoing first, then done (newest first under the State sort). */
+export function listRowsOf(cards: readonly Card[], status: BoardStatus, by: ListSort = "state", showOlder = false): ListRows {
+  const ongoing = status === "done" ? [] : cards.filter(isOngoing);
+  let done = status === "ongoing" ? [] : cards.filter((c) => !isOngoing(c));
+  const head =
+    by === "state"
+      ? ongoing
+          .map((c, n) => ({ c, n, r: ongoingRank(c) }))
+          .sort((a, b) => a.r - b.r || a.n - b.n)
+          .map((x) => x.c)
+      : sortRows(ongoing, by);
+  done =
+    by === "state"
+      ? done
+          .map((c, n) => ({ c, n, at: taskSince(c.task) ?? 0 }))
+          .sort((a, b) => b.at - a.at || b.n - a.n)
+          .map((x) => x.c)
+      : sortRows(done, by);
+  let older = 0;
+  if (status === "all" && !showOlder && done.length > DONE_VISIBLE) {
+    older = done.length - DONE_VISIBLE;
+    done = done.slice(0, DONE_VISIBLE);
+  }
+  return { rows: [...head, ...done], older };
 }
 
 /** J/K: the next (+1) or previous (-1) row id from `cur`; the first/last row when `cur` is not shown. */

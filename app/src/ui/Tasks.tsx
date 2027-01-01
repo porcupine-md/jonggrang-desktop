@@ -129,3 +129,37 @@ export function TaskCard(props: TaskCardProps) {
     </View>
   );
 }
+
+/** The board list's status icon per task state: candi's glyph set (`jonggrang status`) in the
+ * v4 §2 colours. Blocked and waiting are violet, a failed gate red, approval teal. */
+export const TASK_ICON: Record<TaskStatus, { glyph: string; tone: string; label: string }> = {
+  queued: { glyph: "○", tone: "text-faint", label: "queued" },
+  ready: { glyph: "○", tone: "text-faint", label: "ready" },
+  claimed: { glyph: "●", tone: "text-tone-blue", label: "claimed" },
+  running: { glyph: "◐", tone: "text-tone-blue", label: "running" },
+  approval: { glyph: "◇", tone: "text-tone-teal", label: "awaiting approval" },
+  waiting: { glyph: "◔", tone: "text-tone-violet", label: "waiting" },
+  blocked: { glyph: "✖", tone: "text-tone-violet", label: "blocked" },
+  review: { glyph: "✖", tone: "text-tone-red", label: "gate failed" },
+  done: { glyph: "✔", tone: "text-tone-green", label: "done" },
+  cancelled: { glyph: "⊘", tone: "text-faint", label: "cancelled" },
+};
+
+/** A task's status as one 16pt icon with its state name as the tooltip and accessibility label. */
+export function TaskStatusIcon(props: { status: TaskStatus; testID?: string }) {
+  const spec = () => TASK_ICON[props.status] ?? TASK_ICON.queued;
+  return (
+    <View
+      testID={props.testID}
+      accessibilityLabel={spec().label}
+      tooltip={
+        <View class="rounded-sm border border-border bg-popover px-2 py-1">
+          <Text class="text-[11px] leading-[14px] text-popover-foreground">{spec().label}</Text>
+        </View>
+      }
+      class="h-4 w-4 shrink-0 items-center justify-center"
+    >
+      <Text testID={props.testID ? `${props.testID}-glyph` : undefined} class={`font-mono text-[12px] leading-[16px] ${spec().tone}`}>{spec().glyph}</Text>
+    </View>
+  );
+}

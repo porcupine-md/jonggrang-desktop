@@ -4,14 +4,16 @@
 // reviews, leases, log). Plus the pure models.
 import { expect, open, test } from "nsh/test";
 import type { AgentView, Board, TaskSummary } from "../../store";
-import { type Card, cardState, columnOf, columnsOf, footMeta, gateOf, headerLine, listGroupsOf, NO_FILTER, openDeps, sortCards, sortRows, stepRow, visibleRowIds } from "./kanbanModel";
-import { parseBoardViews } from "../../settings";
+import { type Card, cardsOf, cardState, columnOf, columnsFor, columnsOf, effectiveStatus, footMeta, gateOf, headerLine, listRowsOf, NO_FILTER, openDeps, sortCards, sortRows, statusCounts, stepRow } from "./kanbanModel";
+import { parseBoardStatuses, parseBoardViews } from "../../settings";
 import { contextMeter } from "../agent";
 import { counts, diffBoards, groupTasks, laneLine, progress, reviewRows, taskSince, taskStatus } from "./model";
 
 const ENTRY = "./board.entry.tsx";
 const LIST = "./board.list.entry.tsx";
 const DESKTOP = { width: 1400, height: 900, platform: "linux" as const };
+const VIEW_KEY = "jonggrang.boardView";
+const STATUS_KEY = "jonggrang.boardStatus";
 
 const board = (): Board => ({
   project: "app",
@@ -275,7 +277,9 @@ test("kanban: columns and cards on desktop", async () => {
   await app.waitFor("id:board-card-login-form");
   expect(app.shows("id:screen-board")).toBe(true);
   expect(app.texts("id:board-summary").join("")).toBe("app · 3 tasks · 1 in flight");
-  for (const c of ["queued", "doing", "review", "blocked", "done"]) expect(app.shows(`id:board-col-${c}`)).toBe(true);
+  for (const c of ["queued", "doing", "review", "blocked"]) expect(app.shows(`id:board-col-${c}`)).toBe(true);
+  // Ongoing (the default while work is in flight) hides the Done column.
+  expect(app.shows("id:board-col-done")).toBe(false);
   expect(app.texts("id:board-col-doing").join(" ")).toContain("Login form");
   expect(app.texts("id:board-col-review").join(" ")).toContain("Auth API");
   expect(app.texts("id:board-col-review").join(" ")).toContain("waiting for a reviewer lane");
@@ -296,6 +300,10 @@ test("kanban: columns and cards on desktop", async () => {
   await app.waitUntil(() => app.texts("id:task-detail").join(" ").includes("Token endpoint."));
   await app.press("id:detail-approve");
   await app.press("id:board-dialog-confirm");
+  // Ongoing (the default while work is in flight) hides Done: the approved card leaves the board.
+  await app.waitUntil(() => !app.shows("id:board-card-api-auth"));
+  expect(app.shows("id:board-col-done")).toBe(false);
+  await app.press("id:board-status-all");
   await app.waitUntil(() => app.texts("id:board-col-done").join(" ").includes("Auth API"));
   // docs' dep is done now: no "after" line.
   expect(app.texts("id:board-card-docs").join(" ")).not.toContain("after api-auth");
@@ -388,7 +396,7 @@ test("kanban: empty board shows zero columns and the goal box to the lead", asyn
 });
 
 test("kanban: tablet scrolls the columns sideways; phone keeps the list", async () => {
-  const tablet = await open(ENTRY, { width: 800, height: 900, platform: "linux" });
+  const tablet = await open(ENTRY, { width: 800, height: 900, platform: "linux", storage: { [STATUS_KEY]: JSON.stringify({ app: "all" }) } });
   await tablet.waitFor("id:board-card-login-form");
   expect(tablet.shows("id:board-columns")).toBe(true);
   expect(tablet.layout("id:board-col-done")!.x).toBeGreaterThan(800);
@@ -406,6 +414,8 @@ test("kanban: relaunch shows a loading skeleton until team_status answers; forgo
   expect(app.shows("id:board-loading-done")).toBe(true);
   await app.waitFor("id:board-card-login-form");
   expect(app.shows("id:board-loading")).toBe(false);
+  await app.press("id:board-status-all");
+  await app.waitFor("id:board-card-old-one");
   expect(app.texts("id:board-card-old-one-assignee").join("")).toBe("worker-7");
   expect(app.texts("id:board-card-older-assignee").join("")).toBe("former agent");
 });
@@ -493,30 +503,54 @@ test("context meter: clamps past 100% and keeps the host's numbers in the toolti
 
 // ---------------------------------------------------------------- list mode (desktop)
 
-const VIEW_KEY = "jonggrang.boardView";
+const V4 = "./board.v4.entry.tsx";
+const asList = (extra: Record<string, string> = {}) => ({ ...DESKTOP, storage: { [VIEW_KEY]: JSON.stringify({ app: "list" }), ...extra } });
 
-test("list mode model: groups in column order with counts, sorts, J/K steps", () => {
-  const b = board();
-  const groups = listGroupsOf({ tasks: b.tasks, leases: [], views: [], reviewQueue: null, filter: NO_FILTER, showOlder: false });
-  expect(groups.map((g) => g.spec.id)).toEqual(["queued", "doing", "review", "blocked", "done"]);
-  expect(groups.map((g) => g.count)).toEqual([2, 1, 1, 0, 1]);
-  const byId = listGroupsOf({ tasks: b.tasks, leases: [], views: [], reviewQueue: null, filter: NO_FILTER, showOlder: false }, "id");
-  expect(byId[0].rows.map((r) => r.task.id)).toEqual(["b", "c"]);
-  const cards = [
-    { task: { id: "a", title: "A" } },
-    { task: { id: "b", title: "B", assignee: "zed" } },
-    { task: { id: "c", title: "C", assignee: "amy" } },
+test("list mode model: flat rows ongoing first by priority, done newest first; status filter", () => {
+  const all: TaskSummary[] = [
+    { id: "q", title: "Q", status: "queued" },
+    { id: "w", title: "W", status: "waiting" },
+    { id: "ap", title: "AP", status: "approval" },
+    { id: "r", title: "R", status: "running", assignee: "w1" },
+    { id: "f", title: "F", status: "review" },
+    { id: "n", title: "N", status: "running", assignee: "w2" },
+    { id: "d1", title: "D1", status: "done", updated: 1 },
+    { id: "d2", title: "D2", status: "done", updated: 2 },
+    { id: "x", title: "X", status: "cancelled" },
+    ...Array.from({ length: 4 }, (_, n) => ({ id: `o${n}`, title: `O${n}`, status: "done" as const, updated: 0 })),
+  ];
+  const cards = cardsOf({ tasks: all, leases: [], views: [view("w2", "needs-you", all[5])], reviewQueue: null, filter: NO_FILTER, showOlder: false });
+  expect(statusCounts(cards)).toEqual({ ongoing: 6, done: 6, all: 12 });
+  expect(listRowsOf(cards, "ongoing").rows.map((c) => c.task.id)).toEqual(["n", "f", "r", "ap", "w", "q"]);
+  expect(listRowsOf(cards, "done").rows.map((c) => c.task.id).slice(0, 2)).toEqual(["d2", "d1"]);
+  expect(listRowsOf(cards, "done").older).toBe(0);
+  const every = listRowsOf(cards, "all");
+  expect(every.rows.length).toBe(6 + 4);
+  expect(every.older).toBe(2);
+  expect(listRowsOf(cards, "all", "state", true).rows.length).toBe(12);
+  // Other sorts keep ongoing above done.
+  expect(listRowsOf(cards, "all", "id", true).rows.map((c) => c.task.id).slice(0, 6)).toEqual(["ap", "f", "n", "q", "r", "w"]);
+  const cards2 = [
+    { task: { id: "a", title: "A" }, column: "queued" },
+    { task: { id: "b", title: "B", assignee: "zed" }, column: "queued" },
+    { task: { id: "c", title: "C", assignee: "amy" }, column: "queued" },
   ] as unknown as Card[];
-  expect(sortRows(cards, "assignee").map((c) => c.task.id)).toEqual(["c", "b", "a"]);
-  const ids = visibleRowIds(groups, { queued: true });
-  expect(ids).toEqual(["e", "d", "a"]);
-  expect(stepRow(ids, null, 1)).toBe("e");
-  expect(stepRow(ids, null, -1)).toBe("a");
-  expect(stepRow(ids, "d", 1)).toBe("a");
-  expect(stepRow(ids, "a", 1)).toBe("a");
+  expect(sortRows(cards2, "assignee").map((c) => c.task.id)).toEqual(["c", "b", "a"]);
+  // Default: Ongoing while anything is in flight, else All; a pick wins.
+  expect(effectiveStatus(null, all)).toBe("ongoing");
+  expect(effectiveStatus(null, [all[6], all[8]])).toBe("all");
+  expect(effectiveStatus("done", all)).toBe("done");
+  const cols = columnsOf({ tasks: all, leases: [], views: [], reviewQueue: null, filter: NO_FILTER, showOlder: false });
+  expect(columnsFor(cols, "ongoing").map((c) => c.spec.id)).toEqual(["queued", "doing", "review", "blocked"]);
+  expect(columnsFor(cols, "done").map((c) => c.spec.id)).toEqual(["done"]);
+  expect(columnsFor(cols, "all").length).toBe(5);
+  expect(stepRow(["a", "b"], null, 1)).toBe("a");
+  expect(stepRow(["a", "b"], null, -1)).toBe("b");
+  expect(stepRow(["a", "b"], "b", 1)).toBe("b");
   expect(stepRow([], null, 1)).toBe(null);
   expect(parseBoardViews('{"app":"list","x":"grid"}')).toEqual({ app: "list" });
   expect(parseBoardViews("not json")).toEqual({});
+  expect(parseBoardStatuses('{"app":"done","x":"some"}')).toEqual({ app: "done" });
 });
 
 test("list mode: the switch and V / mod+shift+L toggle it, remembered per project", async () => {
@@ -537,7 +571,7 @@ test("list mode: the switch and V / mod+shift+L toggle it, remembered per projec
   await app.keyboard.press("mod+shift+l");
   await app.waitFor("id:board-row-login-form");
   // A relaunch opens the project in the view it was left in; another project keeps Kanban.
-  const again = await open(ENTRY, { ...DESKTOP, storage: { [VIEW_KEY]: JSON.stringify({ app: "list" }) } });
+  const again = await open(ENTRY, asList());
   await again.waitFor("id:board-row-login-form");
   expect(again.shows("id:board-columns")).toBe(false);
   const other = await open(ENTRY, { ...DESKTOP, storage: { [VIEW_KEY]: JSON.stringify({ elsewhere: "list" }) } });
@@ -549,31 +583,45 @@ test("list mode: the switch and V / mod+shift+L toggle it, remembered per projec
   expect(phone.shows("id:board-list")).toBe(false);
 });
 
-test("list mode: rows grouped by state with the kanban's counts; rows carry the card's facts", async () => {
-  const app = await open("./board.v4.entry.tsx", { ...DESKTOP, storage: { [VIEW_KEY]: JSON.stringify({ app: "list" }) } });
+test("list mode: one flat list, candi status icons, ongoing first; rows carry the card's facts", async () => {
+  const app = await open(V4, asList());
   await app.waitFor("id:board-row-billing");
-  const want: Record<string, string> = { queued: "1", doing: "4", review: "1", blocked: "1", done: "1" };
-  for (const [g, n] of Object.entries(want)) expect(app.texts(`id:board-list-group-${g}-count`).join("")).toBe(n);
-  expect(app.layout("id:board-list-group-queued")!.y).toBeLessThan(app.layout("id:board-list-group-doing")!.y);
-  expect(app.layout("id:board-list-group-blocked")!.y).toBeLessThan(app.layout("id:board-list-group-done")!.y);
-  expect(app.texts("id:board-list-group-doing").join(" ")).toContain("Invoice totals");
+  // No group sections, no explanation lines.
+  for (const g of ["queued", "doing", "review", "blocked", "done"]) expect(app.shows(`id:board-list-group-${g}`)).toBe(false);
+  expect(app.texts("id:board-list").join(" ")).not.toContain("waiting for a free agent");
+  // Ongoing is the default while work is in flight: the done task is hidden.
+  expect(app.shows("id:board-row-theme")).toBe(false);
+  const icon: Record<string, [string, string]> = {
+    "login-form": ["◐", "running"],
+    billing: ["✖", "gate failed"],
+    "api-auth": ["◇", "awaiting approval"],
+    docs: ["◔", "waiting"],
+    search: ["○", "queued"],
+  };
+  for (const [id, [glyph, label]] of Object.entries(icon)) {
+    expect(app.texts(`id:board-row-${id}-mark-glyph`).join("")).toBe(glyph);
+    expect(app.accessibility(`id:board-row-${id}-mark`)!.label).toBe(label);
+  }
+  // needs-you (three agents wait on the user here) > failed > running > review > waiting > queued.
+  await app.waitUntil(() => app.texts("id:board-row-login-form-status").join("") === "Needs you");
+  const order = ["login-form", "signup", "api-auth", "billing", "api-routes", "docs", "search"].map((id) => app.layout(`id:board-row-${id}`)!.y);
+  expect([...order].sort((a, b) => a - b)).toEqual(order);
   expect(app.layout("id:board-row-billing")!.height).toBe(36);
-  expect(app.texts("id:board-row-billing-status").join("")).toBe("Failed");
   expect(app.accessibility("id:board-row-billing-gate")!.label).toBe("gate fail");
   expect(app.texts("id:board-row-search").join(" ")).toContain("↳ after api-routes");
-  expect(app.texts("id:board-row-docs-status").join("")).toBe("Blocked");
-  expect(app.shows("id:board-row-docs-mark")).toBe(true);
-  // Collapse a group from its header.
-  await app.press("id:board-list-group-doing-toggle");
-  await app.waitUntil(() => !app.shows("id:board-row-billing"));
-  expect(app.texts("id:board-list-group-doing-count").join("")).toBe("4");
-  await app.press("id:board-list-group-doing-toggle");
-  await app.waitFor("id:board-row-billing");
-  // Sort menu: by id within each group.
+  expect(app.texts("id:board-row-billing-assignee").join("")).toBe("worker-4");
+  expect(app.shows("id:board-row-billing-avatar")).toBe(true);
+  // All adds the done row with ✔ at the bottom.
+  await app.press("id:board-status-all");
+  await app.waitFor("id:board-row-theme");
+  expect(app.texts("id:board-row-theme-mark-glyph").join("")).toBe("✔");
+  expect(app.layout("id:board-row-theme")!.y).toBeGreaterThan(app.layout("id:board-row-search")!.y);
+  // Sort is an icon menu: by id (ongoing still above done).
   await app.press("id:board-sort-button");
   await app.press("id:board-sort-id");
-  await app.waitUntil(() => app.texts("id:board-sort-button").join("") === "Sort: id");
+  await app.waitUntil(() => app.accessibility("id:board-sort-button")!.label === "Sort: id");
   expect(app.layout("id:board-row-api-routes")!.y).toBeLessThan(app.layout("id:board-row-signup")!.y);
+  expect(app.layout("id:board-row-theme")!.y).toBeGreaterThan(app.layout("id:board-row-signup")!.y);
   // Hover ⋯ retries the failed gate through the confirm.
   expect(app.shows("id:board-row-billing-menu-button")).toBe(false);
   await app.hover("id:board-row-billing");
@@ -582,16 +630,87 @@ test("list mode: rows grouped by state with the kanban's counts; rows carry the 
   expect(app.texts("id:board-dialog-title").join("")).toBe("Retry billing?");
 });
 
+test("list mode: Ongoing / Done / All with counts, remembered per project; the kanban follows it", async () => {
+  const app = await open(V4, asList());
+  await app.waitFor("id:board-row-billing");
+  expect(app.texts("id:board-status-ongoing-count").join("")).toBe("7");
+  expect(app.texts("id:board-status-done-count").join("")).toBe("1");
+  expect(app.texts("id:board-status-all-count").join("")).toBe("8");
+  await app.press("id:board-status-done");
+  await app.waitFor("id:board-row-theme");
+  expect(app.shows("id:board-row-billing")).toBe(false);
+  await app.waitUntil(() => (app.storage()[STATUS_KEY] ?? "").includes('"done"'));
+  expect(JSON.parse(app.storage()[STATUS_KEY])).toEqual({ app: "done" });
+  // Kanban with Done shows only the Done column.
+  await app.press("id:board-view-kanban");
+  await app.waitFor("id:board-card-theme");
+  expect(app.shows("id:board-col-done")).toBe(true);
+  expect(app.shows("id:board-col-doing")).toBe(false);
+  // Kanban with Ongoing hides Done.
+  await app.press("id:board-status-ongoing");
+  await app.waitFor("id:board-col-doing");
+  expect(app.shows("id:board-col-done")).toBe(false);
+  expect(app.shows("id:board-card-theme")).toBe(false);
+  await app.press("id:board-status-all");
+  await app.waitFor("id:board-col-done");
+  // Counts follow the other filters.
+  await app.type("id:board-filter", "invoice");
+  await app.waitUntil(() => app.texts("id:board-status-all-count").join("") === "1");
+  expect(app.texts("id:board-status-ongoing-count").join("")).toBe("1");
+  // A relaunch keeps the pick.
+  const again = await open(V4, asList({ [STATUS_KEY]: JSON.stringify({ app: "done" }) }));
+  await again.waitFor("id:board-row-theme");
+  expect(again.shows("id:board-row-billing")).toBe(false);
+  expect(again.accessibility("id:board-status-done")!.selected ?? true).toBeTruthy();
+});
+
+test("list mode: nothing in flight defaults to All; Ongoing shows one quiet line with Show all", async () => {
+  const app = await open("./board.done.entry.tsx", asList());
+  await app.waitFor("id:board-row-login-form");
+  expect(app.texts("id:board-status-ongoing-count").join("")).toBe("0");
+  await app.press("id:board-status-ongoing");
+  await app.waitFor("id:board-list-empty");
+  expect(app.texts("id:board-list-empty").join(" ")).toContain("Nothing in flight");
+  expect(app.shows("id:board-row-login-form")).toBe(false);
+  await app.press("id:board-list-show-all");
+  await app.waitFor("id:board-row-login-form");
+  expect(app.shows("id:board-list-empty")).toBe(false);
+});
+
+test("list mode: a gone agent keeps its last known name, muted, without the avatar", async () => {
+  const app = await open("./board.loading.entry.tsx", asList({ [STATUS_KEY]: JSON.stringify({ app: "all" }) }));
+  await app.waitFor("id:board-row-old-one");
+  expect(app.texts("id:board-row-old-one-assignee").join("")).toBe("worker-7");
+  expect(app.shows("id:board-row-old-one-avatar")).toBe(false);
+  expect(app.texts("id:board-row-older-assignee").join("")).toBe("a99");
+  expect(app.texts("id:board-row-older").join(" ")).not.toContain("former agent");
+  expect(app.shows("id:board-row-older-avatar")).toBe(false);
+  expect(app.shows("id:board-row-login-form-avatar")).toBe(true);
+});
+
+test("list mode: the header fits one row at 1000pt", async () => {
+  const app = await open(V4, { ...asList(), width: 1000 });
+  await app.waitFor("id:board-row-billing");
+  const title = app.layout("id:board-title")!;
+  for (const id of ["board-view", "board-status", "board-filter-box", "board-assignee-button", "board-needs-you", "board-mine", "board-sort-button", "board-add-task"]) {
+    const l = app.layout(`id:${id}`)!;
+    expect(Math.abs(l.y + l.height / 2 - (title.y + title.height / 2))).toBeLessThan(4);
+    expect(l.x + l.width).toBeLessThanOrEqual(1000);
+  }
+  expect(app.layout("id:board-header")!.height).toBeLessThan(50);
+});
+
 test("list mode: filter, chips and New task apply to both views", async () => {
-  const app = await open("./board.v4.entry.tsx", DESKTOP);
+  const app = await open(V4, DESKTOP);
   await app.waitFor("id:board-card-billing");
   await app.type("id:board-filter", "invoice");
   await app.waitUntil(() => !app.shows("id:board-card-login-form"));
   await app.press("id:board-view-list");
   await app.waitFor("id:board-row-billing");
   expect(app.shows("id:board-row-login-form")).toBe(false);
-  expect(app.texts("id:board-list-group-doing-count").join("")).toBe("1");
-  expect(app.texts("id:board-list-group-queued").join(" ")).toContain("No matching tasks");
+  await app.type("id:board-filter", "nothing-like-this");
+  await app.waitFor("id:board-list-empty");
+  expect(app.texts("id:board-list-empty").join(" ")).toContain("No matching tasks");
   await app.clear("id:board-filter");
   await app.waitFor("id:board-row-login-form");
   await app.press("id:board-mine");
@@ -612,19 +731,20 @@ test("list mode: filter, chips and New task apply to both views", async () => {
 });
 
 test("list mode: J/K move, enter opens the task, X selects, click opens", async () => {
-  const app = await open("./board.v4.entry.tsx", { ...DESKTOP, storage: { [VIEW_KEY]: JSON.stringify({ app: "list" }) } });
+  const app = await open(V4, asList());
   await app.waitFor("id:board-row-search");
+  await app.waitUntil(() => app.texts("id:board-row-login-form-status").join("") === "Needs you");
   await app.keyboard.press("j");
   await app.keyboard.press("j");
   await app.keyboard.press("k");
   await app.keyboard.press("enter");
   await app.waitFor("id:board-detail-pane");
-  await app.waitUntil(() => app.texts("id:task-detail").join(" ").includes("search"));
+  await app.waitUntil(() => app.texts("id:task-detail").join(" ").includes("Build the login form."));
   await app.keyboard.press("j");
   await app.keyboard.press("x");
   await app.waitFor("id:board-list-picked");
   expect(app.texts("id:board-list-picked-count").join("")).toBe("1 selected");
-  expect(app.shows("id:board-row-login-form-picked")).toBe(true);
+  expect(app.shows("id:board-row-signup-picked")).toBe(true);
   await app.press("id:board-list-picked-clear");
   await app.waitUntil(() => !app.shows("id:board-list-picked"));
   await app.press("id:board-row-api-auth");
@@ -632,18 +752,14 @@ test("list mode: J/K move, enter opens the task, X selects, click opens", async 
 });
 
 test("list mode: the empty board and the loading skeleton", async () => {
-  const empty = await open("./board.empty.entry.tsx", { ...DESKTOP, storage: { [VIEW_KEY]: JSON.stringify({ app: "list" }) } });
+  const empty = await open("./board.empty.entry.tsx", asList());
   await empty.waitFor("id:board-start");
-  expect(empty.shows("id:board-list")).toBe(true);
-  for (const g of ["queued", "doing", "review", "blocked", "done"]) {
-    expect(empty.texts(`id:board-list-group-${g}-count`).join("")).toBe("0");
-    expect(empty.shows(`id:board-list-group-${g}-empty`)).toBe(true);
-  }
-  const loading = await open("./board.loading.entry.tsx", { ...DESKTOP, storage: { [VIEW_KEY]: JSON.stringify({ app: "list" }) } });
+  expect(empty.shows("id:board-list-group-queued")).toBe(false);
+  expect(empty.shows("id:board-list-empty")).toBe(false);
+  const loading = await open("./board.loading.entry.tsx", asList());
   await loading.waitFor("id:board-loading");
   expect(loading.shows("id:board-start")).toBe(false);
-  expect(loading.shows("id:board-loading-done")).toBe(true);
   await loading.waitFor("id:board-row-login-form");
   expect(loading.shows("id:board-loading")).toBe(false);
-  expect(loading.texts("id:board-list-group-done-count").join("")).toBe("2");
+  expect(loading.texts("id:board-status-done-count").join("")).toBe("2");
 });

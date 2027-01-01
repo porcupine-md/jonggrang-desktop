@@ -58,7 +58,7 @@ export function ChipButton(props: { label: string; chevron?: boolean; active?: b
       accessibilityLabel={props.label}
       selected={props.active}
       onPress={props.onPress}
-      class={`h-[22px] flex-row items-center gap-1 rounded-[6px] px-2 ${box()}`}
+      class={`h-[22px] shrink-0 flex-row items-center gap-1 rounded-[6px] px-1.5 ${box()}`}
     >
       <Text class={`font-sans text-[12px] leading-[16px] font-medium ${text()}`}>{props.label}</Text>
       <If when={props.chevron}>
@@ -75,24 +75,24 @@ export function EscapeKey(props: { onEscape: () => void }) {
 }
 
 /** A 22pt ghost button with one line icon (card and column ⋯). */
-export function IconButton(props: { icon: IconName; label: string; testID?: string }) {
+export function IconButton(props: { icon: IconName; label: string; active?: boolean; testID?: string }) {
   return (
-    <BaseButton testID={props.testID} accessibilityLabel={props.label} class="h-[22px] w-[22px] items-center justify-center rounded-[6px] hover:bg-surface1">
+    <BaseButton testID={props.testID} accessibilityLabel={props.label} selected={props.active} class="h-[22px] w-[22px] items-center justify-center rounded-[6px] hover:bg-surface1">
       <Icon name={props.icon} size={14} tone="muted" />
     </BaseButton>
   );
 }
 
-/** The Board header's Kanban | List switch: a raised track, line icon + label per segment. */
+/** The Board header's Kanban | List and Ongoing | Done | All switches: a raised track, line icon + label per segment. */
 export function ViewSwitch<T extends string>(props: {
-  segments: { id: T; label: string; icon: IconName }[];
+  segments: { id: T; label: string; icon?: IconName; count?: number }[];
   value: T;
   onChange: (id: T) => void;
   label: string;
   testID?: string;
 }) {
   return (
-    <Tabs testID={props.testID} accessibilityLabel={props.label} orientation="horizontal" class="h-[22px] flex-row rounded-[6px] bg-raised p-0.5">
+    <Tabs testID={props.testID} accessibilityLabel={props.label} orientation="horizontal" class="h-[22px] shrink-0 flex-row rounded-[6px] bg-raised p-0.5">
       <Each of={props.segments}>
         {(seg) => (
           <Tab
@@ -102,8 +102,13 @@ export function ViewSwitch<T extends string>(props: {
             onPress={() => props.onChange(seg().id)}
             class={`h-[18px] flex-row items-center gap-1 rounded-[4px] px-1.5 ${props.value === seg().id ? "bg-surface1" : "hover:bg-surface"}`}
           >
-            <Icon name={seg().icon} size={12} tone={props.value === seg().id ? "strong" : "muted"} />
+            <If when={seg().icon}>
+              <Icon name={seg().icon!} size={12} tone={props.value === seg().id ? "strong" : "muted"} />
+            </If>
             <Text class={`font-sans text-[12px] leading-[16px] font-medium ${props.value === seg().id ? "text-strong" : "text-muted-foreground"}`}>{seg().label}</Text>
+            <If when={seg().count !== undefined}>
+              <Text testID={props.testID ? `${props.testID}-${seg().id}-count` : undefined} class="font-sans text-[11px] leading-[16px] text-faint">{String(seg().count)}</Text>
+            </If>
           </Tab>
         )}
       </Each>

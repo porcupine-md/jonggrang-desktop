@@ -6,7 +6,7 @@ import { cleanup, effect, type InputRef, keymap, Scroll, signal, Text, untracked
 import { Input } from "nsh/base";
 import type { AgentView, Store } from "../../store";
 import { composerFocusRequest, shortcutLabel } from "../../shell/menu";
-import { boardViewFor, type BoardView, loadBoardViews, setBoardView } from "../../settings";
+import { boardStatusFor, type BoardStatus, boardViewFor, type BoardView, loadBoardViews, setBoardStatus, setBoardView } from "../../settings";
 import { ActionButton, ConfirmDialog, type ConfirmSpec, HarnessIcon, Icon, type IconName, KeyChip, Label, Menu, Pill } from "../../ui";
 import { Composer } from "../agent/Composer";
 import { RecipientChip, RecipientMenu, recipientsOf } from "../agent/Recipient";
@@ -17,12 +17,15 @@ import {
   assigneesOf,
   type BoardFilter,
   type Card,
+  cardsOf,
+  columnsFor,
   columnsOf,
+  effectiveStatus,
   type Gate,
   gateOf,
   footMeta,
   LIST_SORTS,
-  listGroupsOf,
+  listRowsOf,
   type ListSort,
   headerLine,
   sortCards,
@@ -31,6 +34,8 @@ import {
   NO_FILTER,
   openDeps,
   REVIEW_NOTE,
+  statusCounts,
+  STATUS_FILTERS,
   SUGGESTIONS,
 } from "./kanbanModel";
 import { CardStatus, ChipButton, EscapeKey, GateMark, IconButton, ViewSwitch } from "./parts";
@@ -72,16 +77,22 @@ export function KanbanBoard(props: KanbanProps) {
     const f = filter();
     return f.query.trim() !== "" || f.assignee !== null || f.needsYou || f.mine;
   };
-  const columns = () =>
-    columnsOf({
-      tasks: tasks(),
-      leases: store.board()?.leases ?? [],
-      views: views(),
-      reviewQueue: store.reviewQueue(),
-      userLanes: store.userLanes(),
-      filter: filter(),
-      showOlder: showOlder(),
-    });
+  const input = () => ({
+    tasks: tasks(),
+    leases: store.board()?.leases ?? [],
+    views: views(),
+    reviewQueue: store.reviewQueue(),
+    userLanes: store.userLanes(),
+    filter: filter(),
+    showOlder: showOlder(),
+  });
+  // Ongoing | Done | All (list and kanban), remembered per project; until the user picks one,
+  // Ongoing while anything is in flight, else All.
+  const status = () => effectiveStatus(boardStatusFor(project()), tasks());
+  const setStatus = (s: BoardStatus) => void setBoardStatus(untracked(project), s);
+  const cards = () => cardsOf(input());
+  const counts = () => statusCounts(cards());
+  const columns = () => columnsFor(columnsOf(input()), status());
   // Kanban | List (desktop and tablet), remembered per project.
   void loadBoardViews();
   const view = () => boardViewFor(project());
@@ -90,19 +101,7 @@ export function KanbanBoard(props: KanbanProps) {
   keymap.bind("mod+shift+l", toggleView, { when: "always" });
   keymap.bind("v", toggleView, { when: "notEditing" });
   const listSort = signal<ListSort>("state");
-  const groups = () =>
-    listGroupsOf(
-      {
-        tasks: tasks(),
-        leases: store.board()?.leases ?? [],
-        views: views(),
-        reviewQueue: store.reviewQueue(),
-        userLanes: store.userLanes(),
-        filter: filter(),
-        showOlder: showOlder(),
-      },
-      listSort(),
-    );
+  const listRows = () => listRowsOf(cards(), status(), listSort(), showOlder());
   const emptyBoard = () => tasks().filter((t) => t.status !== "cancelled").length === 0;
   // The Inbox's Needs-you section, counted the same way: agents waiting (permission, question,
   // trust, a host confirm, a lease ask), not only tasks (v5 real-host round, open item 5).
@@ -123,7 +122,7 @@ export function KanbanBoard(props: KanbanProps) {
   ];
   const assigneeLabel = () => {
     const a = filter().assignee;
-    return `Assignee: ${a === null ? "all" : a === "" ? "unassigned" : store.agentName(a)}`;
+    return a === null ? "Assignee" : a === "" ? "Unassigned" : store.agentName(a);
   };
 
   let filterInput: InputRef | undefined;
@@ -139,9 +138,10 @@ export function KanbanBoard(props: KanbanProps) {
   );
 
   const header = (
-    <View testID="board-header" class="flex-row flex-wrap items-center gap-2 border-b border-hairline px-4 py-2.5">
-      <Label testID="board-title" size="lg" tone="strong" medium>Board</Label>
-      <Label testID="board-summary" size="sm" tone="muted">{headerLine(project(), tasks(), views())}</Label>
+    // One row down to a 1000pt board: the summary shrinks (ellipsis) before anything wraps.
+    <View testID="board-header" class="flex-row items-center gap-2 border-b border-hairline px-4 py-2.5">
+      <Label testID="board-title" size="lg" tone="strong" medium class="shrink-0">Board</Label>
+      <Label testID="board-summary" size="sm" tone="muted" truncate class="min-w-0 shrink">{headerLine(project(), tasks(), views())}</Label>
       <ViewSwitch
         testID="board-view"
         label={`Board view (${shortcutLabel("mod+shift+l")} or V)`}
@@ -152,7 +152,14 @@ export function KanbanBoard(props: KanbanProps) {
         value={view()}
         onChange={(v) => setView(v as BoardView)}
       />
-      <View class="flex-1" />
+      <ViewSwitch
+        testID="board-status"
+        label="Show tasks"
+        segments={STATUS_FILTERS.map((f) => ({ id: f.id, label: f.label, count: counts()[f.id] }))}
+        value={status()}
+        onChange={(v) => setStatus(v as BoardStatus)}
+      />
+      <View class="min-w-0 flex-1" />
       <If when={store.mode() === "read-only"}>
         <Pill testID="board-readonly" label="Read-only" />
       </If>
@@ -160,7 +167,7 @@ export function KanbanBoard(props: KanbanProps) {
         testID="board-filter-box"
         onFocusIn={() => filterFocused.set(true)}
         onFocusOut={() => filterFocused.set(false)}
-        class={`h-7 w-[220px] flex-row items-center gap-1.5 rounded-[6px] border bg-raised px-2 ${filterFocused() ? "border-tone-blue" : "border-transparent"}`}
+        class={`h-7 w-[168px] shrink-0 flex-row items-center gap-1.5 rounded-[6px] border bg-raised px-2 ${filterFocused() ? "border-tone-blue" : "border-transparent"}`}
       >
         <Icon testID="board-filter-icon" name="search" size={14} tone="faint" />
         <Input
@@ -204,7 +211,7 @@ export function KanbanBoard(props: KanbanProps) {
       <If when={view() === "list"}>
         <Menu
           testID="board-sort"
-          trigger={<ChipButton testID="board-sort-button" label={`Sort: ${LIST_SORTS.find((x) => x.id === listSort())!.label.toLowerCase()}`} chevron />}
+          trigger={<IconButton testID="board-sort-button" icon="chevrons-up-down" label={`Sort: ${LIST_SORTS.find((x) => x.id === listSort())!.label.toLowerCase()}`} active={listSort() !== "state"} />}
           items={LIST_SORTS.map((x) => ({ id: x.id, label: x.label, checked: listSort() === x.id }))}
           onSelect={(id) => listSort.set(id as ListSort)}
         />
@@ -571,18 +578,20 @@ export function KanbanBoard(props: KanbanProps) {
 
   // ------------------------------------------------------------ list view
 
-  const listView = (empty: boolean) => (
+  const listView = (
     <TaskList
       store={store}
-      groups={groups}
+      rows={() => listRows().rows}
+      older={() => listRows().older}
       tasks={tasks}
-      empty={empty}
+      status={status}
       filtered={filtered}
       current={current}
       openTask={openTask}
       run={run}
       showOlder={showOlder}
       setShowOlder={(v) => showOlder.set(v)}
+      showAll={() => setStatus("all")}
     />
   );
 
@@ -646,8 +655,7 @@ export function KanbanBoard(props: KanbanProps) {
             </If>
             <If when={view() === "list"}>
               <If when={store.statusLoaded()} else={<TaskListSkeleton />}>
-                <If when={emptyBoard() && !filtered()} else={listView(false)}>
-                  {listView(true)}
+                <If when={emptyBoard() && !filtered()} else={listView}>
                   {startBox}
                 </If>
               </If>
