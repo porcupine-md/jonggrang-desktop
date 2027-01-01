@@ -264,3 +264,12 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     0.51 hosts (agents.rs interrupt_agent: team_status pane, then pane_keys
     with project). Closing it: interrupt() passes the project (or the
     session that runs it) to pane_action.
+49. No way to pre-allow jonggrang's own MCP tools for a running team
+    (0.51). Under --ask every mcp__jonggrang__* tool prompts once per agent
+    (12 answers for a 2-task toy, v6 F7); team_set has no allow rule and
+    the operator cannot write Claude's allowedTools. OPEN. The app works
+    around it (screens/inbox/autoAllow.ts): with "Always allow jonggrang
+    tools" on, it answers each jonggrang tool prompt with Claude's "don't
+    ask again" key as it appears. Closing it: jonggrang pre-allows
+    mcp__jonggrang__* at team start even in --ask, or team_set
+    {allow_tools: ["mcp__jonggrang__*"]} writes the rule for each agent.

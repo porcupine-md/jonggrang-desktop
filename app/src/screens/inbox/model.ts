@@ -7,6 +7,7 @@ import type { Agent, HostConfirm, JgEvent, Pane, Store, TaskSummary } from "../.
 
 export type { HostConfirm };
 import { resolveAgentStatus, type AgentStatus } from "../../ui";
+import { watchAutoAllow } from "./autoAllow";
 
 /** Tokens and cost an agent used (`AgentSummary.usage`, 0.48). */
 export interface AgentUsage {
@@ -184,6 +185,8 @@ export function inboxState(store: Store): InboxState {
     // Follow host.* for the store's life. replay: a notify the store got before the
     // Inbox first mounted shows at once.
     store.onEvents((events, at) => applyHostEvents(st, events, at), { replay: true });
+    // v6 F7: "Always allow jonggrang tools for this team" answers from here, whatever screen shows.
+    watchAutoAllow(store);
   }
   return s;
 }

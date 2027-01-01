@@ -2,7 +2,8 @@
 // transcript item classification and density, the per-agent tab memory,
 // `@` mentions in the composer, and the changed-files stat of a task diff.
 import { signal } from "nsh";
-import type { AgentState, TranscriptItem } from "../../store";
+import type { AgentState, InputOption, NeedsInput, TranscriptItem } from "../../store";
+import { isTrustPrompt } from "../../store/agentModel";
 import type { IconName } from "../../ui";
 
 export type WorkspaceTab = "conversation" | "terminal";
@@ -514,3 +515,233 @@ export function contextMeter(used: number | null | undefined, tokens?: number | 
   if (used <= 1) return { fill, label: raw, tip: null };
   return { fill, label: "100%+", tip: hasTokens ? `host reports ${raw} budget` : `host reports ${raw} of its budget` };
 }
+
+// ---------------------------------------------------------------- approval prompts (v6 F6, F7)
+
+/** An MCP tool as the bridge names it ("jonggrang · task_done"): shown without a `$`. */
+export const isMcpCommand = (c: string | null | undefined): boolean => !!c && /^\S+ · \S+$/.test(c);
+
+/** `jonggrang · task_add` → { server: "jonggrang", tool: "task_add" }; the host's
+ * `mcp__jonggrang__task_add` too. Null for anything else. */
+export function mcpToolOf(c: string | null | undefined): { server: string; tool: string } | null {
+  if (!c) return null;
+  const m = /^(\S+) · (\S+)$/.exec(c.trim()) ?? /^mcp__([\w-]+?)__([\w.:-]+)$/.exec(c.trim());
+  return m ? { server: m[1], tool: m[2] } : null;
+}
+
+/** The host's notification text ("Claude needs your permission") stands in for the command until
+ * the screen is parsed: never shown as the command. */
+const PLACEHOLDER = /^(claude( code)?|\S+) needs your (permission|approval)/i;
+
+/** A permission prompt whose command is not read yet (no command, or only the host's placeholder):
+ * the card says "Reading prompt…" and offers only Allow once and Deny. */
+export function isReadingPrompt(n: NeedsInput | null | undefined): boolean {
+  if (!n || n.kind !== "permission" || isTrustPrompt(n)) return false;
+  const c = (n.command ?? "").trim();
+  return !c || PLACEHOLDER.test(c);
+}
+
+/** An MCP prompt's arguments (the bridge's reason, one `key: value` per line; a key alone on its
+ * line takes the lines under it) as a map, quotes dropped. */
+export function toolArgs(reason: string | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  let key: string | null = null;
+  for (const line of (reason ?? "").split("\n")) {
+    // Inline arguments (`id: "x", commit: true`) come on one line.
+    const parts = /^\w+:\s/.test(line) && /",\s*\w+:\s/.test(line) ? line.split(/(?<=["\]\w]),\s*(?=\w+:\s)/) : [line];
+    for (const part of parts) {
+      const m = /^(\w+):(?:\s+(.*))?$/.exec(part.trim());
+      if (m) {
+        key = m[1];
+        out[key] = m[2] ?? "";
+      } else if (key) out[key] = out[key] ? `${out[key]} ${part.trim()}` : part.trim();
+    }
+  }
+  for (const k of Object.keys(out)) out[k] = out[k].trim().replace(/^"(.*)"$/s, "$1");
+  return out;
+}
+
+const clip = (s: string, n = 48) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+const quoted = (s: string | undefined) => (s ? `“${clip(s)}”` : "");
+
+/** What a jonggrang tool does, after "<agent> wants to": "add task “Create tally.py”",
+ * "message lead". Other MCP tools: "use <server> <tool>". */
+export function toolSentence(server: string, tool: string, a: Record<string, string> = {}): string {
+  if (server === "jonggrang") {
+    const task = a.id ?? a.task ?? a.on;
+    switch (tool) {
+      case "task_add":
+        return `add task ${quoted(a.title) || quoted(a.id) || ""}`.trim();
+      case "task_next":
+        return "claim the next task";
+      case "task_current":
+        return "check its current task";
+      case "task_done":
+        return task ? `finish task ${task}` : "finish its task";
+      case "task_wait":
+        return `wait for ${a.on ?? a.path ?? "another task"}`;
+      case "task_block":
+        return "mark its task blocked";
+      case "task_handoff":
+        return "hand off its task";
+      case "task_split":
+        return "split its task";
+      case "task_note":
+        return "write a checkpoint note";
+      case "task_list":
+        return "list the tasks";
+      case "task_get":
+        return task ? `read task ${task}` : "read a task";
+      case "task_cancel":
+        return task ? `cancel task ${task}` : "cancel a task";
+      case "link_send":
+        return a.to === "*" ? "message every agent" : `message ${a.to || "an agent"}`;
+      case "link_inbox":
+        return "read its messages";
+      case "link_list":
+        return "list the agents";
+      case "lease_list":
+        return "list the leases";
+      case "lease_extend":
+        return a.glob ? `lease ${a.glob}` : "extend its lease";
+      case "lease_release":
+        return a.glob ? `release ${a.glob}` : "release a lease";
+      case "lease_request":
+        return a.path ? `ask for ${a.path}` : "ask for a leased file";
+      case "lease_requests":
+        return "list lease requests";
+      case "mem_search":
+        return a.query ? `search memory for ${quoted(a.query)}` : "search project memory";
+      case "mem_get":
+        return "read a memory note";
+      case "mem_add":
+        return a.title ? `record ${quoted(a.title)}` : "record a learning";
+      case "heartbeat":
+        return "report its context use";
+      case "review_next":
+        return "take the next review";
+      case "review_approve":
+        return task ? `approve ${task}` : "approve a review";
+      case "review_reject":
+        return task ? `reject ${task}` : "reject a review";
+      case "agent_add":
+        return "add an agent";
+      case "agent_stop":
+        return a.agent ? `stop ${a.agent}` : "stop an agent";
+    }
+  }
+  return `use ${server} ${tool}`;
+}
+
+/** The card's title after the agent's name: "wants to message lead", "wants to run a command". */
+export function promptVerb(n: NeedsInput): string {
+  if (isTrustPrompt(n)) return "asks to trust this folder";
+  if (n.kind === "permission") {
+    if (isReadingPrompt(n)) return "needs your permission";
+    const mcp = mcpToolOf(n.command);
+    if (mcp) return `wants to ${toolSentence(mcp.server, mcp.tool, toolArgs(n.reason))}`;
+    return /file/i.test(n.title) ? "wants to edit a file" : "wants to run a command";
+  }
+  return n.kind === "yes_no" ? "asks" : "asks you";
+}
+
+/** The card's command line: `$ cmd` for a shell command, the tool name for an MCP tool,
+ * "Reading prompt…" while the screen is not read. */
+export function commandLine(n: NeedsInput): string {
+  if (isReadingPrompt(n)) return "Reading prompt…";
+  if (n.kind === "permission" && n.command) return isMcpCommand(n.command) || /file/i.test(n.title) ? n.command : `$ ${n.command}`;
+  return n.command ?? n.question;
+}
+
+/** The card's line under the command: an MCP tool's arguments (link_send's message), else the reason. */
+export function promptDetail(n: NeedsInput): string | null {
+  if (isReadingPrompt(n)) return null;
+  if (n.kind === "permission" && !n.reason) return n.question && !/^do you want/i.test(n.question) ? n.question : null;
+  return n.reason ?? null;
+}
+
+/** What "don't ask again" adds, from Claude's option label: ["printf *", "wc *"] for "Yes, and
+ * don't ask again for printf *, wc * and cat * commands in /x"; [] when the label names nothing. */
+export function allowTargets(label: string): string[] {
+  const l = label.replace(/’/g, "'").replace(/\s+/g, " ").trim();
+  const m = /don't ask again for:?\s+(.+?)(?:\s+commands)?(?:\s+in\s+\S.*)?$/i.exec(l);
+  if (!m) return [];
+  return m[1]
+    .split(/,\s*|\s+and\s+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+}
+
+/** An option as a button: short label, key hint, role. `allows` is what Always allow adds, in full. */
+export interface AnswerButton {
+  key: string;
+  label: string;
+  hint: string;
+  role: "deny" | "once" | "other";
+  allows?: string[];
+}
+
+const isDenyOption = (o: InputOption) => /^no\b/i.test(o.label) || o.key.toLowerCase() === "escape" || o.key === "n";
+const short = (s: string, n = 24) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/** A short button label for an option (v6 F6: Allow once · Always allow … · Auto mode · Deny). */
+export function shortLabel(label: string, n: NeedsInput): string {
+  // Claude writes "don’t" with a curly apostrophe and adds " · auto mode handles …" explanations.
+  const l = label.replace(/\s*\(.*?\)\s*$/, "").replace(/’/g, "'").split(" · ")[0].trim();
+  // v6 F3: the trust card reads "Trust this folder / Exit".
+  if (isTrustPrompt(n) && /^yes\b/i.test(l)) return "Trust this folder";
+  if (n.kind !== "permission") return l;
+  if (/^yes\.?$/i.test(l)) return "Allow once";
+  const mode = /^yes,? and (?:switch to |enable |turn on )?(.+?) mode\b/i.exec(l);
+  if (mode) return `${mode[1][0].toUpperCase()}${mode[1].slice(1)} mode`;
+  if (/session/i.test(l)) return "Allow for session";
+  if (/don't ask again|always/i.test(l)) {
+    const mcp = mcpToolOf(n.command);
+    if (mcp) return `Always allow ${mcp.tool}`;
+    const t = allowTargets(l);
+    if (t.length === 1) return `Always allow ${short(t[0])}`;
+    if (t.length > 1) return `Always allow ${short(t[0], 16)} +${t.length - 1}`;
+    return "Always allow";
+  }
+  return l;
+}
+
+/** The card's buttons from the prompt's options: Deny first, then the rest with the first yes last
+ * (amber). One button per key, and key caps never repeat. While the prompt is being read only
+ * Allow once and Deny show. */
+export function answerButtons(n: NeedsInput): AnswerButton[] {
+  const deny: AnswerButton[] = [];
+  const rest: AnswerButton[] = [];
+  const keys = new Set<string>();
+  const hints = new Set<string>();
+  const reading = isReadingPrompt(n);
+  n.options.forEach((o, i) => {
+    if (keys.has(o.key)) return;
+    keys.add(o.key);
+    const escHint = /\(esc\)/i.test(o.label) || o.key.toLowerCase() === "escape";
+    // A cursor list's answer is several keys ("down enter"): its cap is the row number.
+    let hint = escHint ? "esc" : o.key.includes(" ") || o.key === "enter" ? String(i + 1) : o.key;
+    if (hints.has(hint)) hint = String(i + 1);
+    hints.add(hint);
+    if (isDenyOption(o)) {
+      deny.push({ key: escHint ? "Escape" : o.key, label: isTrustPrompt(n) ? "Exit" : n.kind === "permission" ? "Deny" : "No", hint, role: "deny" });
+      return;
+    }
+    if (reading && rest.length > 0) return;
+    const label = shortLabel(o.label, n);
+    const allows = /^always allow/i.test(label) ? (mcpToolOf(n.command) ? [`${n.command}`] : allowTargets(o.label)) : [];
+    rest.push({ key: o.key, label, hint, role: "other", ...(allows.length ? { allows } : {}) });
+  });
+  // Claude's permission box denies with esc whatever row number its "No" has.
+  if (n.kind === "permission" && !isTrustPrompt(n)) for (const d of deny) if (d.hint !== "esc") Object.assign(d, { key: "Escape", hint: "esc" });
+  if (rest.length) rest[0].role = "once";
+  return [...deny, ...rest.reverse()];
+}
+
+/** The key of a prompt's "Always allow" answer, else null. */
+export const alwaysAllowKey = (n: NeedsInput): string | null => answerButtons(n).find((b) => /^always allow/i.test(b.label))?.key ?? null;
+
+/** A jonggrang tool's permission prompt, read off the screen (the one "Always allow jonggrang
+ * tools" answers by itself). */
+export const isJonggrangToolPrompt = (n: NeedsInput | null | undefined): boolean =>
+  !!n && n.kind === "permission" && !isReadingPrompt(n) && mcpToolOf(n.command)?.server === "jonggrang";

@@ -4,6 +4,7 @@
 // locally dismissed items (E) and the keyboard map. nsh tests have no key API,
 // so the keys are a pure function the screen and the tests share.
 import type { AttentionItem, AttentionSection, InputOption, NeedsInput } from "../../store";
+import { answerButtons, promptVerb } from "../agent/model";
 
 // ---------------------------------------------------------------- segments
 
@@ -99,40 +100,32 @@ export interface PromptButton {
   /** v5 §1.3 button styles: Deny danger (left), Always allow ghost, the other choices
    * outline, the final Allow amber. */
   kind: "danger" | "ghost" | "outline" | "attention";
-}
-
-const short = (s: string, n = 24) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-
-/** One option as a button label (§3.5: Deny esc, Always allow `<cmd>`, Allow for session, Allow once). */
-function optionLabel(o: InputOption, command: string | null | undefined): string {
-  const l = o.label.trim();
-  if (/^no\b/i.test(l)) return "Deny";
-  if (/^yes\.?$/i.test(l)) return "Allow once";
-  if (/don'?t ask again|always/i.test(l)) return command ? `Always allow ${short(command)}` : "Always allow";
-  if (/session/i.test(l)) return "Allow for session";
-  return l;
+  /** What Always allow adds, in full. */
+  allows?: string[];
 }
 
 /**
- * The approval card's buttons for a permission / yes-no prompt: Deny first (esc), then the other
- * options highest key first, the plain "yes" last in amber. Empty when the prompt offers no
- * options (the card shows Open agent only; never invented keys).
+ * The approval card's buttons for a permission / yes-no prompt: the workspace card's buttons
+ * (agent/model.ts answerButtons: one set of labels and key caps for both cards) as Inbox button
+ * kinds: Deny danger (esc), Always allow ghost, the other choices outline, Allow once amber, last.
+ * Empty when the prompt offers no options (the card shows Open agent only; never invented keys).
  */
 export function promptButtons(n: NeedsInput | null | undefined): PromptButton[] {
   if (!n || n.options.length === 0) return [];
-  const opts = n.options.map((o) => ({ o, label: optionLabel(o, n.command) }));
-  const deny = opts.filter((x) => x.label === "Deny");
-  const yes = opts.filter((x) => x.label === "Allow once" || /^y(es)?$/i.test(x.o.key));
-  const rest = opts.filter((x) => !deny.includes(x) && !yes.includes(x)).reverse();
-  const out: PromptButton[] = [];
-  for (const d of deny) {
-    // Claude's "No, and tell Claude …" is answered with esc, which its label names.
-    const esc = n.kind === "permission" || /\besc\b/i.test(d.o.label);
-    out.push({ key: esc ? "Escape" : d.o.key, label: "Deny", hint: esc ? "esc" : d.o.key, kind: "danger" });
-  }
-  for (const r of rest) out.push({ key: r.o.key, label: r.label, hint: r.o.key, kind: /^always/i.test(r.label) ? "ghost" : "outline" });
-  yes.forEach((y, i) => out.push({ key: y.o.key, label: y.label === y.o.label && n.kind === "yes_no" ? "Yes" : y.label, hint: y.o.key, kind: i === yes.length - 1 ? "attention" : "outline" }));
-  return out;
+  return answerButtons(n).map((b) => ({
+    key: b.key,
+    label: n.kind === "yes_no" && b.role !== "deny" && /^y(es)?$/i.test(b.label) ? "Yes" : b.label,
+    hint: b.hint,
+    kind: b.role === "deny" ? "danger" : b.role === "once" ? "attention" : /^always/i.test(b.label) ? "ghost" : "outline",
+    ...(b.allows ? { allows: b.allows } : {}),
+  }));
+}
+
+/** The header line of an item after the agent's name: a prompt names what it asks
+ * ("wants to message lead", "needs your permission" while it is read), else the store's verb. */
+export function itemVerb(it: AttentionItem): string {
+  const n = it.needsInput;
+  return n && (it.kind === "permission" || it.kind === "question" || it.kind === "yes_no") ? promptVerb(n) : it.verb;
 }
 
 /** Quick-reply chips of a question: its offered choices (none: the reply field only). */

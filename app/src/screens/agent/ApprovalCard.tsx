@@ -5,66 +5,17 @@
 // requests use the same card shape.
 import { type KeyEvent, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import type { InputOption, LeaseRequest, NeedsInput } from "../../store";
+import type { LeaseRequest, NeedsInput } from "../../store";
 import { isTrustPrompt } from "../../store/agentModel";
 import { ActionButton, HarnessIcon, Icon, Label } from "../../ui";
+import { setAutoAllow } from "../inbox/autoAllow";
+import { alwaysAllowKey, answerButtons, commandLine, isJonggrangToolPrompt, isReadingPrompt, promptDetail, promptVerb, type AnswerButton } from "./model";
 
-/** An option as a button: short label, key hint, role. */
-export interface AnswerButton {
-  key: string;
-  label: string;
-  hint: string;
-  role: "deny" | "once" | "other";
-}
-
-const isDeny = (o: InputOption) => /^no\b/i.test(o.label) || o.key.toLowerCase() === "escape" || o.key === "n";
-
-/** The card's buttons from the prompt's options: Deny first, then the rest with the first yes last (amber). */
-export function answerButtons(n: NeedsInput): AnswerButton[] {
-  const deny: AnswerButton[] = [];
-  const rest: AnswerButton[] = [];
-  n.options.forEach((o, i) => {
-    const escHint = /\(esc\)/i.test(o.label) || o.key.toLowerCase() === "escape";
-    // A cursor list's answer is several keys ("down enter"): its cap is the row number.
-    const hint = escHint ? "esc" : o.key.includes(" ") || o.key === "enter" ? String(i + 1) : o.key;
-    if (isDeny(o)) {
-      deny.push({ key: escHint ? "Escape" : o.key, label: isTrustPrompt(n) ? "Exit" : n.kind === "permission" ? "Deny" : "No", hint, role: "deny" });
-      return;
-    }
-    rest.push({ key: o.key, label: shortLabel(o.label, n), hint, role: "other" });
-  });
-  if (rest.length) rest[0].role = "once";
-  return [...deny, ...rest.reverse()];
-}
-
-export function shortLabel(label: string, n: NeedsInput): string {
-  // Claude writes "don’t" with a curly apostrophe and adds " · auto mode handles …" explanations.
-  const l = label.replace(/\s*\(.*?\)\s*$/, "").replace(/’/g, "'").split(" · ")[0].trim();
-  // v6 F3: the trust card reads "Trust this folder / Exit".
-  if (isTrustPrompt(n) && /^yes\b/i.test(l)) return "Trust this folder";
-  if (n.kind !== "permission") return l;
-  if (/^yes$/i.test(l)) return "Allow once";
-  if (/session/i.test(l)) return "Allow for session";
-  const again = /don't ask again for:?\s+(.+?)(?:\s+commands)?(?:\s+in\s.*)?$/i.exec(l);
-  if (again) return `Always allow ${again[1].length > 28 ? `${again[1].slice(0, 27)}…` : again[1]}`;
-  if (/don't ask again|always/i.test(l)) return "Always allow";
-  const mode = /^yes, and (switch to .+ mode)$/i.exec(l);
-  if (mode) return mode[1][0].toUpperCase() + mode[1].slice(1);
-  return l;
-}
+export { answerButtons, commandLine, isMcpCommand, shortLabel, type AnswerButton } from "./model";
 
 const KeyHint = (props: { text: string; tone?: string }) => (
   <Text class={`rounded-[3px] px-1 font-mono text-[10px] leading-[14px] ${props.tone ?? "bg-raised text-muted-foreground"}`}>{props.text}</Text>
 );
-
-/** An MCP tool as the bridge names it ("jonggrang · task_done"): shown without a `$`. */
-export const isMcpCommand = (c: string | null | undefined): boolean => !!c && /^\S+ · \S+$/.test(c);
-
-/** The command line of the card: `$ cmd` for a shell command, the tool name for an MCP tool. */
-export function commandLine(n: NeedsInput): string {
-  if (n.kind === "permission" && n.command) return isMcpCommand(n.command) ? n.command : `$ ${n.command}`;
-  return n.command ?? n.question;
-}
 
 /** v5 §1.3 button looks: Deny red on red-bg, "Always …" ghost, the others outlined, Allow once amber. */
 export type AnswerStyle = "deny" | "ghost" | "outline" | "primary";
@@ -84,10 +35,10 @@ function AnswerButtonView(props: { b: AnswerButton; onAnswer: (key: string) => v
   return (
     <BaseButton
       testID={`${props.prefix}-${props.b.role === "deny" ? "deny" : props.b.hint}`}
-      accessibilityLabel={`${props.b.label} (${props.b.hint})`}
+      accessibilityLabel={`${props.b.label} (${props.b.hint})${props.b.allows ? `: ${props.b.allows.join(", ")}` : ""}`}
       onPress={() => props.onAnswer(props.b.key)}
-      class={`flex-row items-center gap-1.5 rounded-md px-2.5 ${props.size === "sm" ? "h-6" : "h-7"} ${STYLE_BOX[st()]}`}>
-      <Text class={`text-[13px] leading-[16px] ${STYLE_TEXT[st()]}`}>{props.b.label}</Text>
+      class={`shrink-0 flex-row items-center gap-1.5 rounded-md px-2.5 ${props.size === "sm" ? "h-6" : "h-7"} ${STYLE_BOX[st()]}`}>
+      <Text class={`line-clamp-1 text-[13px] leading-[16px] ${STYLE_TEXT[st()]}`}>{props.b.label}</Text>
       <KeyHint text={props.b.hint} tone={st() === "primary" ? "bg-on-tone/20 text-on-tone" : undefined} />
     </BaseButton>
   );
@@ -132,24 +83,39 @@ const waited = (since: number | null | undefined, now: number): string => {
   return s < 60 ? `waiting ${s}s` : `waiting ${Math.round(s / 60)}m`;
 };
 
-/** `<agent> wants to run a command`: the command, its reason, Raw prompt, the answer buttons. */
+/** Lines of an MCP tool's arguments shown on the card (a link_send message runs on). */
+const DETAIL_LINES = 6;
+const detailText = (d: string): string => {
+  const lines = d.split("\n");
+  return lines.length > DETAIL_LINES ? `${lines.slice(0, DETAIL_LINES).join("\n")}\n…` : d;
+};
+
+/** "Always allow adds: printf *, wc *" when the button's label can't name all of it. */
+export function allowNote(buttons: AnswerButton[]): string | null {
+  const b = buttons.find((x) => x.allows?.length);
+  if (!b?.allows) return null;
+  const all = b.allows.join(", ");
+  return b.allows.length > 1 || !b.label.includes(all) ? `Always allow adds: ${all}` : null;
+}
+
+/** `<agent> wants to message lead`: the command, its detail, Raw prompt, the answer buttons; a
+ * jonggrang tool also offers "Always allow jonggrang tools for this team" (v6 F7). */
 export function ApprovalCard(props: ApprovalCardProps) {
   const raw = signal(false);
   const n = () => props.needs;
-  const title = () =>
-    isTrustPrompt(n())
-      ? `${props.agent} asks to trust this folder`
-      : n().kind === "permission"
-        ? `${props.agent} wants to ${isMcpCommand(n().command) ? "use a tool" : "run a command"}`
-        : n().kind === "yes_no"
-          ? `${props.agent} asks`
-          : `${props.agent} asks you`;
-  const reason = () => [n().reason ?? (n().kind === "permission" ? n().question : null), props.cwd ? `cwd ${props.cwd}` : null].filter(Boolean).join(" · ");
+  const title = () => `${props.agent} ${promptVerb(n())}`;
+  const reason = () => [promptDetail(n()), props.cwd ? `cwd ${props.cwd}` : null].filter(Boolean).join(" · ");
+  const buttons = () => answerButtons(n());
   const onKeyDown = (e: KeyEvent) => {
     if (e.modifiers.platform || e.modifiers.control || e.modifiers.alt) return;
     // esc bubbles to the panel, which denies already: the card takes only the digits.
     if (e.key === "Escape") return;
-    const k = answerKeyFor(answerButtons(n()), e.key);
+    const k = answerKeyFor(buttons(), e.key);
+    if (k) props.onAnswer(k);
+  };
+  const allowTeam = () => {
+    setAutoAllow(true);
+    const k = alwaysAllowKey(n()) ?? buttons().find((b) => b.role === "once")?.key;
     if (k) props.onAnswer(k);
   };
   return (
@@ -161,8 +127,8 @@ export function ApprovalCard(props: ApprovalCardProps) {
       class="gap-2.5 rounded-lg border border-tone-amber bg-tone-amber-bg px-3.5 py-3 focus:border-primary">
       <View class="flex-row items-center gap-2">
         <Icon testID="approval-icon" name="shield-alert" size={14} tone="amber" />
-        <Label testID="approval-title" tone="strong" medium>{title()}</Label>
-        <Label size="sm" tone="muted">{[n().title, waited(props.since, props.now)].filter(Boolean).join(" · ")}</Label>
+        <Label testID="approval-title" tone="strong" medium truncate>{title()}</Label>
+        <Label size="sm" tone="muted">{[isReadingPrompt(n()) ? "" : n().title, waited(props.since, props.now)].filter(Boolean).join(" · ")}</Label>
         <View class="flex-1" />
         <BaseButton testID="approval-raw-toggle" accessibilityLabel="Raw prompt" onPress={() => raw.set(!raw())} class="flex-row items-center gap-1 rounded-[4px] px-1 hover:bg-raised">
           <Text class="text-[12px] leading-[16px] text-muted-foreground">Raw prompt</Text>
@@ -170,9 +136,12 @@ export function ApprovalCard(props: ApprovalCardProps) {
         </BaseButton>
       </View>
       <View class="gap-1 rounded-md bg-background px-3 py-2">
-        <Text testID="approval-command" class="font-mono text-[13px] leading-[19px] text-strong">{commandLine(n())}</Text>
+        <Text testID="approval-command" class={`font-mono text-[13px] leading-[19px] ${isReadingPrompt(n()) ? "text-muted-foreground" : "text-strong"}`}>{commandLine(n())}</Text>
         <If when={reason()}>
-          <Label testID="approval-reason" size="sm" tone="muted">{reason()}</Label>
+          <Label testID="approval-reason" size="sm" tone="muted">{detailText(reason())}</Label>
+        </If>
+        <If when={allowNote(buttons())}>
+          <Label testID="approval-allow-note" size="sm" tone="faint">{allowNote(buttons())!}</Label>
         </If>
       </View>
       <If when={raw()}>
@@ -181,8 +150,17 @@ export function ApprovalCard(props: ApprovalCardProps) {
         </View>
       </If>
       <View class="flex-row items-center">
-        <AnswerButtons buttons={answerButtons(n())} onAnswer={props.onAnswer} prefix="approval" spread />
+        <AnswerButtons buttons={buttons()} onAnswer={props.onAnswer} prefix="approval" spread />
       </View>
+      <If when={isJonggrangToolPrompt(n())}>
+        <View class="flex-row items-center gap-2">
+          <BaseButton testID="approval-allow-jonggrang" accessibilityLabel="Always allow jonggrang tools for this team" onPress={allowTeam} class="flex-row items-center gap-1 rounded-[4px] px-1 hover:bg-raised">
+            <Icon name="check" size={12} tone="muted" />
+            <Text class="text-[12px] leading-[16px] text-muted-foreground">Always allow jonggrang tools for this team</Text>
+          </BaseButton>
+          <Label size="sm" tone="faint" truncate class="flex-1">tasks, leases, messages, memory · shell commands and edits still ask</Label>
+        </View>
+      </If>
     </View>
   );
 }

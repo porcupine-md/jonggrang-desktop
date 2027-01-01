@@ -26,3 +26,9 @@ Replace them with real captures when one is available.
   claude-trust-folder.synthetic.screen.txt            the "trust this folder" dialog as the real
                               0.50 host drew it (transcribed from a screenshot): a cursor list
                               without numbers
+
+claude-permission-mcp-{current,linksend,taskadd}.synthetic.screen.txt are typed
+from the v6 dogfood captures (design/previews/v6/57-missed-prompt.png,
+61-linksend-as-command.png): Claude Code 2.1.3xx MCP boxes with `server — Name
+Tool: (MCP)`, arguments between dotted rules and `About the … Tool:` + │
+description. taskadd has a 30-line box (a long goal).

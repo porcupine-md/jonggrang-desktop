@@ -77,10 +77,10 @@ test("permission card: command, verb, task chip and the approval buttons send th
   expect(app.texts(`${W1}-command`).join(" ")).toContain("$ rm -rf target/ node_modules/.cache");
   expect(app.shows(`${W1}-key-esc`)).toBe(true);
   expect(app.shows(`${W1}-key-2`)).toBe(true);
-  await app.press(`${W1}-key-1`);
-  await app.waitUntil(() => calls(app).includes('paneKeys["w1:p2",["1"]]'));
   await app.press(`${W1}-open`);
   await app.waitUntil(() => opened(app).includes("agent:::worker-1"));
+  await app.press(`${W1}-key-1`);
+  await app.waitUntil(() => calls(app).includes('paneKeys["w1:p2",["1"]]'));
 });
 
 test("question card: reply field types the answer into the agent's pane", async () => {
@@ -235,7 +235,7 @@ test("permission buttons come from the parsed options: Deny esc … Allow once 1
   const b = promptButtons(perm);
   expect(b.map((x) => `${x.label}|${x.key}|${x.kind}`)).toEqual([
     "Deny|Escape|danger",
-    "Always allow rm -rf target/ node_mod…|2|ghost",
+    "Always allow rm|2|ghost",
     "Allow once|1|attention",
   ]);
   const session = promptButtons({

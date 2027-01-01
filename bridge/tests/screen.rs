@@ -393,11 +393,48 @@ fn permission_box_mcp_tool() {
     assert_eq!(n.kind, NeedsInputKind::Permission);
     assert_eq!(n.title, "Tool use");
     assert_eq!(n.command.as_deref(), Some("jonggrang · task_done"));
-    assert_eq!(n.reason.as_deref(), Some("Finish a task: runs its gate command."));
+    // Inline arguments are the reason (the app names the tool from them).
+    assert_eq!(n.reason.as_deref(), Some("id: \"v5-fix-agent\""));
 
     let titled = "────────\n Tool use\n\n   jonggrang — Task Next Tool: (MCP)\n   Claim the next ready task.\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n";
     let n = detect_needs_input(titled, "claude").expect("titled mcp box");
     assert_eq!(n.command.as_deref(), Some("jonggrang · task_next"));
+    assert_eq!(n.reason.as_deref(), Some("Claim the next ready task."));
+}
+
+#[test]
+fn permission_box_mcp_tool_real_layouts() {
+    // Claude Code 2.1.3xx: name, `About the …` and a │ description; no arguments.
+    let n = detect_needs_input(&fixture("claude-permission-mcp-current.synthetic.screen.txt"), "claude").expect("task_current");
+    assert_eq!(n.kind, NeedsInputKind::Permission);
+    assert_eq!(n.title, "Tool use");
+    assert_eq!(n.command.as_deref(), Some("jonggrang · task_current"));
+    assert!(n.reason.as_deref().unwrap().starts_with("Show the task you are working on now"), "{:?}", n.reason);
+    let labels: Vec<&str> = n.options.iter().map(|o| o.label.as_str()).collect();
+    assert_eq!(labels.len(), 3);
+    assert!(labels[1].starts_with("Yes, and don't ask again for jonggrang — Task Current commands in"));
+
+    // Arguments between dotted rules: never the `$` command, the reason one per line.
+    let n = detect_needs_input(&fixture("claude-permission-mcp-linksend.synthetic.screen.txt"), "claude").expect("link_send");
+    assert_eq!(n.title, "Tool use");
+    assert_eq!(n.command.as_deref(), Some("jonggrang · link_send"));
+    let reason = n.reason.unwrap();
+    assert!(reason.starts_with("to: \"lead\"\nmessage:\nworker-1 (a2)"), "{reason}");
+    assert!(!reason.contains("About the"));
+
+    // A 20-line task_add goal: the tool name is found above it, not `About the …` as a command.
+    let n = detect_needs_input(&fixture("claude-permission-mcp-taskadd.synthetic.screen.txt"), "claude").expect("task_add");
+    assert_eq!(n.title, "Tool use");
+    assert_eq!(n.command.as_deref(), Some("jonggrang · task_add"));
+    let reason = n.reason.unwrap();
+    assert!(reason.contains("title: \"Create tally.py\""), "{reason}");
+    assert!(reason.starts_with("id: \"tally-cli\""), "{reason}");
+
+    // The box's top scrolled away: the `About` line still names the tool.
+    let cut = "  tokens, chars = code points.\n paths: [\"tally.py\"]\n ╌╌╌╌╌╌╌╌╌╌╌╌\n About the jonggrang — Task Add Tool:\n │ Add a task.\n\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n";
+    let n = detect_needs_input(cut, "claude").expect("cut box");
+    assert_eq!(n.command.as_deref(), Some("jonggrang · task_add"));
+    assert!(n.reason.as_deref().unwrap().contains("paths: [\"tally.py\"]"));
 }
 
 #[test]

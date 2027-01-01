@@ -416,14 +416,20 @@ fn option_box(raw: &[&str], lines: &[String], end: usize) -> Option<NeedsInput> 
     let question = q_text(&lines[q_at]);
     // The box above: up to the nearest top-level rule, a run of two blank
     // lines, a `●`/`❯` line, or 16 lines.
+    // Past 16 lines only inside an open pair of dotted rules: a long command or MCP tool's
+    // arguments (a task_add goal) run on for 30+ lines, and its name is above them.
     let mut top = q_at;
     let mut blanks = 0;
-    while top > 0 && q_at - top < 16 {
+    let mut dots = 0;
+    while top > 0 && (q_at - top < 16 || (dots % 2 == 1 && q_at - top < 120)) {
         let t = lines[top - 1].trim();
         // Dotted rules frame the command inside the box (Claude Code 2.1.3xx): not its edge.
         let edge = is_top_rule(raw[top - 1]) && !is_dotted_rule(t);
         if edge || t.starts_with("● ") || t.starts_with("❯ ") {
             break;
+        }
+        if is_dotted_rule(t) {
+            dots += 1;
         }
         if t.is_empty() {
             blanks += 1;
@@ -435,8 +441,10 @@ fn option_box(raw: &[&str], lines: &[String], end: usize) -> Option<NeedsInput> 
         }
         top -= 1;
     }
-    let (title, command, reason) = box_body(&lines[top..q_at], &question);
-    let command = command.map(|c| mcp_tool(&c).unwrap_or(c));
+    let (title, command, reason) = match mcp_box(&lines[top..q_at]) {
+        Some((tool, reason)) => ("Tool use".to_string(), Some(tool), reason),
+        None => box_body(&lines[top..q_at], &question),
+    };
     let permission = question.starts_with("Do you want")
         || opts.first().is_some_and(|(_, l, _)| l.starts_with("Yes"));
     let raw_box = dedent(&lines[top..last_opt]);
@@ -568,11 +576,62 @@ fn box_body(lines: &[String], question: &str) -> (String, Option<String>, Option
     }
 }
 
+/// An MCP tool's permission box as (`server · tool`, reason). Claude Code 2.1.3xx draws
+/// `jonggrang — Link Send Tool: (MCP)`, the arguments between two dotted rules (`to: "lead"` …),
+/// then `About the jonggrang — Link Send Tool:` and `│ <description>`; older ones
+/// `jonggrang - task_done(id: "x") (MCP)` and the description under it. The reason is the
+/// arguments, one per line (the app names the tool from them: "wants to message lead"), else the
+/// description. None when the box names no MCP tool.
+fn mcp_box(body: &[String]) -> Option<(String, Option<String>)> {
+    let all: Vec<&str> = body.iter().map(|l| l.trim()).filter(|t| !t.is_empty() && (!is_rule(t) || is_dotted_rule(t))).collect();
+    let named = all.iter().position(|t| mcp_tool(t).is_some());
+    let about = all.iter().position(|t| about_tool(t).is_some());
+    let tool = named.and_then(|i| mcp_tool(all[i])).or_else(|| about.and_then(|i| about_tool(all[i])))?;
+    let dotted: Vec<usize> = all.iter().enumerate().filter(|(_, t)| is_dotted_rule(t)).map(|(i, _)| i).collect();
+    let desc_line = |t: &str| !is_dotted_rule(t) && about_tool(t).is_none() && mcp_tool(t).is_none() && t != "Tool use";
+    let clean = |t: &str| t.trim_start_matches(['│', '┃', '|']).trim().to_string();
+    let args: Vec<String> = match (dotted.first(), dotted.get(1)) {
+        (Some(&a), Some(&b)) => all[a + 1..b].iter().map(|t| clean(t)).collect(),
+        // Only one rule on screen (the box's top scrolled away): the arguments end at it, when
+        // the description follows it.
+        (Some(&a), None) if about.is_some_and(|i| i > a) => all[..a].iter().filter(|t| desc_line(t)).map(|t| clean(t)).collect(),
+        _ => named.and_then(|i| inline_args(all[i])).map(|a| vec![a]).unwrap_or_default(),
+    };
+    let desc: Vec<String> = match about {
+        Some(i) => all[i + 1..].iter().take_while(|t| !is_dotted_rule(t)).map(|t| clean(t)).collect(),
+        None if dotted.is_empty() => named.map(|i| all[i + 1..].iter().filter(|t| desc_line(t)).map(|t| clean(t)).collect()).unwrap_or_default(),
+        None => Vec::new(),
+    };
+    let reason = if !args.is_empty() { Some(args.join("\n")) } else { (!desc.is_empty()).then(|| desc.join(" ")) };
+    Some((tool, reason))
+}
+
+/// `jonggrang - task_done(id: "x", commit: true) (MCP)` → `id: "x", commit: true`.
+fn inline_args(line: &str) -> Option<String> {
+    let s = line.trim().strip_suffix("(MCP)")?.trim_end();
+    let open = s.find('(')?;
+    let inner = s[open + 1..].strip_suffix(')')?.trim();
+    (!inner.is_empty()).then(|| inner.to_string())
+}
+
+/// `About the jonggrang — Task Add Tool:` → `jonggrang · task_add`.
+fn about_tool(line: &str) -> Option<String> {
+    let s = line.trim().strip_prefix("About the ")?;
+    mcp_name(s.trim_end_matches(':').trim_end())
+}
+
 /// An MCP tool line as `server · tool`: `jonggrang - task_done(id: "x") (MCP)` and
 /// `jonggrang — Task Done Tool: (MCP)` both give `jonggrang · task_done`; None when not MCP.
 fn mcp_tool(cmd: &str) -> Option<String> {
-    let s = cmd.trim().strip_suffix("(MCP)")?.trim_end();
+    mcp_name(cmd.trim().strip_suffix("(MCP)")?.trim_end())
+}
+
+/// `jonggrang — Task Done Tool:` / `jonggrang - task_done(…)` → `jonggrang · task_done`.
+fn mcp_name(s: &str) -> Option<String> {
     let (server, tool) = [" - ", " — ", " – "].iter().find_map(|sep| s.split_once(sep))?;
+    if server.trim().contains(' ') {
+        return None;
+    }
     let tool = tool.split('(').next().unwrap_or(tool).trim();
     let tool = tool.trim_end_matches(':').trim_end();
     let tool = tool.strip_suffix(" Tool").unwrap_or(tool).trim();

@@ -23,6 +23,7 @@ import {
   headerLine,
   inSegment,
   inboxKey,
+  itemVerb,
   kindPill,
   moveFocus,
   nextNeedsYou,
@@ -34,9 +35,12 @@ import {
   visibleItems,
   type GateFailure,
   type InboxKeyAction,
+  type PromptButton,
   type Segment,
 } from "./attention";
-import { ageLabel } from "./model";
+import { alwaysAllowKey, commandLine, isJonggrangToolPrompt, isReadingPrompt, promptDetail } from "../agent/model";
+import { autoAllowCount, autoAllowOn, setAutoAllow } from "./autoAllow";
+import { ageLabel, projectName } from "./model";
 import { shortcutLabel } from "../../shell/menu";
 
 // ---------------------------------------------------------------- task opener
@@ -167,44 +171,79 @@ function PermissionBody(props: { c: Ctx; it: AttentionItem }) {
   const n = () => props.it.needsInput!;
   const buttons = () => promptButtons(n());
   const tid = () => itemTestId(props.it);
+  const detail = () => [isReadingPrompt(n()) ? null : n().title, promptDetail(n())].filter(Boolean).join(" · ");
+  const note = () => {
+    const a = buttons().find((b) => b.allows?.length)?.allows;
+    return a && (a.length > 1 || !buttons().some((b) => b.label.includes(a[0]))) ? `Always allow adds: ${a.join(", ")}` : null;
+  };
+  const key = (b: PromptButton) => (
+    <View class="shrink-0">
+      <KeyButton
+        testID={`${tid()}-key-${b.hint}`}
+        label={b.label}
+        hint={b.hint}
+        kind={b.kind}
+        onPress={() => answerCard(props.c, props.it, (a) => props.c.store.approve(a, b.key))}
+      />
+    </View>
+  );
+  const allowTeam = () => {
+    setAutoAllow(true, props.c.store);
+    const k = alwaysAllowKey(n()) ?? buttons().find((b) => b.kind === "attention")?.key;
+    if (k) answerCard(props.c, props.it, (a) => props.c.store.approve(a, k));
+  };
   return (
     <View class="flex-col gap-2">
       <MonoBlock testID={`${tid()}-command`}>
-        <Mono text={n().command ? `$ ${n().command}` : n().question} tone="strong" />
-        <If when={n().reason || n().title}>
-          <Mono text={[n().title, n().reason].filter(Boolean).join(" · ")} tone="faint" />
+        <Mono text={commandLine(n())} tone={isReadingPrompt(n()) ? "muted" : "strong"} />
+        <If when={detail()}>
+          <Mono text={detail().split("\n").slice(0, 4).join("\n")} tone="faint" />
+        </If>
+        <If when={note()}>
+          <Mono testID={`${tid()}-allow-note`} text={note()!} tone="faint" />
         </If>
       </MonoBlock>
-      <View class="flex-row flex-wrap items-center gap-2">
+      <View class="flex-row items-center gap-2">
         <OpenAgent testID={`${tid()}-open`} c={props.c} it={props.it} />
         <View class="flex-1" />
         <If when={props.c.store.canAct()}>
           <Each of={buttons().filter((b) => b.kind === "danger")} key={(b) => b.key}>
-            {(b) => (
-              <KeyButton
-                testID={`${tid()}-key-${b().hint}`}
-                label={b().label}
-                hint={b().hint}
-                kind={b().kind}
-                onPress={() => answerCard(props.c, props.it, (a) => props.c.store.approve(a, b().key))}
-              />
-            )}
+            {(b) => key(b())}
           </Each>
           <View class="w-3" />
           <Each of={buttons().filter((b) => b.kind !== "danger")} key={(b) => b.key}>
-            {(b) => (
-              <KeyButton
-                testID={`${tid()}-key-${b().hint}`}
-                label={b().label}
-                hint={b().hint}
-                kind={b().kind}
-                onPress={() => answerCard(props.c, props.it, (a) => props.c.store.approve(a, b().key))}
-              />
-            )}
+            {(b) => key(b())}
           </Each>
         </If>
       </View>
+      <If when={props.c.store.canAct() && isJonggrangToolPrompt(n()) && !autoAllowOn(props.c.store)}>
+        <View class="flex-row items-center gap-2">
+          <ActionButton testID={`${tid()}-allow-jonggrang`} label="Always allow jonggrang tools for this team" icon="check" kind="ghost" size="sm" onPress={allowTeam} />
+          <Label size="sm" tone="faint" truncate class="flex-1">shell commands and edits still ask</Label>
+        </View>
+      </If>
     </View>
+  );
+}
+
+/** v6 F7: the team's approval mode, above the list: ask for everything, or let the app answer
+ * jonggrang's own tools (tasks, leases, messages, memory) with Always allow. */
+function AutonomyRow(props: { store: Store }) {
+  const on = () => autoAllowOn(props.store);
+  const count = () => autoAllowCount()[projectName(props.store) ?? ""] ?? 0;
+  return (
+    <If when={props.store.online() && props.store.canAct() && projectName(props.store)}>
+      <View testID="inbox-autonomy" class="flex-row flex-wrap items-center gap-2 border-b border-hairline px-5 py-1.5">
+        <Label size="sm" tone="muted">Approvals</Label>
+        <ActionButton testID="inbox-autonomy-ask" label="Ask for every tool" kind={on() ? "ghost" : "outline"} size="sm" onPress={() => setAutoAllow(false, props.store)} />
+        <ActionButton testID="inbox-autonomy-jonggrang" label="Always allow jonggrang tools" kind={on() ? "outline" : "ghost"} size="sm" onPress={() => setAutoAllow(true, props.store)} />
+        <Label testID="inbox-autonomy-text" size="sm" tone="faint" truncate class="flex-1">
+          {on()
+            ? `jonggrang tools are answered with Always allow for this team${count() ? ` · ${count()} so far` : ""}; shell commands and edits still ask`
+            : "Every tool asks. “Auto mode” on a card lets Claude decide everything itself."}
+        </Label>
+      </View>
+    </If>
   );
 }
 
@@ -383,7 +422,7 @@ function ItemCard(props: { c: Ctx; it: AttentionItem; focused: boolean; now: num
   return (
     <View
       testID={itemTestId(it())}
-      accessibilityLabel={`${it().agent ?? ""} ${it().verb}`}
+      accessibilityLabel={`${it().agent ?? ""} ${itemVerb(it())}`}
       accessibilityState={{ selected: props.focused, disabled: !!props.gone }}
       onPress={() => {
         if (!props.gone) props.onFocus();
@@ -396,7 +435,7 @@ function ItemCard(props: { c: Ctx; it: AttentionItem; focused: boolean; now: num
         <If when={it().agent}>
           <Label tone="strong" medium>{it().agent!}</Label>
         </If>
-        <Label testID={`${itemTestId(it())}-verb`} tone="text">{it().verb}</Label>
+        <Label testID={`${itemTestId(it())}-verb`} tone="text" truncate>{itemVerb(it())}</Label>
         <TaskChip it={it()} />
         <View class="flex-1" />
         <Pill testID={`${itemTestId(it())}-pill`} label={pill().label} tone={pill().tone} />
@@ -610,6 +649,7 @@ export function InboxScreen(props: ScreenProps) {
         <SegmentTabs value={segment()} counts={counts()} onChange={(s) => segment.set(s)} />
         <ActionButton testID="inbox-mark-all" label="Mark all read" icon="check-check" kind="ghost" size="md" disabled={counts().done === 0} onPress={markAll} />
       </View>
+      <AutonomyRow store={store} />
       <If when={error()}>
         <View class="px-5 pt-3">
           <Banner testID="inbox-error" tone="red" title="Action failed" message={error()!} />

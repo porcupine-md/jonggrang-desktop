@@ -2,4 +2,5 @@
 // model.ts keeps the v3 row helpers the shell's toasts and the machines rows read.
 export * from "./model";
 export * from "./attention";
+export * from "./autoAllow";
 export { InboxScreen, itemTestId, setInboxTaskOpener, type TaskTab } from "./Inbox";
