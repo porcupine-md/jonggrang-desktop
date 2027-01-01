@@ -1,0 +1,48 @@
+// The agent workspace on 0.50 store data (workspace050.entry.tsx, MockBackend.v50()):
+// approval buttons from the host's answer keys, the context meter from
+// context_tokens / context_budget, Stop through agent_interrupt. The 0.49 host
+// (../panes/workspace.entry.tsx, MockBackend.v4()) keeps the context_used meter.
+import { expect, open, test } from "nsh/test";
+
+const ENTRY = "./workspace050.entry.tsx";
+const OLD = "../panes/workspace.entry.tsx";
+const DESK = { width: 1440, height: 900, platform: "linux" as const };
+type App = Awaited<ReturnType<typeof open>>;
+const calls = (app: App) => app.texts("id:calls").join("\n");
+const text = (app: App, sel: string) => app.texts(sel).join("");
+
+test("0.50 host: approval buttons come from the answer keys; answering types the key", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:approval-card");
+  // answer_keys ["1", "2", "3"]: a button per key, labels from the screen's box (3 is "No (esc)": Deny).
+  await app.waitFor("id:approval-1");
+  expect(app.shows("id:approval-2")).toBe(true);
+  expect(app.shows("id:approval-deny")).toBe(true);
+  expect(text(app, "id:approval-1")).toContain("Allow once");
+  await app.press("id:approval-1");
+  await app.waitUntil(() => /paneKeys\["[^"]+",\["1"\]\]/.test(calls(app)));
+});
+
+test("0.50 host: context meter from context_tokens / context_budget; Stop interrupts through agent_interrupt", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.press("id:pick-worker-3");
+  await app.waitFor("id:composer-context-label");
+  await app.waitUntil(() => text(app, "id:composer-context-label") === "84k / 200k");
+  await app.waitFor("id:composer-stop");
+  await app.press("id:composer-stop");
+  await app.waitUntil(() => calls(app).includes('agentInterrupt["worker-3"'));
+  expect(calls(app)).not.toContain('["Escape"]');
+});
+
+test("0.50 host: an agent without context tokens keeps the context_used meter", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.press("id:pick-lead");
+  await app.waitFor("id:composer-context-label");
+  await app.waitUntil(() => text(app, "id:composer-context-label") === "30%");
+});
+
+test("0.49 host: the meter falls back to context_used", async () => {
+  const app = await open(OLD, DESK);
+  await app.waitFor("id:composer-context-label");
+  expect(text(app, "id:composer-context-label")).toBe("30%");
+});

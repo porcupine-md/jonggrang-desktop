@@ -52,7 +52,7 @@ export interface CheckInput {
   skipped: string[];
   /** "Use this computer" but no jonggrang was found on this computer. */
   localMissing?: boolean;
-  /** Where the host's jonggrang binary is, when something reports it. */
+  /** Where the host's jonggrang binary is, found locally (host_info `path`, on 0.50, wins). */
   jonggrangPath?: string | null;
 }
 
@@ -144,7 +144,7 @@ export function checklist(i: CheckInput): Step[] {
     };
   } else if (stopped) {
     jg = { id: "jonggrang", title: "jonggrang found", state: "error", detail: null, line: "jonggrang is installed but not running there.", fix: ssh ? `jonggrang attach --remote ${host}` : "jonggrang up" };
-  } else if (i.host) jg = { id: "jonggrang", title: "jonggrang found", state: "ok", detail: jonggrangDetail(i.host.version, i.jonggrangPath ?? hostPath(i.host)), line: null, fix: null };
+  } else if (i.host) jg = { id: "jonggrang", title: "jonggrang found", state: "ok", detail: jonggrangDetail(i.host.version, hostPath(i.host) ?? i.jonggrangPath), line: null, fix: null };
   else if (i.hostUnsupported)
     jg = { id: "jonggrang", title: "jonggrang found", state: "ok", detail: jonggrangDetail("version not reported (older host)", i.jonggrangPath), line: null, fix: null };
   else jg = { id: "jonggrang", title: "jonggrang found", state: i.hostLoading ? "running" : "ok", detail: i.jonggrangPath ? shortHome(i.jonggrangPath) : null, line: null, fix: null };
@@ -255,8 +255,8 @@ export function shortHome(path: string): string {
 }
 
 /**
- * The binary's path if host_info carries one. 0.49 sends none (API gap: see the lead's
- * notes); a later host may add `path`, `exe` or `bin_path`, read here without a type change.
+ * The binary's path if host_info carries one: 0.50 sends `path`, 0.49 none (then the local
+ * lookup, if any, is shown); `exe` / `bin_path` are read too, without a type change.
  */
 export function hostPath(host: HostInfo | null): string | null {
   if (!host) return null;
