@@ -11,6 +11,7 @@ import { openTaskDrawer } from "../drawer";
 import type { NavItem, OpenMode, ShellApi, ViewId } from "../types";
 import type { OverlayController, Prefix } from "./controller";
 import { formatShortcut, keyOf, menuCommands, type KeymapRow } from "./keymap";
+import { canNewShell, newShellLabel, openNewShell } from "./menus";
 import { projectName, shellPanes } from "./status";
 
 /** A command the shell adds to the palette (toggle sidebar, split…). */
@@ -244,6 +245,13 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
     command(`machine:${m.name}`, `Machine ${m.name}`, () => shell.open({ kind: "machine", name: m.name }, "pin"), {
       hint: m.name === machine ? store.conn().state : m.transport,
       icon: "server",
+    });
+  if (machine)
+    command("new-shell", newShellLabel(store), () => void openNewShell({ store, shell }), {
+      hint: "A plain shell in the project's root",
+      disabled: !canNewShell(store),
+      keywords: ["terminal", "shell", "pane_split"],
+      icon: "square-terminal",
     });
   if (machine) {
     command("reconnect", "Reconnect", () => void store.reconnect(), { icon: "refresh" });

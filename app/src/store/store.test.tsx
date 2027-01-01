@@ -962,3 +962,28 @@ test("0.51 host: layouts name panes by the store's qualified ids (tabs, splits, 
   expect(store.layouts()["w1:t1"].focused_pane).toMatch(/^main\//);
   store.stop();
 });
+
+test("New shell: pane_split from the open project's pane in its root; tab_create without pane_split; pane_close drops it", async () => {
+  const { mock, store } = await connected();
+  const root = store.projects().find((p) => p.name === "app")!.path;
+  const id = await store.newShell();
+  const [from, cwd] = mock.callsOf("paneSplit")[0] as [string, string];
+  expect(cwd).toBe(root);
+  expect(store.panes().find((p) => p.id === from)?.kind).not.toBe("board");
+  expect(id).not.toBeNull();
+  expect(store.panes().some((p) => p.id === id)).toBe(true);
+  expect(mock.callsOf("tabCreate")).toHaveLength(0);
+
+  await store.paneClose(id!);
+  expect(mock.callsOf("paneClose")[0]).toEqual([id]);
+  expect(store.panes().some((p) => p.id === id)).toBe(false);
+
+  // A host without pane_split: a "shell" tab (tab_create takes no project) in the same root.
+  mock.tools = mock.tools.filter((t) => t !== "pane_split");
+  await store.refreshHost();
+  await until(() => !store.supports("pane_split"));
+  const id2 = await store.newShell();
+  expect(mock.callsOf("tabCreate")[0].slice(0, 2)).toEqual(["shell", root]);
+  expect(mock.callsOf("paneSplit")).toHaveLength(1);
+  expect(store.panes().some((p) => p.id === id2)).toBe(true);
+});

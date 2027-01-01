@@ -1039,6 +1039,45 @@ export class MockBackend implements Backend {
   tabFocus(tab: string) {
     return this.call("tabFocus", [tab], () => "(ok)" as unknown);
   }
+  private shellSeq = 0;
+  /** A new shell pane in `tab` (pane_split / tab_create), with an empty prompt. */
+  private addShell(workspace: string | null | undefined, tab: string, cwd?: string, session?: string | null): Pane {
+    const bare = `${workspace ?? "w1"}:p${100 + ++this.shellSeq}`;
+    const id = session ? `${session}/${bare}` : bare;
+    const p: Pane = { id, workspace, tab, title: "shell", cwd: cwd ?? null, focused: false, kind: "shell", project: cwd ?? null };
+    if (session) Object.assign(p, { session, qualified_id: id });
+    this.data.panes.push(p);
+    this.data.paneText[id] = "$ ";
+    this.emit({ type: "pane", action: "created", pane: id, tab, workspace: workspace ?? undefined });
+    return p;
+  }
+  paneSplit(pane: string, cwd?: string, direction?: string) {
+    return this.call("paneSplit", [pane, cwd, direction], () => {
+      const from = this.data.panes.find((x) => x.id === pane);
+      if (!from) throw new Error(`no pane ${pane} in this operator's scope (see pane_list)`);
+      const p = this.addShell(from.workspace, from.tab ?? "w1:t1", cwd, from.session);
+      return { pane: p.id, tab: p.tab } as unknown;
+    });
+  }
+  tabCreate(label?: string, cwd?: string, workspace?: string, focus?: boolean) {
+    return this.call("tabCreate", [label, cwd, workspace, focus], () => {
+      const ws = workspace ?? this.data.workspaces.find((w) => w.focused)?.id ?? "w1";
+      const tab = `${ws}:t${10 + this.data.tabs.length}`;
+      this.data.tabs.push({ id: tab, workspace: ws, label: label ?? "shell", focused: !!focus, panes: 1 });
+      const p = this.addShell(ws, tab, cwd);
+      return { tab, pane: p.id } as unknown;
+    });
+  }
+  paneClose(pane: string) {
+    return this.call("paneClose", [pane], () => {
+      const i = this.data.panes.findIndex((x) => x.id === pane);
+      if (i < 0) throw new Error(`no pane ${pane} in this operator's scope (see pane_list)`);
+      const [p] = this.data.panes.splice(i, 1);
+      delete this.data.paneText[pane];
+      this.emit({ type: "pane", action: "closed", pane, tab: p.tab ?? undefined, workspace: p.workspace ?? undefined });
+      return "(ok)" as unknown;
+    });
+  }
   workspaceFocus(workspace: string) {
     return this.call("workspaceFocus", [workspace], () => {
       for (const w of this.data.workspaces) w.focused = w.id === workspace;
@@ -1472,7 +1511,7 @@ export class MockBackend implements Backend {
 export const MOCK_TOOLS = [
   "team_status", "task_list", "task_get", "task_add", "task_cancel", "task_retry", "agent_add", "agent_stop",
   "agent_restart", "agent_prompt", "review_approve", "review_reject", "review_list", "workspace_list", "tab_list",
-  "pane_list", "pane_read", "pane_send", "pane_keys", "pane_zoom", "pane_focus", "tab_focus", "workspace_focus",
+  "pane_list", "pane_read", "pane_send", "pane_keys", "pane_zoom", "pane_focus", "pane_split", "pane_close", "tab_create", "tab_focus", "workspace_focus",
   "layout_apply", "layout_get", "split_resize", "tab_rename", "tab_move", "mark_seen", "files_read", "files_list",
   "grep", "diff", "git_status", "git_log", "git_branches", "git_diff", "git_stage", "git_unstage", "git_commit",
   "git_branch_switch", "host_info", "session_list", "session_create", "session_rename", "session_kill",

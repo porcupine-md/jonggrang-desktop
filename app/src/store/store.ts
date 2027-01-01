@@ -16,7 +16,7 @@ import type { Backend } from "./backend";
 import { createAgentModel, type AgentModelOptions } from "./agentModel";
 import { applyDelta, deltaOf } from "./delta";
 import { handled } from "./promise";
-import { findProject, isProjectAmbiguous, liveAgents, qualifyPane, type ProjectTeam } from "./scope";
+import { findProject, isProjectAmbiguous, liveAgents, projectOfPane, qualifyPane, type ProjectTeam } from "./scope";
 import type {
   AgentAddInput,
   AgentFeatures,
@@ -1227,6 +1227,52 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     }
   }
 
+  /** The open project's panes (board panes left out), focused first: where a new shell splits from. */
+  function openProjectPanes(): Pane[] {
+    const open = openProject();
+    const name = currentProject();
+    const mine = panes().filter((p) => {
+      if (p.kind === "board") return false;
+      if (open) return projectOfPane(projects(), p, session())?.path === open.path;
+      return !!name && (p.agent?.project === name || p.project === name);
+    });
+    return [...mine.filter((p) => p.focused), ...mine.filter((p) => !p.focused)];
+  }
+  /** The pane id a pane_split / tab_create reply names, keyed as the store keys panes. */
+  function newPaneOf(reply: unknown, from: string | null): string | null {
+    const r = (reply ?? {}) as Record<string, unknown>;
+    const raw = [r.qualified_id, r.pane, r.new_pane, r.id].find((x): x is string => typeof x === "string" && x.length > 0);
+    if (!raw) return null;
+    // A bare id from a split lives in the source pane's session; from tab_create, in the own one.
+    const src = from?.includes("/") ? from.slice(0, from.indexOf("/")) : null;
+    return src ? qualifyPane(raw, src) : qid(raw);
+  }
+  /**
+   * "New shell": a plain shell in the open project's candi space, cwd = the project root.
+   * pane_split from one of the project's panes (it names the project's session); tab_create
+   * (label "shell") only when the project has no pane here: it takes no project or session and
+   * lands in the operator's own session. Resolves with the new pane's id (null when the reply
+   * names none) after the pane list is re-read.
+   */
+  async function newShell(): Promise<string | null> {
+    const root = openProject()?.path ?? currentRoot() ?? scopeOf(currentProject());
+    const cwd = root && isPath(root) ? root : undefined;
+    const from = supports("pane_split") ? (openProjectPanes()[0]?.id ?? null) : null;
+    const reply = await act("newShell", () => (from ? backend.paneSplit(from, cwd) : backend.tabCreate("shell", cwd)));
+    const id = newPaneOf(reply, from);
+    await refreshPanes().catch(background);
+    return id;
+  }
+  /** Close shell: pane_close (the caller confirms first), then drops it from the pane list. */
+  async function paneClose(pane: string): Promise<void> {
+    await act(`paneClose:${pane}`, () => backend.paneClose(pane));
+    batch(() => {
+      panes.set(panes().filter((p) => p.id !== pane));
+      unread.set(unread().filter((id) => id !== pane));
+    });
+    refreshPanes().catch(background);
+  }
+
   const store = {
     backend,
     // signals (read: call; screens should not set them directly)
@@ -1583,6 +1629,10 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     paneKeys: (p: string, keys: string[]) => act(`paneKeys:${p}`, () => backend.paneKeys(p, keys)),
     paneZoom: (p: string, m?: ZoomMode) => act(`paneZoom:${p}`, () => backend.paneZoom(p, m)),
     paneFocus: (p: string) => act(`paneFocus:${p}`, () => backend.paneFocus(p)),
+    /** A plain shell in the open project (pane_split, else tab_create "shell"); resolves with its pane id. */
+    newShell,
+    /** pane_close, then the pane leaves the list (confirm first: it ends the shell). */
+    paneClose,
     tabFocus: (t: string) => act(`tabFocus:${t}`, () => backend.tabFocus(t)),
     workspaceFocus: (w: string) => act(`workspaceFocus:${w}`, () => backend.workspaceFocus(w)),
     layoutApply: (tab: string, preset?: LayoutPreset, boardAt?: BoardPlacement) =>

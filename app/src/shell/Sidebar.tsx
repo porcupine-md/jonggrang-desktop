@@ -15,7 +15,7 @@ import { effect, Scroll, signal, Storage, Text, untracked, View, type JSX } from
 import { Button as BaseButton } from "nsh/base";
 import { liveAgents, type AgentState, type AgentView, type Machine, type Store } from "../store";
 import { itemKey, type NavItem, type OpenMode, type ShellApi } from "../screens";
-import { ItemContextMenu } from "../screens/overlays";
+import { canNewShell, ItemContextMenu, newShellLabel, openNewShell } from "../screens/overlays";
 import { ConfirmDialog, type ConfirmSpec, HarnessIcon, Icon, type IconName, IconButton, Label, LetterAvatar, Pill, ProjectRow, SidebarRow, V3_RADIUS, type V3Tone } from "../ui";
 import { CountBadge } from "./CountBadge";
 import { SHORTCUTS, shortcutLabel } from "./menu";
@@ -588,13 +588,27 @@ export function Sidebar(props: SidebarProps) {
                   )
                 }
               </Each>
-              <If when={shellPanes(store).length > 0}>
-                <SidebarRow
-                  testID="side-shells"
-                  label={`Shells (${shellPanes(store).length})`}
-                  leading={<NavIcon icon={shellsOpen() ? "chevron-down" : "chevron"} />}
-                  onPress={() => shellsOpen.set(!shellsOpen())}
-                />
+              <If when={shellPanes(store).length > 0 || canNewShell(store)}>
+                <View class="flex-row items-center">
+                  <View class="flex-1">
+                    <SidebarRow
+                      testID="side-shells"
+                      label={`Shells (${shellPanes(store).length})`}
+                      leading={<NavIcon icon={shellsOpen() ? "chevron-down" : "chevron"} />}
+                      onPress={() => shellsOpen.set(!shellsOpen())}
+                    />
+                  </View>
+                  <If when={canNewShell(store)}>
+                    <IconButton
+                      testID="side-new-shell"
+                      icon="plus"
+                      tone="muted"
+                      size="sm"
+                      label={newShellLabel(store)}
+                      onPress={() => void openNewShell({ store, shell: { ...props.shell, open: (item, mode) => props.open(item, mode) } })}
+                    />
+                  </If>
+                </View>
                 <If when={shellsOpen()}>
                   <Each of={shellPanes(store)}>
                     {(s) =>

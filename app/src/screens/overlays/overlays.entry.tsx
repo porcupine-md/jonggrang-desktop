@@ -16,7 +16,8 @@ const mock = new MockBackend(v4Data());
 const store = setStore(mock, FAST);
 void store.connect("devbox", "app").catch(() => {});
 const calls = signal("");
-setInterval(() => calls.set(mock.calls.filter(([m]) => m === "reviewApprove").map(([m, a]) => `${m}(${JSON.stringify(a)})`).join("\n")), 20);
+const RECORDED = ["reviewApprove", "paneSplit", "tabCreate", "paneClose"];
+setInterval(() => calls.set(mock.calls.filter(([m]) => RECORDED.includes(m)).map(([m, a]) => `${m}(${JSON.stringify(a)})`).join("\n")), 20);
 
 const log = signal<string[]>([]);
 const record = (s: string) => log.set([...log(), s]);
@@ -51,6 +52,11 @@ const menu = (): MenuItem[] => [
 ];
 
 const worker1: NavItem = { kind: "agent", name: "worker-1", pane: "w1:p2", project: "app", machine: "devbox" };
+/** The newest plain shell pane (New shell adds one): its row has the shell context menu. */
+const shellItem = (): (NavItem & { kind: "agent" }) | null => {
+  const p = store.panes().filter((x) => x.kind === "shell").at(-1);
+  return p ? { kind: "agent", name: p.title ?? p.id, pane: p.id, project: "app", machine: "devbox" } : null;
+};
 
 mount(() => (
   <Window id="main">
@@ -68,6 +74,13 @@ mount(() => (
             <Text class="text-foreground">worker-1</Text>
           </View>
         </ItemContextMenu>
+        <If when={shellItem()}>
+          <ItemContextMenu testID="shell-menu" store={store} shell={shell} item={shellItem()!}>
+            <View testID="row-shell" class="h-8 justify-center px-2">
+              <Text class="text-foreground">{shellItem()!.name}</Text>
+            </View>
+          </ItemContextMenu>
+        </If>
         <Text testID="agents" class="text-foreground">{store.agents().map((a) => a.name).join(",")}</Text>
         <Text testID="log" class="text-foreground">{log().join("\n")}</Text>
         <Text testID="calls" class="text-foreground">{calls()}</Text>

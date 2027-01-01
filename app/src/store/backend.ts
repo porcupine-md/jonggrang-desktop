@@ -52,6 +52,9 @@ import type {
   ZoomMode,
 } from "./types";
 
+/** Where `pane_split` puts the new shell (the host's default: right). */
+export type SplitDirection = "right" | "down";
+
 /** Everything the store asks of a host. Errors reject with a readable message. */
 export interface Backend {
   readonly kind: "native" | "mock";
@@ -129,6 +132,14 @@ export interface Backend {
   paneKeys(pane: string, keys: string[]): Promise<unknown>;
   paneZoom(pane: string, mode?: ZoomMode): Promise<unknown>;
   paneFocus(pane: string): Promise<unknown>;
+  /** `pane_split` (0.51): a new shell beside `pane` in `cwd` (`direction` right by default); the
+   * reply names the new pane. A bare id means the pane in the open project's session. */
+  paneSplit(pane: string, cwd?: string, direction?: SplitDirection): Promise<unknown>;
+  /** `tab_create`: a tab with one shell in `cwd`. No project or session argument: it lands in the
+   * operator's own session (prefer paneSplit from a pane of the open project). */
+  tabCreate(label?: string, cwd?: string, workspace?: string, focus?: boolean): Promise<unknown>;
+  /** `pane_close`. */
+  paneClose(pane: string): Promise<unknown>;
   tabFocus(tab: string): Promise<unknown>;
   workspaceFocus(workspace: string): Promise<unknown>;
   layoutApply(tab: string, preset?: LayoutPreset, board?: BoardPlacement): Promise<unknown>;
@@ -378,6 +389,9 @@ export function nativeBackend(): Backend {
     paneKeys: async (p, k) => parse(await Jg.paneKeys(p, k)),
     paneZoom: async (p, m) => parse(await Jg.paneZoom(p, opt(m))),
     paneFocus: async (p) => parse(await Jg.paneFocus(p)),
+    paneSplit: async (p, c, d) => parse(await Jg.paneSplit(p, opt(c), opt(d))),
+    tabCreate: async (l, c, w, f) => parse(await Jg.tabCreate(opt(l), opt(c), opt(w), opt(f))),
+    paneClose: async (p) => parse(await Jg.paneClose(p)),
     tabFocus: async (t) => parse(await Jg.tabFocus(t)),
     workspaceFocus: async (w) => parse(await Jg.workspaceFocus(w)),
     layoutApply: async (t, p, b) => parse(await Jg.layoutApply(t, opt(p), opt(b))),

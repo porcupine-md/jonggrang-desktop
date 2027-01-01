@@ -4,13 +4,46 @@
 import { Clipboard } from "nsh";
 import { AlertDialog } from "nsh/base";
 import type { Store } from "../../store";
-import type { MenuEntry } from "../../ui";
+import type { ConfirmSpec, MenuEntry } from "../../ui";
 import type { NavItem, ShellApi } from "../types";
 import { projectName } from "./status";
 
 export interface MenuContext {
   store: Store;
   shell: ShellApi;
+  /** Shows a ConfirmDialog (Close shell). Omitted: that entry is left out. */
+  confirm?: (spec: ConfirmSpec) => void;
+}
+
+/** The palette and sidebar "New shell" label: names the machine the shell opens on. */
+export const newShellLabel = (store: Store): string => `New shell on ${store.conn().machine ?? "this machine"}`;
+
+/** Whether "New shell" can run: connected, the device may act, the host has pane_split or tab_create. */
+export const canNewShell = (store: Store): boolean =>
+  store.online() && store.canAct() && (store.supports("pane_split") || store.supports("tab_create"));
+
+/**
+ * "New shell": a plain shell in the open project's candi space (store.newShell), then opens its
+ * pane like a shell row (terminal-tty shows a non-agent pane as a framed terminal). Errors land in
+ * store.lastError.
+ */
+export async function openNewShell(ctx: MenuContext): Promise<void> {
+  const { store, shell } = ctx;
+  const pane = await store.newShell().catch(() => null);
+  if (!pane) return;
+  const name = store.panes().find((p) => p.id === pane)?.title || "shell";
+  shell.open({ kind: "agent", name, pane, project: projectName(store), machine: store.conn().machine }, "pin");
+}
+
+/** The Close shell confirm: pane_close; a refusal stays in the dialog. */
+export function closeShellSpec(store: Store, item: NavItem & { kind: "agent" }): ConfirmSpec {
+  return {
+    title: `Close ${item.name}?`,
+    message: "Closes the shell pane on the host and ends what runs in it.",
+    confirmLabel: "Close shell",
+    destructive: true,
+    run: () => store.paneClose(item.pane!),
+  };
 }
 
 const sep = (e: MenuEntry): MenuEntry => ({ ...e, separator: true });
@@ -33,6 +66,7 @@ export function menuEntries(ctx: MenuContext, item: NavItem): MenuEntry[] {
           { id: "open", label: "Open" },
           { id: "split", label: "Open as Split" },
           ...(item.pane ? [sep({ id: "copy-pane", label: "Copy Pane ID" })] : []),
+          ...(item.pane && act && ctx.confirm && store.supports("pane_close") ? [sep({ id: "close-shell", label: "Close Shell…", destructive: true })] : []),
         ];
       }
       const task = agentTask(store, item.name);
@@ -111,6 +145,10 @@ export async function runMenu(ctx: MenuContext, item: NavItem, id: string): Prom
     case "copy-pane":
       if (item.kind === "agent" && item.pane) await quiet(Clipboard.writeText(item.pane));
       return;
+  }
+  if (item.kind === "agent" && id === "close-shell") {
+    if (item.pane) ctx.confirm?.(closeShellSpec(store, item));
+    return;
   }
   if (item.kind === "agent") {
     const task = agentTask(store, item.name);

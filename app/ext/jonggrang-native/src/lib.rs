@@ -17,8 +17,8 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use jg_bridge::api::{
-    AgentAddArgs, LayoutApplyArgs, PaneFocusArgs, PaneZoomArgs, ReportArgs, TabFocusArgs,
-    TaskAddArgs, WorkspaceFocusArgs,
+    AgentAddArgs, LayoutApplyArgs, PaneCloseArgs, PaneFocusArgs, PaneSplitArgs, PaneZoomArgs,
+    ReportArgs, TabCreateArgs, TabFocusArgs, TaskAddArgs, WorkspaceFocusArgs,
 };
 use jg_bridge::{Bridge, ConnState, ConnectOptions, Connection, EventFilter, Remote};
 use nsh_core::prelude::*;
@@ -741,6 +741,35 @@ impl Jg {
         json_call(move |r| async move { r.run(PaneFocusArgs::new(pane)).await }).await
     }
 
+    /// `pane_split` (0.51): a new shell beside `pane`, in `cwd`; `direction`
+    /// `right` (default) or `down`. A bare pane id means the pane in the open
+    /// project's candi session (the project slot is filled). JSON: the new
+    /// pane (`{pane, ...}`).
+    pub async fn pane_split(pane: String, cwd: Option<String>, direction: Option<String>) -> Result<String, String> {
+        let a: PaneSplitArgs = args(compact(json!({"pane": pane, "cwd": cwd, "direction": direction})))?;
+        json_call(move |r| async move { r.run(a).await }).await
+    }
+
+    /// `tab_create`: a new tab with one shell pane in `cwd`. It takes no
+    /// project or session: it lands in the operator's own session, so prefer
+    /// `pane_split` from a pane of the open project. JSON: `{tab, pane, ...}`.
+    pub async fn tab_create(
+        label: Option<String>,
+        cwd: Option<String>,
+        workspace: Option<String>,
+        focus: Option<bool>,
+    ) -> Result<String, String> {
+        let a: TabCreateArgs =
+            args(compact(json!({"label": label, "cwd": cwd, "workspace": workspace, "focus": focus})))?;
+        json_call(move |r| async move { r.run(a).await }).await
+    }
+
+    /// `pane_close`: closes `pane` (control mode may ask the user to confirm
+    /// on the host for a shell pane).
+    pub async fn pane_close(pane: String) -> Result<String, String> {
+        json_call(move |r| async move { r.run(PaneCloseArgs::new(pane)).await }).await
+    }
+
     /// `tab_focus`.
     pub async fn tab_focus(tab: String) -> Result<String, String> {
         json_call(move |r| async move { r.run(TabFocusArgs::new(tab)).await }).await
@@ -1444,7 +1473,10 @@ mod tests {
         let board: Value = serde_json::from_str(&block(Jg::team_status()).unwrap()).unwrap();
         assert_eq!(board["tasks"][0]["id"], "t1");
         assert_eq!(mock.calls_of("team_status")[0]["project"], "app");
-        mock.reply_json("team_status", json!({"project": "/q", "tasks": [], "agents": []}));
+        mock.reply_json(
+            "team_status",
+            json!({"project": "/q", "tasks": [], "agents": [{"id": "a1", "name": "lead", "pane": "ign/w1:p1"}]}),
+        );
         block(Jg::team_status_of("other".into())).unwrap();
         assert_eq!(mock.calls_of("team_status")[1]["project"], "other");
 
@@ -1493,8 +1525,11 @@ mod tests {
         assert_eq!(page["events"][0]["kind"], "assistant");
         assert_eq!(mock.calls_of("agent_transcript")[0]["after"], "8.0");
         assert_eq!(mock.calls_of("agent_transcript")[0]["project"], "app");
-        mock.reply_json("agent_interrupt", json!({"agent": "a1"}));
+        // 0.51 (pane_sessions): interrupt is esc into the agent's pane from the project's board.
+        // (The last queued team_status reply, "/q", repeats: its lead has a pane.)
+        mock.reply("pane_keys", "(ok)");
         block(Jg::agent_interrupt("lead".into(), None)).unwrap();
+        assert_eq!(mock.calls_of("pane_keys").last().unwrap()["keys"], json!(["esc"]));
         mock.reply_json("harness_status", json!({"harnesses": [{"harness": "pi", "logged_in": "unknown"}]}));
         let hs: Value = serde_json::from_str(&block(Jg::harness_status()).unwrap()).unwrap();
         assert_eq!(hs["harnesses"][0]["logged_in"], "unknown");
@@ -1505,6 +1540,20 @@ mod tests {
         block(Jg::pane_zoom("w1:p1".into(), Some("on".into()))).unwrap();
         assert_eq!(mock.calls_of("pane_zoom")[0]["mode"], "on");
         assert!(block(Jg::pane_zoom("w1:p1".into(), Some("sideways".into()))).is_err());
+
+        // New shell: pane_split names the open project; tab_create takes none; pane_close.
+        mock.reply_json("pane_split", json!({"pane": "w1:p9"}))
+            .reply_json("tab_create", json!({"tab": "w1:t3", "pane": "w1:p10"}))
+            .reply_json("pane_close", json!({"closed": "w1:p9"}));
+        let sp: Value =
+            serde_json::from_str(&block(Jg::pane_split("w1:p1".into(), Some("/p".into()), None)).unwrap()).unwrap();
+        assert_eq!(sp["pane"], "w1:p9");
+        assert_eq!(mock.calls_of("pane_split")[0], json!({"pane": "w1:p1", "cwd": "/p", "project": "app"}));
+        assert!(block(Jg::pane_split("w1:p1".into(), None, Some("diagonal".into()))).is_err());
+        block(Jg::tab_create(Some("shell".into()), Some("/p".into()), None, Some(true))).unwrap();
+        assert_eq!(mock.calls_of("tab_create")[0], json!({"label": "shell", "cwd": "/p", "focus": true}));
+        block(Jg::pane_close("w1:p9".into())).unwrap();
+        assert_eq!(mock.calls_of("pane_close")[0], json!({"pane": "w1:p9", "project": "app"}));
 
         let b: Value = serde_json::from_str(
             &block(Jg::next_events(Some("c1".into()), Some(vec!["task".into()]), Some(5))).unwrap(),

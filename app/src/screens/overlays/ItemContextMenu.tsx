@@ -5,10 +5,10 @@
 // children are the menu on desktops (ui's ContextMenu passes only `items`).
 // v3: radius 6 on raised, no border or shadow, Inter rows, hover surface1 (no
 // blue fill), destructive in tone-red.
-import { Text, type JSX } from "nsh";
+import { signal, Text, type JSX } from "nsh";
 import { ContextMenu, MenuItem, MenuSeparator, type MenuButtonItem } from "nsh/base";
 import type { Store } from "../../store";
-import type { MenuEntry } from "../../ui";
+import { ConfirmDialog, type ConfirmSpec, type MenuEntry } from "../../ui";
 import { itemLabel, type NavItem, type ShellApi } from "../types";
 import { menuEntries, runMenu } from "./menus";
 
@@ -24,9 +24,13 @@ const toButtonItems = (list: MenuEntry[]): MenuButtonItem[] =>
   list.map((m) => ({ id: m.id, label: m.label, destructive: m.destructive, disabled: m.disabled }));
 
 export function ItemContextMenu(props: ItemContextMenuProps) {
-  const entries = () => menuEntries(props, props.item);
-  const choose = (id: string) => void runMenu(props, props.item, id);
+  /** Close Shell's confirm (pane_close ends the shell). */
+  const dialog = signal<ConfirmSpec | null>(null);
+  const ctx = { store: props.store, shell: props.shell, confirm: (spec: ConfirmSpec) => dialog.set(spec) };
+  const entries = () => menuEntries(ctx, props.item);
+  const choose = (id: string) => void runMenu(ctx, props.item, id);
   return (
+    <>
     <ContextMenu
       testID={props.testID}
       title={itemLabel(props.item)}
@@ -59,5 +63,10 @@ export function ItemContextMenu(props: ItemContextMenuProps) {
         )}
       </Each>
     </ContextMenu>
+    {/* Only while open: every sidebar row has a menu, so no closed dialog per row. */}
+    <If when={dialog()}>
+      <ConfirmDialog testID={props.testID ? `${props.testID}-confirm` : "ctx-confirm"} spec={dialog()} onClose={() => dialog.set(null)} />
+    </If>
+    </>
   );
 }
