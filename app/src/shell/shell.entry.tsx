@@ -22,6 +22,16 @@ const hooks: Record<string, () => void> = {
   // Connect only: the desktop stays on First run until a project is entered.
   "hook-connect-only": () => void store.connect("devbox").catch(() => {}),
   "hook-disconnect": () => store.disconnect(),
+  // The open project's team_status starts failing (three reads: the stale banner), then answers again.
+  "hook-team-fail": () => {
+    backend.failures.teamStatus = "internal: team_status failed: db locked";
+    void (async () => {
+      for (let i = 0; i < 3; i++) await store.refreshTeam().catch(() => {});
+    })();
+  },
+  "hook-team-ok": () => {
+    delete backend.failures.teamStatus;
+  },
   // Opens host tab w1:t1 as a host split (the v4 shell has no host tab chips; nav.openHost).
   "hook-open-host": () => {
     const t = store.tabs().find((x) => x.id === "w1:t1");

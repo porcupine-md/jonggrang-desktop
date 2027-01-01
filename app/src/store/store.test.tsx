@@ -7,6 +7,7 @@ import { expect, test } from "nsh/test";
 import { diffText, nativePaneStream, nativePair, type PaneWatchApi, type PairApi } from "./backend";
 import { applyDelta } from "./delta";
 import { TwoSessionHost } from "./realHost";
+import { shortReason } from "./store";
 import { createStore, EVENT_KINDS, findProject, isPairCancelled, isProjectAmbiguous, MockBackend, projectOfPane, projectWorkspace, realHostBackend, mockData, kindOf, type PendingConfirm, type AgentSummary, type AgentUsage, type Board, type JgEvent, type PaneStreamEvent } from "./index";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 20, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 20 };
@@ -207,6 +208,57 @@ test("background failures are a quiet status, never lastError; project_ambiguous
   await expect(store.paneFocus("w9:p9")).rejects.toThrow("no pane");
   expect(store.lastError()).toContain("no pane");
   store.stop();
+});
+
+test("the open project's failing refresh sets refreshStale after N in a row; a success clears it; Retry reads again", async () => {
+  const mock = new MockBackend();
+  const store = createStore(mock, { ...FAST, staleAfterFailures: 3, staleAfterMs: 60000, staleRetryMs: 60000 });
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", "app");
+  await until(() => store.online() && store.board() !== null);
+  expect(store.refreshStale()).toBe(null);
+  mock.failures.teamStatus = "internal: team_status failed\nsecond line";
+  await expect(store.refreshTeam()).rejects.toThrow("team_status failed");
+  await expect(store.refreshTeam()).rejects.toThrow();
+  // Two failures: still quiet (the board keeps its last data).
+  expect(store.refreshStale()).toBe(null);
+  expect(store.tasks().length).toBeGreaterThan(0);
+  await expect(store.refreshTeam()).rejects.toThrow();
+  expect(store.refreshStale()).toMatchObject({ project: "app", reason: "team_status failed", count: 3 });
+  expect(store.lastError()).toBe(null);
+  // Retry while it still fails keeps the banner; once team_status answers it clears.
+  await store.retryRefresh();
+  expect(store.refreshStale()!.count).toBe(4);
+  delete mock.failures.teamStatus;
+  await store.retryRefresh();
+  expect(store.refreshStale()).toBe(null);
+  store.stop();
+});
+
+test("refreshStale shows after staleAfterMs of failures, and the store reads team_status again by itself", async () => {
+  const mock = new MockBackend();
+  const store = createStore(mock, { ...FAST, staleAfterFailures: 99, staleAfterMs: 80, staleRetryMs: 30 });
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", "app");
+  await until(() => store.online() && store.board() !== null);
+  mock.failures.teamStatus = "team_status timed out";
+  const before = mock.callsOf("teamStatus").length;
+  await expect(store.refreshTeam()).rejects.toThrow();
+  expect(store.refreshStale()).toBe(null);
+  await until(() => store.refreshStale() !== null);
+  expect(mock.callsOf("teamStatus").length).toBeGreaterThan(before + 1);
+  // The retry loop clears it by itself once the host answers.
+  delete mock.failures.teamStatus;
+  await until(() => store.refreshStale() === null);
+  store.stop();
+});
+
+test("shortReason: first line, no code prefix, capped", () => {
+  expect(shortReason("internal: boom\nstack")).toBe("boom");
+  expect(shortReason("x".repeat(100)).length).toBe(80);
+  expect(shortReason("")).toBe("unknown error");
 });
 
 test("disconnect clears host state; pairing adds a machine", async () => {

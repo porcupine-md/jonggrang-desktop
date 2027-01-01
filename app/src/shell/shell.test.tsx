@@ -9,6 +9,7 @@ import { stackMotion, TOAST_GAP, TOAST_H, ERROR_TOAST_H } from "./Toasts";
 import { backgroundLine } from "../screens/machines/MachinesScreen";
 import { activityTone, KNOWN_SPACES_KEY, shortPath, SIDEBAR_WIDTH, sortAgentViews } from "./Sidebar";
 import { LAST_OPENED_KEY, parseLastOpened } from "./lastOpened";
+import { keyFallbacks, needsKeyFallback } from "./menu";
 
 const ENTRY = "./shell.entry.tsx";
 
@@ -181,6 +182,67 @@ test("desktop: keyboard shortcuts sheet from the shortcut and the palette", asyn
   // ⌘/ toggles it.
   await app.keyboard.press("ctrl+shift+/");
   await app.waitFor("id:shortcuts-list", { state: "gone" });
+});
+
+test("Linux key fallbacks: shifted punctuation gets a keymap binding beside the menu accelerator; macOS none", () => {
+  expect(needsKeyFallback("ctrl+shift+/", false)).toBe(true);
+  expect(needsKeyFallback("ctrl+shift+3", false)).toBe(true);
+  expect(needsKeyFallback("ctrl+shift+plus", false)).toBe(true);
+  expect(needsKeyFallback("ctrl+shift+b", false)).toBe(false);
+  expect(needsKeyFallback("ctrl+/", false)).toBe(false);
+  expect(needsKeyFallback("ctrl+\\", false)).toBe(false);
+  expect(needsKeyFallback("ctrl+shift+tab", false)).toBe(false);
+  expect(needsKeyFallback("mod+shift+/", true)).toBe(false);
+  let opened = 0;
+  let split = 0;
+  let disabled = true;
+  const menu = () => [
+    { label: "View", submenu: [{ label: "Split", shortcut: "ctrl+shift+/", disabled, onSelect: () => (split += 1) }] },
+    { label: "Help", submenu: [{ label: "Keyboard Shortcuts", shortcut: "ctrl+shift+/", onSelect: () => (opened += 1) }] },
+  ];
+  const linux = keyFallbacks(menu, { shortcuts: () => (opened += 10) }, false);
+  expect(Object.keys(linux).sort()).toEqual(["ctrl+shift+/", "mod+/"]);
+  // The first enabled item with the shortcut, looked up when the key is pressed.
+  linux["ctrl+shift+/"]();
+  expect([opened, split]).toEqual([1, 0]);
+  disabled = false;
+  linux["ctrl+shift+/"]();
+  expect([opened, split]).toEqual([1, 1]);
+  linux["mod+/"]();
+  expect(opened).toBe(11);
+  expect(Object.keys(keyFallbacks(menu, { shortcuts: () => {} }, true))).toEqual([]);
+});
+
+test("desktop: Ctrl+/ also opens the shortcut sheet; Ctrl+\\ splits (the palette picks the agent)", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.keyboard.press("ctrl+/");
+  await app.waitFor("id:shortcuts-list");
+  expect(app.texts("id:shortcut-split").join(" ")).toMatch(/(Ctrl\+|⌘)\\/);
+  await app.keyboard.press("ctrl+/");
+  await app.waitFor("id:shortcuts-list", { state: "gone" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  await app.press("id:side-agent-worker-1");
+  await app.keyboard.press("ctrl+\\");
+  await app.waitFor("id:goto");
+});
+
+test("desktop: the open project's failing refresh shows a stale banner over greyed data; it clears on success", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  expect(app.shows("id:stale-banner")).toBe(false);
+  await app.press("id:hook-team-fail");
+  await app.waitFor("id:stale-banner");
+  expect(app.texts("id:stale-banner-label").join(" ")).toContain("Can't refresh app: team_status failed: db locked");
+  expect(app.viewStyle("id:desktop-content")?.opacity).toBeLessThan(1);
+  // Retry while it still fails keeps it; once team_status answers, Retry clears it.
+  await app.press("id:stale-retry");
+  expect(app.shows("id:stale-banner")).toBe(true);
+  await app.press("id:hook-team-ok");
+  await app.press("id:stale-retry");
+  await app.waitFor("id:stale-banner", { state: "gone" });
+  expect(app.viewStyle("id:desktop-content")?.opacity ?? 1).toBe(1);
 });
 
 test("desktop: right-click a sidebar agent row opens its context menu", async () => {

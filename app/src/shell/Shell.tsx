@@ -1,7 +1,7 @@
 // The navigation shell: picks the layout from the window width (§2) and
 // wires navigation, the application menu (shortcuts), the palette and the
 // inspector. Desktop >= 1024, tablet 640-1023, mobile < 640.
-import { computed, effect, signal, untracked, View, windowSize } from "nsh";
+import { computed, effect, keymap as keys, signal, untracked, View, windowSize } from "nsh";
 import { currentWindow, Menu, type WindowRef } from "nsh/desktop";
 import type { Store } from "../store";
 import { itemKey, Overlays, type NavItem, type OpenMode } from "../screens";
@@ -16,7 +16,7 @@ import { loadLastOpened, saveLastOpened } from "./lastOpened";
 import { setInboxTaskOpener } from "../screens/inbox";
 import { DesktopBody, MainArea, OverlayPanel, selectedKey, ShellToolbar, StatusBar } from "./Desktop";
 import { InspectorPanel } from "./InspectorPanel";
-import { buildMenu, isMac, keymap, requestComposerFocus, SHORTCUTS, type MenuCommands } from "./menu";
+import { buildMenu, isMac, keyFallbacks, keymap, requestComposerFocus, SHORTCUTS, type MenuCommands } from "./menu";
 import { createMobileNav, MobileShell } from "./Mobile";
 import { createNav, type Nav } from "./nav";
 import { knownSpaces, Sidebar, sortAgentViews } from "./Sidebar";
@@ -335,6 +335,13 @@ export function Shell(props: ShellProps) {
     }
   });
   const popupMenu = () => void Menu.popup(buildMenu(cmds())).catch(() => {});
+  // Linux: menu shortcuts GTK's accelerators miss (Ctrl+Shift+/), and the sheet's Ctrl+/ alias.
+  // Bound while the shell renders, so they go away with it.
+  try {
+    keys.bind(keyFallbacks(() => buildMenu(cmds()), { shortcuts: () => overlays.openShortcuts() }), { when: "always" });
+  } catch {
+    // No keyboard shortcuts on this platform: the menu (or nothing) covers them.
+  }
 
   const paletteCommands = (): PaletteCommand[] => [
     { id: "connect-another", label: "Connect Another Machine…", run: connectAnother },

@@ -38,7 +38,59 @@ export const SHORTCUTS = {
   nextSplit: () => k("mod+alt+right", "ctrl+alt+right"),
   prevSplit: () => k("mod+alt+left", "ctrl+alt+left"),
   shortcuts: () => k("mod+/", "ctrl+shift+/"),
+  /** Also opens the sheet: ⌘/ on macOS (the same key), Ctrl+/ on Linux. */
+  shortcutsAlt: () => "mod+/",
+  /** Split with another agent (the palette picks it): ⌘\\ / Ctrl+\\. */
+  split: () => "mod+\\",
 };
+
+/** Keys that type a symbol with Shift on the US layout (`shift+/` is `?`). */
+const SHIFTED_SYMBOL = /^([0-9]|[/\\[\],.;'`=-]|plus|minus)$/;
+
+/**
+ * Whether a menu shortcut needs a keymap binding beside its menu accelerator on this platform.
+ * GTK never matches a menu accelerator whose key is Shift plus a punctuation mark or digit
+ * (X11 reports Shift+/ as the keysym `question`, not `slash`): under Xvfb Ctrl+Shift+/ never
+ * chose Keyboard Shortcuts while Ctrl+/ and Ctrl+K did. macOS menus match them.
+ */
+export function needsKeyFallback(shortcut: string, mac = isMac()): boolean {
+  if (mac) return false;
+  const parts = shortcut.toLowerCase().split("+");
+  const key = parts[parts.length - 1] === "" ? "plus" : parts[parts.length - 1];
+  return parts.slice(0, -1).includes("shift") && SHIFTED_SYMBOL.test(key);
+}
+
+/** Every enabled-or-not menu item with a shortcut, flattened (submenus included). */
+function menuShortcuts(items: MenuItem[]): { shortcut: string; item: MenuItem & { onSelect?: () => void; disabled?: boolean } }[] {
+  const out: { shortcut: string; item: MenuItem & { onSelect?: () => void; disabled?: boolean } }[] = [];
+  for (const it of items) {
+    if (!it || "type" in it) continue;
+    const sub = (it as { submenu?: MenuItem[] }).submenu;
+    if (sub) out.push(...menuShortcuts(sub.filter(Boolean) as MenuItem[]));
+    const sc = (it as { shortcut?: string }).shortcut;
+    if (sc) out.push({ shortcut: sc, item: it });
+  }
+  return out;
+}
+
+/**
+ * The keymap bindings the shell adds beside the application menu (menu accelerators stay the
+ * primary binding, shown in the menu): each menu shortcut `needsKeyFallback` says GTK misses,
+ * choosing the same item (when enabled) through `menu()` at press time, plus the sheet's
+ * Ctrl+/ alias on Linux. Bind them with `{ when: "always" }`, as menu items choose.
+ */
+export function keyFallbacks(menu: () => MenuItem[], c: Pick<MenuCommands, "shortcuts">, mac = isMac()): Record<string, () => void> {
+  const out: Record<string, () => void> = {};
+  for (const { shortcut } of menuShortcuts(menu())) {
+    if (!needsKeyFallback(shortcut, mac)) continue;
+    out[shortcut] = () => {
+      const hit = menuShortcuts(menu()).find((x) => x.shortcut === shortcut && !x.item.disabled);
+      hit?.item.onSelect?.();
+    };
+  }
+  if (!mac) out[SHORTCUTS.shortcutsAlt()] = () => c.shortcuts();
+  return out;
+}
 
 /**
  * The §4 keyboard table (design/v4-SPEC.md), the one source for the ⌘/ shortcut sheet and the
@@ -75,7 +127,7 @@ export function keymap(): KeymapEntry[] {
     { id: "newline", group: "Agent", action: "New line", keys: [L("shift+enter")], bound: false },
     { id: "type-terminal", group: "Agent", action: "Type into the terminal", keys: [L("mod+enter")], bound: false },
     { id: "stop", group: "Agent", action: "Stop the agent", keys: [L("escape")], bound: false },
-    { id: "split", group: "Split", action: "Split with another agent", keys: [L("mod+\\")], bound: false },
+    { id: "split", group: "Split", action: "Split with another agent", keys: [L(S.split())], bound: true },
     { id: "move-focus", group: "Split", action: "Move focus", keys: [L(S.prevSplit()), L(S.nextSplit())], bound: true },
     { id: "allow-once", group: "Approvals", action: "Allow once", keys: ["1"], bound: false },
     { id: "allow-session", group: "Approvals", action: "Allow for session", keys: ["2"], bound: false },
@@ -197,6 +249,7 @@ export function buildMenu(c: MenuCommands): MenuItem[] {
         { type: "separator" },
         { label: "Split Right", shortcut: S.splitRight(), disabled: !c.canSplit(), onSelect: c.splitRight },
         { label: "Split Down", shortcut: S.splitDown(), disabled: !c.canSplit(), onSelect: c.splitDown },
+        { label: "Split with Agent…", shortcut: S.split(), disabled: !c.canSplit(), onSelect: c.splitRight },
         { label: "Close Split", shortcut: S.closeSplit(), disabled: !c.hasSplit(), onSelect: c.closeSplit },
         { type: "separator" },
         { role: "toggleFullScreen" },

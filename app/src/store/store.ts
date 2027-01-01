@@ -77,6 +77,12 @@ export interface StoreOptions {
   projectTeamsMinMs?: number;
   /** After moving to the open project's session, when to re-read projects if no reconnect was seen (ms). */
   switchCheckMs?: number;
+  /** The open project's team_status failures in a row before the stale banner shows. */
+  staleAfterFailures?: number;
+  /** Or: how long (ms) the open project's team_status has kept failing before it shows. */
+  staleAfterMs?: number;
+  /** While the open project's team_status fails, when to read it again (ms). */
+  staleRetryMs?: number;
   /** The v4 agent model's timings, parsers and notification hooks. */
   model?: AgentModelOptions;
   /** Storage key that keeps past agents' names across launches (null: memory only, as in tests). */
@@ -93,6 +99,9 @@ const DEFAULTS: Required<StoreOptions> = {
   eventBuffer: 200,
   projectTeamsMinMs: 10000,
   switchCheckMs: 1500,
+  staleAfterFailures: 3,
+  staleAfterMs: 15000,
+  staleRetryMs: 5000,
   model: {},
   agentNamesKey: null,
 };
@@ -196,6 +205,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   /** The last failure of background work (polling, snapshots, reads the user did not ask for):
    * a quiet status the Machines page shows, never a toast. */
   const backgroundError = signal<BackgroundError | null>(null);
+  /** The open project's team_status failing in a row (null after a success): feeds `refreshStale`. */
+  const teamFailure = signal<TeamFailure | null>(null);
   const loading = signal(false);
   // 0.48
   /** Tools the host lists for this device (empty until online, or on a host that cannot say). */
@@ -521,11 +532,15 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       [b, r] = await Promise.all([backend.teamStatus(), backend.reviews()]);
     } catch (e) {
       // No project open on a host with several: there is no board yet, which is not an error.
-      if (!isProjectAmbiguous(e)) throw e;
+      if (!isProjectAmbiguous(e)) {
+        teamFailed(project, e);
+        throw e;
+      }
       batch(() => {
         board.set(null);
         reviews.set([]);
         markLoaded(project);
+        teamRefreshed();
       });
       return;
     }
@@ -534,6 +549,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       reviews.set(r);
       markLoaded(project);
       learnFromBoard(project, b);
+      teamRefreshed();
     });
     if (ledgerFor !== project || ledgerStale) {
       ledgerStale = false;
@@ -543,6 +559,49 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     const open = taskDetail();
     if (open) taskDetail.set(await backend.task(open.id));
   }
+
+  let staleTimer: number | undefined;
+  let staleRetry: number | undefined;
+  /** The open project's team_status failed: count it, and read it again in a while (the board
+   * would stay stale until the next event otherwise). Background projects never come here. */
+  function teamFailed(project: string, e: unknown): void {
+    if (isUnsupported(e) || project !== projectKey(currentProject())) return;
+    const now = Date.now();
+    const prev = teamFailure();
+    const same = prev !== null && prev.project === project;
+    const since = same ? prev.since : now;
+    const count = same ? prev.count + 1 : 1;
+    const shown = count >= opt.staleAfterFailures || now - since >= opt.staleAfterMs;
+    teamFailure.set({ project, text: message(e), since, count, shown });
+    if (!shown && staleTimer === undefined) {
+      staleTimer = setTimeout(() => {
+        staleTimer = undefined;
+        const f = teamFailure();
+        if (f && f.project === project && f.since === since && !f.shown) teamFailure.set({ ...f, shown: true });
+      }, opt.staleAfterMs - (now - since));
+    }
+    if (staleRetry === undefined && online()) {
+      staleRetry = setTimeout(() => {
+        staleRetry = undefined;
+        const f = teamFailure();
+        if (f && f.project === projectKey(currentProject()) && online()) refreshTeam().catch(background);
+      }, opt.staleRetryMs);
+    }
+  }
+  function teamRefreshed(): void {
+    if (teamFailure() !== null) teamFailure.set(null);
+    clearTimeout(staleTimer);
+    clearTimeout(staleRetry);
+    staleTimer = undefined;
+    staleRetry = undefined;
+  }
+  /** What the stale banner shows: the open project's refresh keeps failing (online only: offline
+   * has the reconnect banner). */
+  const refreshStale = computed((): RefreshStale | null => {
+    const f = teamFailure();
+    if (!f || !f.shown || !online() || f.project !== projectKey(currentProject())) return null;
+    return { project: currentProject() ?? "", reason: shortReason(f.text), since: f.since, count: f.count };
+  });
 
   /** Whether the host lists `tool` (assume yes before the list arrives or when it cannot say). */
   function supports(tool: string): boolean {
@@ -1112,6 +1171,12 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     /** The last background failure (polling, snapshots, other projects' reads): shown quietly on
      * the Machines page, never as a toast. Null when none since connect. */
     backgroundError,
+    /** The open project's refresh (team_status) keeps failing: N in a row or for longer than
+     * `staleAfterMs`, while online. The desktop shows "Can't refresh <project>: <reason> · Retry"
+     * over the greyed last data; null again after the next success. Background projects never set it. */
+    refreshStale,
+    /** Reads the open project's team again now (the stale banner's Retry). */
+    retryRefresh: (): Promise<void> => refreshTeam().catch(background),
     loading,
     tools,
     grant,
@@ -1192,6 +1257,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       paneTimer = undefined;
       teamTimer = undefined;
       queueTimer = undefined;
+      teamRefreshed();
     },
     refreshAll,
     refreshTeam,
@@ -1535,6 +1601,33 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
 /** A task's data beyond team_status (`store.taskMeta`). Times in epoch ms; null when unknown. */
 /** A background failure as the Machines page shows it: the text, when it last happened (ms) and
  * how many times in a row. */
+interface TeamFailure {
+  project: string;
+  text: string;
+  since: number;
+  count: number;
+  shown: boolean;
+}
+
+/** The open project's refresh keeps failing: the stale banner over the last data. */
+export interface RefreshStale {
+  /** The open project as the store holds it (a name, or a root path). */
+  project: string;
+  /** The failure, shortened to one line. */
+  reason: string;
+  /** When it started failing (ms). */
+  since: number;
+  /** Failures in a row. */
+  count: number;
+}
+
+/** First line of an error, without a `code:` prefix, at most 80 characters. */
+export function shortReason(text: string): string {
+  let line = (text.split("\n").find((l) => l.trim() !== "") ?? text).trim();
+  line = line.replace(/^[a-z_]+:\s+/, "");
+  return line.length > 80 ? `${line.slice(0, 79)}…` : line || "unknown error";
+}
+
 export interface BackgroundError {
   text: string;
   at: number;

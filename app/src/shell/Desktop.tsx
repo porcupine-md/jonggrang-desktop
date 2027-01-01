@@ -1,6 +1,7 @@
 // Desktop and tablet chrome. v4 desktop (design/v4-SPEC.md §1): no top bar and no tab chips;
 // the sidebar carries the project, nav and connection, the main area shows one view (or an
-// app-side split), and while reconnecting the last data stays, greyed, under a banner (§3.6).
+// app-side split), and while reconnecting the last data stays, greyed, under a banner (§3.6);
+// so does it while the open project's refresh keeps failing (StaleBanner).
 // Tablet keeps the v3 top bar (menu, sidebar overlay, Jump field, inspector) and status bar.
 import { Text, View } from "nsh";
 import type { JSX } from "nsh";
@@ -256,6 +257,26 @@ export function ReconnectBanner(props: { store: Store }) {
   );
 }
 
+/**
+ * The open project's refresh keeps failing (store.refreshStale): a slim banner over the last data,
+ * greyed as while reconnecting. It clears itself on the next success; Retry reads again now.
+ * Background projects stay quiet (Machines page only).
+ */
+export function StaleBanner(props: { store: Store }) {
+  const s = props.store;
+  const stale = () => (s.online() ? s.refreshStale() : null);
+  const name = () => currentProjectName(s) ?? stale()?.project ?? "the project";
+  return (
+    <If when={stale() !== null}>
+      <View testID="stale-banner" class="h-9 flex-row items-center gap-2 border-b border-hairline bg-tone-amber-bg px-4">
+        <View class="h-[7px] w-[7px] rounded-full bg-tone-amber" />
+        <Label testID="stale-banner-label" class="flex-1" size="sm" tone="amber" truncate>{`Can't refresh ${name()}: ${stale()?.reason ?? ""}`}</Label>
+        <ActionButton testID="stale-retry" label="Retry" kind="ghost" size="sm" onPress={() => void s.retryRefresh()} />
+      </View>
+    </If>
+  );
+}
+
 /** Desktop body: sidebar | main (one view, or app-side splits, under the reconnect banner) | docked inspector. */
 export function DesktopBody(props: {
   store: Store;
@@ -268,6 +289,7 @@ export function DesktopBody(props: {
   overlay?: JSX.Element;
 }) {
   const offline = () => props.store.conn().machine !== null && !props.store.online();
+  const greyed = () => offline() || props.store.refreshStale() !== null;
   return (
     <ResizablePanelGroup testID="desktop-panels" class="flex-1" handleClass="bg-hairline" handleAccessibilityLabel="Resize panel">
       <ResizablePanel size={SIDEBAR_WIDTH} minSize={200} maxSize={400} fixed visible={props.nav.sidebarOpen()}>
@@ -276,7 +298,8 @@ export function DesktopBody(props: {
       <ResizablePanel minSize={560}>
         <View testID="desktop-main" class="relative flex-1 flex-col">
           <ReconnectBanner store={props.store} />
-          <View testID="desktop-content" class={`flex-1 flex-col ${offline() ? "opacity-60" : ""}`}>
+          <StaleBanner store={props.store} />
+          <View testID="desktop-content" class={`flex-1 flex-col ${greyed() ? "opacity-60" : ""}`}>
             <MainArea store={props.store} nav={props.nav} shell={props.shell} />
           </View>
           <If when={!props.nav.sidebarOpen()}>
