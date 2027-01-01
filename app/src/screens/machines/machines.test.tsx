@@ -1,7 +1,8 @@
 // Machines screens over the mock store (machines.entry.tsx).
 import { expect, open, test } from "nsh/test";
 import { createStore, realHostBackend } from "../../store";
-import { type AgentLine, activityLine, agentLines, ago, projectGroups, projectMeta, shortActivity, sortLines } from "./rows";
+import { TwoSessionHost } from "../../store/realHost";
+import { type AgentLine, activityLine, agentLines, ago, isOpenProject, paneOfProject, projectGroups, projectMeta, shortActivity, sortLines } from "./rows";
 
 const ENTRY = "./machines.entry.tsx";
 const joined = (app: { texts(s?: string | null): string[] }, sel: string) => app.texts(sel).join(" ");
@@ -383,5 +384,40 @@ test("real host: projects with agents first, the rest grouped; counts before a p
   expect(agentLines(store, "desktop").map((l) => l.name).sort()).toEqual(["lead", "worker-1", "worker-2"]);
   const desktop = store.projects().find((p) => p.name === "desktop")!;
   expect(projectMeta(store, desktop, agentLines(store, "desktop").length)).toBe("3 agents");
+  store.stop();
+});
+
+test("agent rows match panes by project root and session, never by pane id or agent name", async () => {
+  const mock = new TwoSessionHost();
+  // A third project whose agent pane shares desktop's pane id and agent name, in desktop's session.
+  const other = "/home/u/other/desktop";
+  mock.data.projects.projects.push({ name: "desktop", path: other, running: true, status: "running", session: "main", workspace: "w9", last_used: 0 });
+  mock.bySession.main.panes.push({ ...mock.bySession.main.panes[0], id: "w9:p1", workspace: "w9", project: other, agent: { name: "lead", role: "lead", status: "idle", project: other } });
+  const store = createStore(mock, { teamDebounceMs: 10, paneTickMs: 20, eventTimeoutSec: 1, eventRetryMs: 20 });
+  store.start();
+  const wait = async (cond: () => boolean) => {
+    const end = Date.now() + 3000;
+    while (!cond()) {
+      if (Date.now() > end) throw new Error("timed out");
+      await new Promise((r) => setTimeout(r, 10));
+    }
+  };
+  await wait(() => store.machines().length > 0);
+  await store.connect("devbox");
+  await wait(() => store.online() && store.projects().length === 3 && store.panes().length === 2);
+  const [desktop, lapis, twin] = store.projects();
+  const w1 = store.panes().find((p) => p.id === "w1:p1")!;
+  const w9 = store.panes().find((p) => p.id === "w9:p1")!;
+  expect(paneOfProject(store, w1, desktop)).toBe(true);
+  expect(paneOfProject(store, w9, desktop)).toBe(false);
+  expect(paneOfProject(store, w9, twin)).toBe(true);
+  // lapis runs in session ign: main's `w1:p1` lead is not its pane.
+  expect(paneOfProject(store, w1, lapis)).toBe(false);
+  expect(agentLines(store, lapis)).toEqual([]);
+  expect(agentLines(store, twin).map((l) => l.pane?.id)).toEqual(["w9:p1"]);
+  // Nothing open: no project is the open one; opening the twin by root marks only it.
+  await store.setProject(other);
+  expect(isOpenProject(store, twin)).toBe(true);
+  expect(isOpenProject(store, desktop)).toBe(false);
   store.stop();
 });

@@ -2,7 +2,7 @@
 // agent with its harness, task, last activity, status and age. The current
 // project's agents come from team_status (task, harness, last_seen); other
 // projects on the connected machine only have their agent panes (pane_list).
-import { paneInProject, type Agent, type Pane, type Project, type Store } from "../../store";
+import { findProject, paneInRoot, projectOfPane, type Agent, type Pane, type Project, type Store } from "../../store";
 import { resolveAgentStatus, type V3Status, v3Status } from "../../ui";
 import { inboxState, paneOf, previewLine, projectName } from "../inbox/model";
 import { agentStatusOf } from "./model";
@@ -155,14 +155,44 @@ function paneLine(store: Store, p: Pane, now: number): AgentLine {
   };
 }
 
-/** The agent rows of `project` on the connected machine (board for the current project, else its agent
+const trim = (p: string) => p.replace(/\/+$/, "");
+
+/** `ref` (a Project, or a name / root the host's list knows) as the host lists it. */
+function projectOf(store: Store, ref: Project | string): Project | null {
+  return typeof ref === "string" ? findProject(store.projects(), ref) : ref;
+}
+
+/** Whether `project` is the open one: by root when the store has one, else by name. */
+export function isOpenProject(store: Store, project: Project): boolean {
+  const root = store.projectRoot();
+  if (root && root.startsWith("/") && project.path) return trim(root) === trim(project.path);
+  return boardProject(store) === project.name;
+}
+
+/**
+ * Whether agent pane `pane` belongs to `project`. Panes are the connection's candi session only and
+ * their ids and names repeat across sessions (every team has a `lead` on `w1:p1`): a project in
+ * another session has none here; otherwise the pane must not name another root (paneInRoot) and
+ * must map to this project's root, never by name alone.
+ */
+export function paneOfProject(store: Store, pane: Pane, project: Project): boolean {
+  const here = store.session();
+  if (project.session && here && project.session !== here) return false;
+  if (!paneInRoot(pane, project.path)) return false;
+  const owner = projectOfPane(store.projects(), pane, here);
+  return !!owner && (project.path ? trim(owner.path) === trim(project.path) : owner.name === project.name);
+}
+
+/** The agent rows of `project` on the connected machine (board for the open project, else its agent
  * panes), sorted needs you → working → failed → done → idle. */
-export function agentLines(store: Store, project: string, now = Date.now()): AgentLine[] {
-  if (boardProject(store) === project && store.board()) return sortLines(store.agents().map((a) => boardLine(store, a, now)));
+export function agentLines(store: Store, ref: Project | string, now = Date.now()): AgentLine[] {
+  const project = projectOf(store, ref);
+  if (!project) return [];
+  if (isOpenProject(store, project) && store.board()) return sortLines(store.agents().map((a) => boardLine(store, a, now)));
   return sortLines(
     store
       .panes()
-      .filter((p) => p.kind === "agent" && paneInProject(store.projects(), p, project, store.session()))
+      .filter((p) => p.kind === "agent" && paneOfProject(store, p, project))
       .map((p) => paneLine(store, p, now)),
   );
 }
@@ -175,17 +205,16 @@ export function agentCount(store: Store, project: string, rows: number): number 
 /** Projects split for the machines home: the current one and those with agents first (most agents
  * first, else the host's order), the rest (no agents, no team) for the collapsed "Other projects". */
 export function projectGroups(store: Store): { active: Project[]; other: Project[] } {
-  const current = boardProject(store);
-  const scored = store.projects().map((p, i) => ({ p, i, n: agentCount(store, p.name, agentLines(store, p.name).length) }));
-  const active = scored.filter((x) => x.n > 0 || x.p.name === current);
-  const other = scored.filter((x) => !(x.n > 0 || x.p.name === current));
-  active.sort((a, b) => Number(b.p.name === current) - Number(a.p.name === current) || b.n - a.n || a.i - b.i);
+  const scored = store.projects().map((p, i) => ({ p, i, open: isOpenProject(store, p), n: agentCount(store, p.name, agentLines(store, p).length) }));
+  const active = scored.filter((x) => x.n > 0 || x.open);
+  const other = scored.filter((x) => !(x.n > 0 || x.open));
+  active.sort((a, b) => Number(b.open) - Number(a.open) || b.n - a.n || a.i - b.i);
   return { active: active.map((x) => x.p), other: other.map((x) => x.p) };
 }
 
 /** The project section's meta: `main · 6 agents` (branch only for the current project, when git status is loaded). */
 export function projectMeta(store: Store, project: Project, agents: number): string {
-  const branch = boardProject(store) === project.name ? optStr(store.gitStatus()?.branch) : null;
+  const branch = isOpenProject(store, project) ? optStr(store.gitStatus()?.branch) : null;
   const n = agentCount(store, project.name, agents);
   const count = project.running ? `${n} agent${n === 1 ? "" : "s"}` : "stopped";
   return [branch, count].filter(Boolean).join(" · ");

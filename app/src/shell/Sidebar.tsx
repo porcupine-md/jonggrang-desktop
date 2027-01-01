@@ -281,8 +281,16 @@ export function Sidebar(props: SidebarProps) {
     if (store.conn().machine !== name || !store.online()) store.connect(name).catch(() => {});
     props.open({ kind: "machine", name });
   };
-  const openProject = (m: string, name: string) => {
-    if (currentProject() !== name) store.setProject(name).catch(() => {});
+  const trimRoot = (r: string) => r.replace(/\/+$/, "");
+  /** Whether `p` is the open project: by root when both are known (names repeat across folders). */
+  const isOpen = (p: { name: string; path?: string }) => {
+    const root = store.projectRoot();
+    if (p.path && root && root.startsWith("/")) return trimRoot(p.path) === trimRoot(root);
+    return p.name === currentProject();
+  };
+  /** Opens `p` by its root (a folder), its name only when the root is unknown. */
+  const openProject = (m: string, p: { name: string; path?: string }) => {
+    if (!isOpen(p)) store.setProject(p.path || p.name).catch(() => {});
     switcherOpen.set(false);
     props.open({ kind: "view", view: "board" });
   };
@@ -333,8 +341,8 @@ export function Sidebar(props: SidebarProps) {
         testID={`side-project-${slug(p.name)}`}
         name={p.name}
         meta={projectMeta(m, p.name)}
-        selected={connected(m) && p.name === currentProject()}
-        onPress={() => openProject(m, p.name)}
+        selected={connected(m) && isOpen(p)}
+        onPress={() => openProject(m, p)}
       />,
     );
   const agentItem = (name: string, pane: string | null): NavItem => ({ kind: "agent", name, pane, project: currentProject(), machine: machine() });

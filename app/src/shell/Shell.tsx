@@ -11,7 +11,7 @@ import { openTaskDrawer, TaskDrawerHost, type DrawerTab } from "../screens/drawe
 import type { PaneHostApi } from "../screens/panes";
 import { FirstRun, relaunchCheck, type LastOpened } from "../screens/firstrun";
 import { machineKind } from "../screens/machines/model";
-import { ActionButton, Label, Logo } from "../ui";
+import { ActionButton, Banner, Label, Logo } from "../ui";
 import { loadLastOpened, saveLastOpened } from "./lastOpened";
 import { setInboxTaskOpener } from "../screens/inbox";
 import { DesktopBody, MainArea, OverlayPanel, selectedKey, ShellToolbar, StatusBar } from "./Desktop";
@@ -360,7 +360,8 @@ export function Shell(props: ShellProps) {
   );
   /** First run's Open app: scope the store to the project, enter the app on the Board. */
   function enter(project: string | null, _machine: string) {
-    if (project && currentProjectName(store) !== project) void store.setProject(project).catch(() => {});
+    // `project` is a root (names repeat across folders), or a name when the host gave no path.
+    if (project && store.projectRoot() !== project && currentProjectName(store) !== project) void store.setProject(project).catch(() => {});
     relaunchFailed.set(null);
     firstRunMachine.set(null);
     shellEntered.set(true);
@@ -409,6 +410,7 @@ export function Shell(props: ShellProps) {
 
       <If when={layout() === "desktop" && shellEntered()}>
         <View testID="desktop" class="flex-1 flex-col">
+          <SessionBanner store={store} />
           <DesktopBody
             store={store}
             nav={nav}
@@ -429,6 +431,7 @@ export function Shell(props: ShellProps) {
       <If when={layout() === "tablet"}>
         <View testID="tablet" class="flex-1 flex-col">
           {toolbar(true)}
+          <SessionBanner store={store} />
           <MainArea store={store} nav={nav} shell={shell} single />
           <StatusBar store={store} shell={shell} />
           <If when={tabletSidebar()}>
@@ -445,6 +448,7 @@ export function Shell(props: ShellProps) {
       </If>
 
       <If when={layout() === "mobile"}>
+        <SessionBanner store={store} />
         <MobileShell store={store} shell={shell} nav={mobile} />
       </If>
 
@@ -452,5 +456,39 @@ export function Shell(props: ShellProps) {
       <ErrorToasts store={store} shell={shell} />
       <Overlays store={store} shell={shell} menu={() => buildMenu(cmds())} commands={paletteCommands} keymap={keymap} />
     </View>
+  );
+}
+
+/**
+ * The open project runs in another candi session than the connection serves (pane_list covers one
+ * session): while an ssh/local connection moves there, say so; when it cannot (iroh/lite) or the
+ * move failed, say why, with Switch where it can be retried. Nothing for projects in this session.
+ */
+function SessionBanner(props: { store: Store }) {
+  const store = props.store;
+  const to = () => store.switching() ?? store.projectSession();
+  const name = () => currentProjectName(store) ?? "This project";
+  const message = () =>
+    store.switching()
+      ? "Switching the connection: its agents' panes are listed there."
+      : store.canFollowSession()
+        ? `The connection serves session ${store.session() ?? "?"}, so its agents' panes are not listed.`
+        : `This connection serves session ${store.session() ?? "?"} and cannot move: its agents' panes are not listed here.`;
+  return (
+    <If when={store.online() && to()}>
+      <View class="px-3 pt-2">
+        <Banner
+          testID="session-banner"
+          tone="blue"
+          title={store.switching() ? `Opening ${name()} in session ${to()}…` : `${name()} runs in session ${to()}`}
+          message={message()}
+          actions={
+            <If when={!store.switching() && store.canFollowSession()}>
+              <ActionButton testID="session-banner-switch" label="Switch" kind="neutral" size="sm" onPress={() => void store.followSession().catch(() => {})} />
+            </If>
+          }
+        />
+      </View>
+    </If>
   );
 }

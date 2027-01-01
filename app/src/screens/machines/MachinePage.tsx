@@ -4,12 +4,12 @@
 // and Edit Team have no API in the store yet, so those actions are hidden
 // (design principle 7).
 import { effect, Scroll, signal, View } from "nsh";
-import type { Store } from "../../store";
+import type { Project, Store } from "../../store";
 import { ActionButton, Banner, ConfirmDialog, type ConfirmSpec, Label, LetterAvatar, Pill, StatusIndicator, errorText } from "../../ui";
 import type { ScreenProps } from "../types";
 import { connLine, connProblem, grantLine, hostRows, isStdio, machineKind, machineMeta, machineTarget, oldHostHint, pairingLine, transportTag } from "./model";
 import { AgentLineRow, InfoRow, SectionLabel, ServerIcon, StdioProblem, TextLink, TransportTag } from "./parts";
-import { agentLines, projectMeta } from "./rows";
+import { agentLines, isOpenProject, projectMeta } from "./rows";
 import { canManageSessions, createSessionSpec, killSessionSpec, renameSessionSpec } from "./sessions";
 
 export function MachinePage(props: ScreenProps) {
@@ -70,9 +70,10 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
     if (online()) store.loadSessions().catch(() => {});
   });
 
-  const openProject = (name: string) => {
-    void store.setProject(name).catch(() => {});
-    props.shell.open({ kind: "project", name, machine: props.machine });
+  const openProject = (p: Project) => {
+    // By root: names repeat across folders.
+    void store.setProject(p.path || p.name).catch(() => {});
+    props.shell.open({ kind: "project", name: p.name, machine: props.machine });
   };
   const forget = async () => {
     try {
@@ -141,7 +142,7 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
                     <Label tone="strong" medium>{p().name}</Label>
                     <Label size="sm" tone="faint" class="flex-1" truncate>{p().path}</Label>
                     <Label size="sm" tone={p().running ? "text" : "faint"}>{p().running ? "team running" : "stopped"}</Label>
-                    <ActionButton testID={`page-project-${p().name}-open`} label="Open" kind="ghost" trailing="›" size={touch() ? "lg" : "sm"} onPress={() => openProject(p().name)} />
+                    <ActionButton testID={`page-project-${p().name}-open`} label="Open" kind="ghost" trailing="›" size={touch() ? "lg" : "sm"} onPress={() => openProject(p())} />
                   </View>
                 )}
               </Each>
@@ -239,11 +240,15 @@ function MachineDetail(props: ScreenProps & { machine: string }) {
 function ProjectPage(props: ScreenProps & { project: string; machine: string | null }) {
   const store = props.store;
   const touch = () => props.shell.layout() === "mobile";
-  const info = () => store.projects().find((p) => p.name === props.project) ?? null;
+  // The nav item names the project; of two with that name, the open one (picked by root).
+  const info = () => {
+    const same = store.projects().filter((p) => p.name === props.project);
+    return same.find((p) => isOpenProject(store, p)) ?? same[0] ?? null;
+  };
   const tasks = () => store.tasks();
   const done = () => tasks().filter((t) => t.status === "done").length;
   const approvals = () => tasks().filter((t) => t.status === "approval");
-  const lines = () => agentLines(store, props.project);
+  const lines = () => (info() ? agentLines(store, info()!) : []);
   const error = signal<string | null>(null);
   const view = (v: "board" | "files" | "memory") => props.shell.open({ kind: "view", view: v, project: props.project });
   const meta = () =>

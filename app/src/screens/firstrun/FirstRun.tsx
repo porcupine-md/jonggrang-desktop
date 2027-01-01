@@ -11,7 +11,7 @@
 import { cleanup, Clipboard, computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { currentWindow } from "nsh/desktop";
-import type { Machine, Store } from "../../store";
+import type { Machine, Project, Store } from "../../store";
 import { ActionButton, HarnessIcon, Icon, type IconName, Label, LetterAvatar, Mono, V3_RADIUS, type V3Tone } from "../../ui";
 import type { NavItem, ShellApi } from "../types";
 import { SshSetup } from "../machines/AddMachine";
@@ -128,12 +128,25 @@ export function FirstRun(props: FirstRunProps) {
   effect(() => {
     if (online() && store.projects().length > 0) void store.refreshProjectTeams();
   });
-  /** The project the user picked, else the default (current, else the most recent running one). */
-  const chosen = computed(() => {
+  /** The project the user picked (by root: names repeat across folders), else the default (the
+   * open one, else the most recent running one). */
+  const chosenProject = computed<Project | null>(() => {
     const list = online() ? store.projects() : [];
     const p = picks();
-    return p && list.some((x) => x.name === p) ? p : defaultProject(list, store.currentProject());
+    const picked = p ? list.find((x) => (x.path || x.name) === p) : undefined;
+    if (picked) return picked;
+    const root = store.projectRoot();
+    const open = root ? list.find((x) => x.path === root) : undefined;
+    if (open) return open;
+    const name = defaultProject(list, store.currentProject());
+    return list.find((x) => x.name === name) ?? null;
   });
+  const chosen = computed(() => chosenProject()?.name ?? null);
+  /** What the store is told to open: the chosen project's root. */
+  const chosenRef = () => {
+    const c = chosenProject();
+    return c ? c.path || c.name : null;
+  };
 
   const recheck = () => {
     runError.set(null);
@@ -198,8 +211,9 @@ export function FirstRun(props: FirstRunProps) {
     const m = target();
     if (!m) return;
     const p = chosen();
-    if (props.onOpen) return props.onOpen(p, m.name);
-    void store.setProject(p).catch(() => {});
+    const ref = chosenRef();
+    if (props.onOpen) return props.onOpen(ref, m.name);
+    void store.setProject(ref).catch(() => {});
     const item: NavItem = p ? { kind: "project", name: p, machine: m.name } : { kind: "view", view: "board" };
     props.shell.open(item, "pin");
   };
@@ -316,7 +330,7 @@ export function FirstRun(props: FirstRunProps) {
                             />
                           </If>
                           <Each of={picker().shown} key={(p) => p.path || p.name}>
-                            {(p) => <ProjectRow store={store} name={p().name} path={p().path} active={chosen() === p().name} onPress={() => picks.set(p().name)} />}
+                            {(p) => <ProjectRow store={store} name={p().name} path={p().path} active={chosenProject() === p()} onPress={() => picks.set(p().path || p().name)} />}
                           </Each>
                           <If when={showAll() && picker().shown.length === 0}>
                             <Label testID="firstrun-project-none" size="sm" tone="faint" class="px-2 py-1">{`No project matches "${filter()}"`}</Label>

@@ -6,6 +6,7 @@ import { Jg } from "jonggrang-native";
 import { expect, test } from "nsh/test";
 import { diffText, nativePaneStream, nativePair, type PaneWatchApi, type PairApi } from "./backend";
 import { applyDelta } from "./delta";
+import { TwoSessionHost } from "./realHost";
 import { createStore, EVENT_KINDS, findProject, isPairCancelled, isProjectAmbiguous, MockBackend, projectOfPane, projectWorkspace, realHostBackend, mockData, kindOf, type PendingConfirm, type AgentSummary, type AgentUsage, type Board, type JgEvent, type PaneStreamEvent } from "./index";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 20, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 20 };
@@ -622,5 +623,126 @@ test("project scope: a repeated name goes to the host as its root path (else pro
   await store.setProject("app");
   await new Promise((r) => setTimeout(r, 100));
   expect(store.currentProject()).toBe("app");
+  store.stop();
+});
+
+const DESKTOP = "/home/u/KOKO/desktop";
+const LAPIS = "/home/u/IGN/lapis";
+
+async function twoSessions(project: string, kind?: "iroh") {
+  const mock = new TwoSessionHost();
+  if (kind) mock.data.machines = [{ ...mock.data.machines[0], transport: kind, kind, target: null, store: "jonggrang" }];
+  const store = createStore(mock, { ...FAST, switchCheckMs: 50 });
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", project);
+  await until(() => store.online() && store.projects().length === 2 && store.board() !== null);
+  return { mock, store };
+}
+
+const paneProjects = (panes: { agent?: { project?: string | null } | null }[]) => panes.map((p) => p.agent?.project ?? "");
+
+test("session follow: opening a project of another session moves an ssh connection there, with no other project's panes meanwhile", async () => {
+  const { mock, store } = await twoSessions(DESKTOP);
+  await until(() => store.panes().length === 1);
+  expect(paneProjects(store.panes())).toEqual([DESKTOP]);
+  expect(store.session()).toBe("main");
+  expect(store.projectSession()).toBe(null);
+  expect(store.canFollowSession()).toBe(true);
+  expect(mock.callsOf("setMachineSession")).toHaveLength(0);
+
+  // Watch every pane list the UI could draw while the project and session change.
+  const seen: string[][] = [];
+  const spy = setInterval(() => seen.push(paneProjects(store.panes())), 2);
+  await store.setProject(LAPIS);
+  expect(store.currentProject()).toBe("lapis");
+  expect(store.projectRoot()).toBe(LAPIS);
+  expect(mock.callsOf("setMachineSession")).toEqual([["devbox", "ign"]]);
+  await until(() => store.session() === "ign" && store.switching() === null && store.panes().length === 1);
+  clearInterval(spy);
+  expect(paneProjects(store.panes())).toEqual([LAPIS]);
+  expect(store.workspaces()[0].label).toBe("jonggrang:lapis");
+  expect(store.projectSession()).toBe(null);
+  // From the pick on: empty until the new session's list, never desktop's lead (same id `w1:p1`).
+  expect(seen.length).toBeGreaterThan(0);
+  expect(seen.some((s) => s.includes(DESKTOP))).toBe(false);
+  expect(store.agents().map((a) => a.project)).toEqual([LAPIS]);
+
+  // And back: desktop runs in main.
+  await store.setProject(DESKTOP);
+  expect(mock.callsOf("setMachineSession").at(-1)).toEqual(["devbox", "main"]);
+  await until(() => store.session() === "main" && store.switching() === null && store.panes().length === 1);
+  expect(paneProjects(store.panes())).toEqual([DESKTOP]);
+  expect(store.lastError()).toBe(null);
+  store.stop();
+});
+
+test("session follow: a relaunch into a project of another session follows it once the list is known", async () => {
+  const { mock, store } = await twoSessions("lapis");
+  await until(() => store.session() === "ign" && store.switching() === null && store.panes().length === 1);
+  expect(mock.callsOf("setMachineSession")).toEqual([["devbox", "ign"]]);
+  expect(paneProjects(store.panes())).toEqual([LAPIS]);
+  expect(store.projectRoot()).toBe(LAPIS);
+  store.stop();
+});
+
+test("session follow: a project in the connection's session changes nothing", async () => {
+  const { mock, store } = await twoSessions(DESKTOP);
+  await store.setProject("desktop");
+  await new Promise((r) => setTimeout(r, 100));
+  expect(mock.callsOf("setMachineSession")).toHaveLength(0);
+  expect(store.switching()).toBe(null);
+  expect(paneProjects(store.panes())).toEqual([DESKTOP]);
+  store.stop();
+});
+
+test("session follow: an iroh connection cannot move; the store reports the project's session instead", async () => {
+  const { mock, store } = await twoSessions(DESKTOP, "iroh");
+  await until(() => store.panes().length === 1);
+  await store.setProject(LAPIS);
+  await new Promise((r) => setTimeout(r, 100));
+  expect(store.canFollowSession()).toBe(false);
+  expect(store.projectSession()).toBe("ign");
+  expect(mock.callsOf("setMachineSession")).toHaveLength(0);
+  expect(store.session()).toBe("main");
+  store.stop();
+});
+
+test("session follow: a refused switch is reported, not retried on its own; followSession retries", async () => {
+  const { mock, store } = await twoSessions(DESKTOP);
+  await until(() => store.panes().length === 1);
+  mock.failures.setMachineSession = "ssh: connection refused";
+  await store.setProject(LAPIS);
+  await until(() => store.lastError() !== null);
+  expect(store.switching()).toBe(null);
+  expect(store.projectSession()).toBe("ign");
+  await store.refreshAll();
+  expect(mock.callsOf("setMachineSession")).toHaveLength(1);
+  delete mock.failures.setMachineSession;
+  await store.followSession();
+  await until(() => store.session() === "ign" && store.switching() === null && store.panes().length === 1);
+  expect(paneProjects(store.panes())).toEqual([LAPIS]);
+  store.stop();
+});
+
+test("project pick by root: a repeated name opens the folder picked, shown by its name", async () => {
+  const data = mockData();
+  const app = data.projects.projects[0];
+  data.projects.projects = [{ ...app, name: "app", path: "/old/app", running: true, last_used: 100 }, { ...app, running: true, last_used: 500 }];
+  const mock = new MockBackend(data);
+  const store = createStore(mock, FAST);
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", "/old/app");
+  await until(() => store.online() && store.projects().length === 2);
+  expect(mock.callsOf("connect")[0]).toEqual(["devbox", "/old/app"]);
+  expect(store.currentProject()).toBe("app");
+  expect(store.projectRoot()).toBe("/old/app");
+  // The name alone goes to the most recent root; picking the root again keeps it.
+  await store.setProject("app");
+  expect(store.projectRoot()).toBe(app.path);
+  await store.setProject("/old/app");
+  expect(mock.callsOf("setProject").at(-1)).toEqual(["/old/app"]);
+  expect(store.projectRoot()).toBe("/old/app");
   store.stop();
 });

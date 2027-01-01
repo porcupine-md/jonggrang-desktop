@@ -16,7 +16,7 @@ import type { Backend } from "./backend";
 import { createAgentModel, type AgentModelOptions } from "./agentModel";
 import { applyDelta, deltaOf } from "./delta";
 import { handled } from "./promise";
-import { isProjectAmbiguous, liveAgents, type ProjectTeam } from "./scope";
+import { findProject, isProjectAmbiguous, liveAgents, type ProjectTeam } from "./scope";
 import type {
   AgentAddInput,
   Board,
@@ -70,6 +70,8 @@ export interface StoreOptions {
   eventBuffer?: number;
   /** Shortest gap between two reads of every project's team (refreshProjectTeams, ms). */
   projectTeamsMinMs?: number;
+  /** After moving to the open project's session, when to re-read projects if no reconnect was seen (ms). */
+  switchCheckMs?: number;
   /** The v4 agent model's timings, parsers and notification hooks. */
   model?: AgentModelOptions;
   /** Storage key that keeps past agents' names across launches (null: memory only, as in tests). */
@@ -85,6 +87,7 @@ const DEFAULTS: Required<StoreOptions> = {
   paneLines: 400,
   eventBuffer: 200,
   projectTeamsMinMs: 10000,
+  switchCheckMs: 1500,
   model: {},
   agentNamesKey: null,
 };
@@ -146,6 +149,8 @@ export function hostConfirmOf(raw: Partial<PendingConfirm> | Record<string, unkn
 }
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
+/** Whether `ref` is a root path (not a project name). */
+const isPath = (ref: string) => ref.startsWith("/") || ref.startsWith("~") || /^[A-Za-z]:[\\/]/.test(ref);
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
 export type Store = ReturnType<typeof createStore>;
@@ -166,6 +171,11 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   const projects = signal<Project[]>([]);
   const session = signal<string | null>(null);
   const currentProject = signal<string | null>(null);
+  /** The open project's root when it was picked by path (names repeat across folders). */
+  const currentRoot = signal<string | null>(null);
+  /** The candi session the connection is moving to (the open project runs there), else null.
+   * While set, pane / workspace / tab snapshots are dropped: they would be the old session's. */
+  const switching = signal<string | null>(null);
   const sessions = signal<SessionList | null>(null);
   const board = signal<Board | null>(null);
   const reviews = signal<TaskSummary[]>([]);
@@ -274,7 +284,18 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     batch(() => {
       projects.set(p.projects);
       session.set(p.session ?? null);
+      // A root given before the list was known now has its name.
+      const cur = currentProject();
+      if (cur && isPath(cur)) pick(cur);
     });
+    const to = switching();
+    if (to !== null && session() === to) {
+      // The connection now serves the project's session: load its panes.
+      switching.set(null);
+      tried.clear();
+      await Promise.allSettled([refreshWorkspaces(), refreshTabs(), refreshPanes()]);
+    }
+    followProjectSession();
     // A name given before the list was known (relaunch, connect) now resolves to its root.
     const want = scopeOf(currentProject());
     if (want !== sentScope) {
@@ -293,12 +314,121 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
    */
   function scopeOf(ref: string | null | undefined): string | null {
     if (!ref) return null;
-    if (ref.startsWith("/") || ref.startsWith("~") || /^[A-Za-z]:[\\/]/.test(ref)) return ref;
+    if (isPath(ref)) return ref;
+    const root = currentRoot();
+    if (root && ref === currentProject()) return root;
     const same = projects().filter((p) => p.name === ref && p.path);
     if (same.length === 0) return ref;
     const recent = (a: Project, b: Project) => Number(b.running) - Number(a.running) || (b.last_used ?? 0) - (a.last_used ?? 0);
     return [...same].sort(recent)[0].path;
   }
+  /**
+   * Opens `ref` in the UI: a root path keeps that root (the project's name is shown), a name goes
+   * through scopeOf. A path the list does not know yet stays the name until the list arrives.
+   */
+  function pick(ref: string | null | undefined): void {
+    if (!ref) {
+      batch(() => {
+        currentProject.set(null);
+        currentRoot.set(null);
+      });
+      return;
+    }
+    if (!isPath(ref)) {
+      batch(() => {
+        currentRoot.set(null);
+        currentProject.set(ref);
+      });
+      return;
+    }
+    const p = findProject(projects(), ref);
+    batch(() => {
+      currentRoot.set(p?.path ?? ref);
+      currentProject.set(p?.name ?? ref);
+    });
+  }
+
+  // --- the open project's candi session ---
+  // pane_list lists only the operator's session, and pane ids repeat across sessions: a project
+  // whose team runs in another session has no panes here. An ssh/local connection follows it there
+  // (setMachineSession reconnects with --session S); iroh/lite cannot, and the UI says so.
+
+  /** Sessions already tried for this connection (a host that stays put is not asked again). */
+  const tried = new Set<string>();
+  let switchTimer: number | undefined;
+
+  /** The open project, as the host's list has it. */
+  const openProject = computed(() => findProject(projects(), currentRoot() ?? scopeOf(currentProject())));
+  /** The session the open project runs in when it is not the connection's, else null. */
+  const projectSession = computed(() => {
+    const want = openProject()?.session;
+    const have = session();
+    return want && have && want !== have ? want : null;
+  });
+  /** The connected machine's saved entry. */
+  const connMachine = computed(() => machines().find((m) => m.name === conn().machine) ?? null);
+  /** Whether this connection can move to another candi session (ssh/local, in a build that can). */
+  const canFollowSession = computed(() => {
+    const m = connMachine();
+    const kind = m?.kind ?? m?.transport;
+    return !!m && (kind === "ssh" || kind === "local") && backend.canSetSession();
+  });
+
+  function clearSessionSlices(): void {
+    batch(() => {
+      // The board is the project's, but the old one's until the reconnect reads it: loading.
+      board.set(null);
+      reviews.set([]);
+      loadedStatus.set({});
+      workspaces.set([]);
+      tabs.set([]);
+      panes.set([]);
+      paneText.set({});
+      unread.set([]);
+      layouts.set({});
+    });
+  }
+
+  /** Moves the connection to the open project's session when it runs in another one and the
+   * connection can follow (once per session per connection). */
+  function followProjectSession(): void {
+    const to = projectSession();
+    if (!to || !online() || switching() === to || tried.has(to) || !canFollowSession()) return;
+    void switchSession(to).catch(() => undefined);
+  }
+
+  async function switchSession(to: string): Promise<void> {
+    const machine = conn().machine;
+    if (!machine) throw new Error("not connected");
+    tried.add(to);
+    switching.set(to);
+    clearSessionSlices();
+    try {
+      await backend.setMachineSession(machine, to);
+    } catch (e) {
+      switching.set(null);
+      fail(e);
+      throw e;
+    }
+    void refreshMachines();
+    // The reconnect re-fetches everything when it goes online; one that never looked offline
+    // (a fast reconnect) is caught here.
+    if (switchTimer !== undefined) clearTimeout(switchTimer);
+    switchTimer = setTimeout(() => {
+      switchTimer = undefined;
+      if (switching() === to && online()) void refreshProjects().catch(fail);
+    }, opt.switchCheckMs);
+  }
+
+  /** A new connection opening `project`: nothing loaded, no session tried yet. */
+  function openFresh(project: string | null | undefined): void {
+    tried.clear();
+    switching.set(null);
+    pick(project ?? null);
+    loadedStatus.set({});
+    sentScope = scopeOf(currentRoot() ?? project);
+  }
+
   /** The scope last handed to the backend (connect / setProject). */
   let sentScope: string | null = null;
   function scope(ref: string | null | undefined): string | null {
@@ -505,14 +635,18 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   }
 
   async function refreshWorkspaces(): Promise<void> {
-    workspaces.set(await backend.workspaces());
+    const list = await backend.workspaces();
+    if (switching() === null) workspaces.set(list);
   }
   async function refreshTabs(): Promise<void> {
-    tabs.set(await backend.tabs());
+    const list = await backend.tabs();
+    if (switching() === null) tabs.set(list);
   }
   async function refreshPanes(): Promise<void> {
+    if (switching() !== null) return;
     reloadLayouts();
     const list = await backend.panes();
+    if (switching() !== null) return;
     const ids = new Set(list.map((p) => p.id));
     batch(() => {
       panes.set(list);
@@ -736,11 +870,11 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   // --- pane poller ---
 
   async function readPane(id: string): Promise<void> {
-    if (reading.has(id)) return;
+    if (reading.has(id) || switching() !== null) return;
     reading.add(id);
     try {
       const text = await backend.paneRead(id, opt.paneLines);
-      if (paneText()[id] !== text) paneText.set({ ...paneText(), [id]: text });
+      if (switching() === null && paneText()[id] !== text) paneText.set({ ...paneText(), [id]: text });
     } catch (e) {
       fail(e);
     } finally {
@@ -791,7 +925,14 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     session,
     currentProject,
     /** The open project's root path (a name when the host's list does not know it yet). */
-    projectRoot: (): string | null => scopeOf(currentProject()),
+    projectRoot: (): string | null => currentRoot() ?? scopeOf(currentProject()),
+    /** The open project's session when the connection serves another one (its panes are not
+     * listed here), else null. */
+    projectSession,
+    /** The session the connection is moving to, else null (pane slices are empty meanwhile). */
+    switching,
+    /** Whether the connection can follow a project into another session (ssh/local machines). */
+    canFollowSession,
     sessions,
     board,
     reviews,
@@ -852,6 +993,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       if (paneTimer !== undefined) clearTimeout(paneTimer);
       if (teamTimer !== undefined) clearTimeout(teamTimer);
       if (queueTimer !== undefined) clearTimeout(queueTimer);
+      if (switchTimer !== undefined) clearTimeout(switchTimer);
+      switchTimer = undefined;
       paneTimer = undefined;
       teamTimer = undefined;
       queueTimer = undefined;
@@ -922,9 +1065,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         await refreshMachines();
       }
       lastError.set(null);
-      currentProject.set(project ?? null);
-      loadedStatus.set({});
-      sentScope = scopeOf(project);
+      openFresh(project);
       await backend.connect(name, sentScope);
     },
     async renameMachine(machine: string, name: string): Promise<Machine> {
@@ -945,15 +1086,15 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     },
     async connect(machine: string, project?: string | null): Promise<void> {
       lastError.set(null);
-      currentProject.set(project ?? null);
-      loadedStatus.set({});
-      sentScope = scopeOf(project);
+      openFresh(project);
       await backend.connect(machine, sentScope);
     },
     disconnect(): void {
       backend.disconnect();
       recent = [];
+      tried.clear();
       batch(() => {
+        switching.set(null);
         board.set(null);
         workspaces.set([]);
         tabs.set([]);
@@ -974,9 +1115,20 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     reconnect: () => backend.reconnect(),
     /** Scopes the board to `project` and reloads it. */
     async setProject(project: string | null): Promise<void> {
-      scope(project);
-      currentProject.set(project);
-      if (online()) await refreshTeam().catch(fail);
+      pick(project);
+      scope(currentRoot() ?? project);
+      if (!online()) return;
+      // A project in another candi session: the connection follows it (its panes live there), and
+      // the reconnect loads everything once it is online.
+      followProjectSession();
+      if (switching() === null) await refreshTeam().catch(fail);
+    },
+    /** Moves the connection to the open project's session now (the banner's Switch; also retries). */
+    async followSession(): Promise<void> {
+      const to = projectSession();
+      if (!to) return;
+      tried.delete(to);
+      await switchSession(to);
     },
     async loadSessions(): Promise<void> {
       sessions.set(await backend.sessions());

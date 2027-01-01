@@ -3,7 +3,7 @@
 // `project` as PATHS (a plain pane's is its cwd, here a parent dir that is a project too),
 // team_status refused without a project, and agents in one project only. For regression tests.
 import { MockBackend, mockData } from "./mock";
-import type { Agent, Board, Pane, Project } from "./types";
+import type { Agent, Board, Pane, Project, Workspace } from "./types";
 
 const H = "/home/u";
 
@@ -84,4 +84,70 @@ export function realHostBackend(): MockBackend {
   m.ambiguousProject = true;
   m.projectBoards = boards;
   return m;
+}
+
+/**
+ * A host with two candi sessions, reached over ssh (so the connection can move between them):
+ * `desktop` runs in `main` and `lapis` in `ign`, each on workspace `w1` with a pane `w1:p1` named
+ * `lead` (ids and names repeat across sessions). pane_list / workspace_list answer for the session
+ * the machine is scoped to, like a real operator.
+ */
+export class TwoSessionHost extends MockBackend {
+  /** Panes and workspaces by session. */
+  bySession: Record<string, { panes: Pane[]; workspaces: Workspace[] }>;
+
+  constructor() {
+    const data = mockData();
+    const boards = realBoards();
+    const lapis = `${H}/IGN/lapis`;
+    const d = `${H}/KOKO/desktop`;
+    data.projects = {
+      session: "main",
+      projects: [
+        { name: "desktop", path: d, running: true, status: "running", session: "main", workspace: "w1", last_used: 2 },
+        { name: "lapis", path: lapis, running: true, status: "running", session: "ign", workspace: "w1", last_used: 1 },
+      ],
+    };
+    data.machines = [{ ...data.machines[0], transport: "ssh", kind: "ssh", target: "me@box", store: "app", session: null }];
+    data.board = boards.desktop;
+    data.tabs = [];
+    super(data);
+    this.ambiguousProject = true;
+    this.projectBoards = {
+      desktop: boards.desktop,
+      lapis: { project: lapis, tasks: [], agents: [agent("lead", "lead", "working", lapis)], leases: [] } as unknown as Board,
+    };
+    const pane = (name: string, project: string): Pane => ({
+      id: "w1:p1",
+      workspace: "w1",
+      tab: "w1:t1",
+      title: `${name} · claude`,
+      focused: true,
+      kind: "agent",
+      project,
+      agent: { name, role: "lead", status: "working", project },
+    });
+    this.bySession = {
+      main: { panes: [pane("lead", d)], workspaces: [{ id: "w1", number: 1, label: "jonggrang:desktop", focused: true, project: d }] },
+      ign: { panes: [pane("lead", lapis)], workspaces: [{ id: "w1", number: 1, label: "jonggrang:lapis", focused: true, project: lapis }] },
+    };
+  }
+
+  teamStatus() {
+    const ref = this.connState().project;
+    const p = this.data.projects.projects.find((x) => x.path === ref || x.name === ref);
+    if (p && this.projectBoards[p.name]) this.data.board = this.projectBoards[p.name];
+    return super.teamStatus();
+  }
+  private slice() {
+    return this.bySession[this.data.projects.session ?? "main"] ?? { panes: [], workspaces: [] };
+  }
+  panes() {
+    this.data.panes = this.slice().panes;
+    return super.panes();
+  }
+  workspaces() {
+    this.data.workspaces = this.slice().workspaces;
+    return super.workspaces();
+  }
 }

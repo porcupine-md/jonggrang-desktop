@@ -12,7 +12,7 @@ import type { ScreenProps, ShellApi } from "../types";
 import { AddMachine } from "./AddMachine";
 import { connLine, connProblem, day, machineSlug, isStdio, machineKind, machineMeta, machineTarget, sortMachines, transportTag } from "./model";
 import { AgentLineRow, IconButton, MoreDots, ServerIcon, StdioProblem, TransportTag } from "./parts";
-import { agentLines, boardProject, projectGroups, projectMeta } from "./rows";
+import { agentLines, isOpenProject, projectGroups, projectMeta } from "./rows";
 
 export function MachinesScreen(props: ScreenProps) {
   const store = props.store;
@@ -235,12 +235,13 @@ function ProjectSection(props: { store: Store; shell: ShellApi; machine: string;
   const open = signal(true);
   const dialog = signal<ConfirmSpec | null>(null);
   const name = () => props.project.name;
-  const lines = () => agentLines(store, name());
-  const current = () => boardProject(store) === name();
+  const lines = () => agentLines(store, props.project);
+  const current = () => isOpenProject(store, props.project);
   const canAdd = () => current() && store.canAct() && store.supports("agent_add");
 
   const openProject = () => {
-    void store.setProject(name()).catch(() => {});
+    // By root: names repeat across folders.
+    void store.setProject(props.project.path || name()).catch(() => {});
     props.shell.open({ kind: "project", name: name(), machine: props.machine });
   };
   const addSpec = (): ConfirmSpec => ({

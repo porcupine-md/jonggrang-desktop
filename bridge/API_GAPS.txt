@@ -188,3 +188,17 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     host_info.path (HostInfo::path). 0.49 hosts: the app shows the path
     only for "This computer" (native local_jonggrang_path) and the version
     alone for other machines.
+39. pane_list and every pane_* call are bound to the operator's one candi
+    session (jonggrang mcp --operator --session S), and pane ids repeat
+    across sessions (`w1:p1` in each). A project whose team runs in
+    another session (projects_list `session`) has no panes on this
+    connection: no transcript, no composer, and a pane id from its
+    team_status points at another project's pane. OPEN. Meanwhile the app
+    moves an ssh/local connection to the open project's session
+    (set_machine_session reconnects with --session S), and on iroh/lite,
+    which cannot move, shows a "runs in session S" banner; panes are
+    matched to a project by root path and session, never by id or name
+    alone. Closing it: pane_list {project} (and pane_read / pane_send /
+    pane_keys / pane_stream taking {project} or a session-qualified id)
+    across every session the host runs, so one operator connection serves
+    every project.
