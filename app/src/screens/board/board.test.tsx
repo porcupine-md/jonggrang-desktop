@@ -4,7 +4,7 @@
 // reviews, leases, log). Plus the pure models.
 import { expect, open, test } from "nsh/test";
 import type { AgentView, Board, TaskSummary } from "../../store";
-import { cardState, columnOf, columnsOf, footMeta, gateOf, headerLine, NO_FILTER, openDeps } from "./kanban";
+import { cardState, columnOf, columnsOf, footMeta, gateOf, headerLine, NO_FILTER, openDeps } from "./kanbanModel";
 import { contextMeter } from "../agent";
 import { counts, diffBoards, groupTasks, laneLine, progress, reviewRows, taskSince, taskStatus } from "./model";
 

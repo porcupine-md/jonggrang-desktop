@@ -76,6 +76,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
 
+      # Two tracked paths that differ only in case (or TS modules such as
+      # Kanban.tsx vs kanban.ts) break the build on macOS' case-insensitive
+      # filesystem; fail fast, before any build.
+      - name: Check path casing
+        run: scripts/check-path-casing.sh
+
       - name: Install Linux build dependencies
         run: |
           sudo apt-get update
@@ -182,6 +188,12 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7.0.1
+
+      # Two tracked paths that differ only in case (or TS modules such as
+      # Kanban.tsx vs kanban.ts) break the build on macOS' case-insensitive
+      # filesystem; fail fast, before any build.
+      - name: Check path casing
+        run: scripts/check-path-casing.sh
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable

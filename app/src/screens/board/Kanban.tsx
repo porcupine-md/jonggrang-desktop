@@ -23,7 +23,7 @@ import {
   openDeps,
   REVIEW_NOTE,
   SUGGESTIONS,
-} from "./kanban";
+} from "./kanbanModel";
 import { TaskDetail } from "./TaskDetail";
 import { Code, Empty } from "./v3";
 
