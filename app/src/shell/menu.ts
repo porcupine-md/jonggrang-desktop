@@ -134,8 +134,9 @@ export function keymap(): KeymapEntry[] {
     { id: "split", group: "Split", action: "Split with another agent", keys: [L(S.split())], bound: true },
     { id: "move-focus", group: "Split", action: "Move focus", keys: [L(S.prevSplit()), L(S.nextSplit())], bound: true },
     { id: "allow-once", group: "Approvals", action: "Allow once", keys: ["1"], bound: false },
-    { id: "allow-session", group: "Approvals", action: "Allow for session", keys: ["2"], bound: false },
-    { id: "allow-always", group: "Approvals", action: "Always allow", keys: ["3"], bound: false },
+    // BB-24: what 2, 3 … do depends on the prompt ("Auto mode", "Always allow printf *"): the
+    // sheet shows the open card's own options instead (overlays/keymap.ts withCardOptions).
+    { id: "allow-other", group: "Approvals", action: "The card's other options", keys: ["2…9"], bound: false },
     { id: "deny", group: "Approvals", action: "Deny", keys: [L("escape")], bound: false },
     { id: "inbox-move", group: "Inbox", action: "Next / previous item", keys: ["J", "K"], bound: false },
     { id: "mark-done", group: "Inbox", action: "Mark done", keys: ["E"], bound: false },
@@ -182,6 +183,8 @@ export interface MenuCommands {
   inspectorShown(): boolean;
   splitRight(): void;
   splitDown(): void;
+  /** ⌘\\ (BB-05): the agents-only "Split with…" picker; without it, Split Right's palette. */
+  splitAgent?(): void;
   closeTab(): void;
   closeSplit(): void;
   canSplit(): boolean;
@@ -253,7 +256,7 @@ export function buildMenu(c: MenuCommands): MenuItem[] {
         { type: "separator" },
         { label: "Split Right", shortcut: S.splitRight(), disabled: !c.canSplit(), onSelect: c.splitRight },
         { label: "Split Down", shortcut: S.splitDown(), disabled: !c.canSplit(), onSelect: c.splitDown },
-        { label: "Split with Agent…", shortcut: S.split(), disabled: !c.canSplit(), onSelect: c.splitRight },
+        { label: "Split with Agent…", shortcut: S.split(), disabled: !c.canSplit(), onSelect: c.splitAgent ?? c.splitRight },
         { label: "Close Split", shortcut: S.closeSplit(), disabled: !c.hasSplit(), onSelect: c.closeSplit },
         { type: "separator" },
         { role: "toggleFullScreen" },

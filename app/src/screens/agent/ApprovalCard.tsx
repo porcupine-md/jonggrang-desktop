@@ -3,7 +3,7 @@
 // needs-input state (parsed from the pane screen, API gap 32) and send the
 // exact key the CLI expects (`approve(agent, key)` → pane_keys). Lease
 // requests use the same card shape.
-import { type KeyEvent, signal, Text, View } from "nsh";
+import { effect, type KeyEvent, keymap, signal, Text, untracked, View, type ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { LeaseRequest, NeedsInput } from "../../store";
 import { isTrustPrompt } from "../../store/agentModel";
@@ -105,7 +105,18 @@ export interface ApprovalCardProps {
   /** The pane's working directory, appended to the reason ("· cwd ~/code/app"). */
   cwd?: string | null;
   onAnswer: (key: string) => void;
+  /**
+   * BB-03: the card's panel has the focus: 1-9 and esc answer while no text input has the focus
+   * (the composer keeps its digits), and the card takes the keyboard focus as it appears (its
+   * focus border shows) unless `keepFocus` says an input has it.
+   */
+  active?: boolean;
+  /** An input (the composer) has the focus: don't take it from it. */
+  keepFocus?: () => boolean;
 }
+
+/** The "waiting Ns" clock's step (BB-23): every second for the first minute, then every 15 s. */
+export const waitTick = (since: number | null | undefined, now: number): number => (since && now - since < 60_000 ? 1000 : 15000);
 
 const waited = (since: number | null | undefined, now: number): string => {
   if (!since) return "";
@@ -128,14 +139,48 @@ export function allowNote(buttons: AnswerButton[]): string | null {
   return b.allows.length > 1 || !b.label.includes(all) ? `Always allow adds: ${all}` : null;
 }
 
+/**
+ * The card's reason (BB-22): the agent's description and the harness's warning, each its own
+ * sentence and line ("Make count.sh executable\nQuoted text in this command …"), then "cwd …".
+ * The host may hand them over joined by a space: Claude's warnings start a new line too.
+ */
+export function reasonText(detail: string | null | undefined, cwd?: string | null): string {
+  const lines = (detail ?? "")
+    .split(/\n|\s+(?=(?:Quoted text|Command contains|This command (?:contains|uses|may)|Compound commands?)\b)/)
+    .map((l) => l.trim())
+    .filter(Boolean);
+  const out = lines.join("\n");
+  return [out || null, cwd ? `cwd ${cwd}` : null].filter(Boolean).join(lines.length > 1 ? "\n" : " · ");
+}
+
 /** `<agent> wants to message lead`: the command, its detail, Raw prompt, the answer buttons; a
  * jonggrang tool also offers "Always allow jonggrang tools for this team" (v6 F7). */
 export function ApprovalCard(props: ApprovalCardProps) {
   const raw = signal(false);
   const n = () => props.needs;
   const title = () => `${props.agent} ${promptVerb(n())}`;
-  const reason = () => [promptDetail(n()), props.cwd ? `cwd ${props.cwd}` : null].filter(Boolean).join(" · ");
+  const reason = () => reasonText(promptDetail(n()), props.cwd);
   const buttons = () => answerButtons(n());
+  let ref: ViewRef | undefined;
+  // BB-03: digits and esc at the window level while this card's panel is focused, so the card
+  // answers without the keyboard focus (nothing gave it one before: a click, Tab, opening).
+  effect(() => {
+    if (!props.active) return;
+    const offs = ["1", "2", "3", "4", "5", "6", "7", "8", "9", "escape"].map((k) =>
+      keymap.bind(
+        k,
+        () => {
+          const a = answerKeyFor(buttons(), k === "escape" ? "Escape" : k);
+          if (a) props.onAnswer(a);
+        },
+        { when: "notEditing" },
+      ),
+    );
+    untracked(() => {
+      if (!props.keepFocus?.()) queueMicrotask(() => ref?.focus());
+    });
+    return () => offs.forEach((off) => off());
+  });
   const onKeyDown = (e: KeyEvent) => {
     if (e.modifiers.platform || e.modifiers.control || e.modifiers.alt) return;
     // esc bubbles to the panel, which denies already: the card takes only the digits.
@@ -151,7 +196,9 @@ export function ApprovalCard(props: ApprovalCardProps) {
   return (
     <View
       testID="approval-card"
+      ref={(r) => (ref = r)}
       focusable
+      onPress={() => ref?.focus()}
       accessibilityLabel={title()}
       onKeyDown={onKeyDown}
       class="gap-2.5 rounded-lg border border-tone-amber bg-tone-amber-bg px-3.5 py-3 focus:border-primary">

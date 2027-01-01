@@ -16,7 +16,7 @@ import { AgentView } from "../panes/AgentView";
 import { createPaneController } from "../panes/controller";
 import { stopSpec, tildePath } from "../panes/model";
 import { HeaderButton } from "../panes/PaneIcons";
-import { ApprovalCard, PromptBar } from "./ApprovalCard";
+import { ApprovalCard, PromptBar, waitTick } from "./ApprovalCard";
 import { Composer, QueueSlot } from "./Composer";
 import { PlanCard, QuestionHint } from "./QuestionHint";
 import { isPlainQuestion } from "../../store/agentModel";
@@ -85,6 +85,9 @@ interface PanelProps extends WorkspaceProps {
   keys?: { handle?: (e: KeyEvent) => boolean };
 }
 
+/** Below this width (pt) a single panel hides its rail and the header's secondary text (BB-04). */
+export const NARROW_PANEL = 900;
+
 /** A small tooltip box. */
 const Tip = (props: { text: string }) => (
   <View class="rounded-sm border border-border bg-popover px-2 py-1">
@@ -105,8 +108,8 @@ export function AgentPanel(props: PanelProps) {
   /** The panel's width: a narrow split panel draws icon-only tabs. */
   const width = signal(0);
   const now = signal(Date.now());
-  const clock = setInterval(() => now.set(Date.now()), 15000);
-  cleanup(() => clearInterval(clock));
+  /** The composer (or another input in the panel) has the keyboard focus. */
+  const inputFocused = signal(false);
 
   // Keep the scrollback polled for the transcript while this panel shows it.
   // Keyed on the pane too: the first snapshot may know the agent before its pane.
@@ -146,6 +149,19 @@ export function AgentPanel(props: PanelProps) {
   };
   const task = () => view()?.task ?? c.task();
   const since = () => s.attention().find((x) => x.agent === name() && x.needsInput)?.since ?? null;
+  // BB-23: "waiting Ns" ticks every second for the first minute, then every 15 s.
+  // Keyed on the value, not on attention() (it changes every poll and would re-arm the timer forever).
+  const sinceAt = computed(since);
+  effect(() => {
+    const step = waitTick(sinceAt(), now());
+    const t = setTimeout(() => now.set(Date.now()), step);
+    return () => clearTimeout(t);
+  });
+  /**
+   * BB-04: a narrow panel (a shell split at 1280 leaves ~500 pt each) hides its rail and the
+   * header's role / task title, and draws icon-only tabs: each conversation keeps a usable column.
+   */
+  const narrow = () => width() > 0 && width() < NARROW_PANEL;
   /** When the plain question was asked: the host's state_since, else the Inbox item's age, else when it showed here. */
   const shownAt = computed(() => (question() ? Date.now() : null));
   const questionSince = () => (view()?.stateSince ? view()!.stateSince! * 1000 : (since() ?? shownAt()));
@@ -220,6 +236,7 @@ export function AgentPanel(props: PanelProps) {
 
   const composer = (terminal: boolean) => (
     <If when={canAct()}>
+      <View class="min-w-0" onFocusIn={() => inputFocused.set(true)} onFocusOut={() => inputFocused.set(false)}>
       <Composer
         agent={name()}
         harness={harness()}
@@ -247,6 +264,7 @@ export function AgentPanel(props: PanelProps) {
           props.shell.open({ kind: "agent", name: n, pane, project: base?.project ?? s.currentProject() ?? null, machine: base?.machine ?? s.conn().machine ?? null });
         }}
       />
+      </View>
     </If>
   );
 
@@ -259,8 +277,8 @@ export function AgentPanel(props: PanelProps) {
       <View testID="workspace-header" onLayout={(e) => width.set(e.bounds.size.width)} class={`${props.split ? "h-11" : "h-[52px]"} flex-row items-center gap-2.5 border-b border-hairline px-4`}>
         <HarnessIcon testID="workspace-harness" harness={harness()} size={20} />
         <Label testID="workspace-name" size="lg" tone="strong" truncate class="shrink">{name()}</Label>
-        <If when={!props.split}>
-          <Label size="sm" tone="muted">{[view()?.role ?? c.agent()?.role, harness()].filter(Boolean).join(" · ")}</Label>
+        <If when={!props.split && !narrow()}>
+          <Label size="sm" tone="muted" class="shrink-0">{[view()?.role ?? c.agent()?.role, harness()].filter(Boolean).join(" · ")}</Label>
         </If>
         <If when={task()}>
           <BaseButton
@@ -270,16 +288,18 @@ export function AgentPanel(props: PanelProps) {
             class="shrink flex-row items-center gap-1.5 rounded-md bg-surface px-2 h-7 hover:bg-raised">
             <Icon testID="workspace-task-icon" name="square-check" size={14} tone="muted" />
             <Text class="shrink-0 font-mono text-[12.5px] leading-[16px] text-strong">{task()!.id}</Text>
-            <If when={!props.split}>
+            <If when={!props.split && !narrow()}>
               <Text class="shrink text-[12.5px] leading-[16px] text-muted-foreground line-clamp-1">{task()!.title}</Text>
             </If>
           </BaseButton>
         </If>
         <If when={view()}>
-          <StatePill testID="workspace-status" state={view()!.state} />
+          <View class="shrink-0">
+            <StatePill testID="workspace-status" state={view()!.state} />
+          </View>
         </If>
         <View class="flex-1" />
-        <Segmented tab={tab()} onTab={setTab} compact={props.split} iconOnly={props.split && width() > 0 && width() < 480} />
+        <Segmented tab={tab()} onTab={setTab} compact={props.split} iconOnly={(props.split || narrow()) && width() > 0 && width() < 640} />
         <If when={!props.split}>
           <If
             when={splitTargets().length > 0 && props.onSplit}
@@ -295,7 +315,9 @@ export function AgentPanel(props: PanelProps) {
               onSelect={(id) => props.onSplit?.(id)}
             />
           </If>
-          <IconButton testID="workspace-rail" icon="inspector" size="sm" tone="muted" selected={railOpen()} label={railOpen() ? "Hide the right rail" : "Show the right rail"} onPress={() => railOpen.set(!railOpen())} />
+          <If when={!narrow()}>
+            <IconButton testID="workspace-rail" icon="inspector" size="sm" tone="muted" selected={railOpen()} label={railOpen() ? "Hide the right rail" : "Show the right rail"} onPress={() => railOpen.set(!railOpen())} />
+          </If>
           <Menu testID="workspace-menu" trigger={<HeaderButton testID="workspace-more" icon="more" label="More" />} items={more()} onSelect={onMenu} />
         </If>
         <If when={props.split}>
@@ -325,7 +347,16 @@ export function AgentPanel(props: PanelProps) {
             <TranscriptList items={s.transcript(name())} density={density()} agent={name()} onDiff={(f) => task() && openTask(task()!.id, { tab: "changes", file: f })} onOpenTerminal={() => setTab("terminal")} />
             <View class="gap-2 px-6 pb-4">
               <If when={box() && !box()!.prompt}>
-                <ApprovalCard agent={name()} needs={box()!} since={since()} now={now()} cwd={c.pane()?.cwd ? tildePath(c.pane()!.cwd!) : null} onAnswer={answer} />
+                <ApprovalCard
+                  agent={name()}
+                  needs={box()!}
+                  since={since()}
+                  now={now()}
+                  cwd={c.pane()?.cwd ? tildePath(c.pane()!.cwd!) : null}
+                  onAnswer={answer}
+                  active={props.focused}
+                  keepFocus={inputFocused}
+                />
               </If>
               <If when={box()?.prompt}>
                 <PlanCard
@@ -351,7 +382,7 @@ export function AgentPanel(props: PanelProps) {
             </View>
           </If>
         </View>
-        <If when={!props.split && railOpen()}>
+        <If when={!props.split && !narrow() && railOpen()}>
           <Rail store={s} agent={name()} task={task()} openTask={openTask} />
         </If>
       </View>

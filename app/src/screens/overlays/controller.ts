@@ -7,7 +7,7 @@ import { signal } from "nsh";
 
 export type OverlayState =
   | null
-  | { kind: "palette"; query: string }
+  | { kind: "palette"; query: string; scope?: "split"; exclude?: string | null }
   | { kind: "sessions" }
   | { kind: "shortcuts" };
 
@@ -29,6 +29,12 @@ export function createOverlayController() {
     recent,
     /** Cmd/Ctrl+K; `query` pre-fills it (`"@"` for Go to Agent…). */
     openPalette: (query = "") => current.set({ kind: "palette", query }),
+    /**
+     * ⌘\\ (BB-05): an agents-only "Split with…" picker. Enter on its first row splits with that
+     * agent; no command (Approve …) is ever listed, so Enter can't run one. `exclude`: the agent
+     * already shown.
+     */
+    openSplitPicker: (exclude: string | null = null) => current.set({ kind: "palette", query: "", scope: "split", exclude }),
     /** Cmd/Ctrl+P: the palette with `@` pre-filled. */
     openGoToAgent: () => current.set({ kind: "palette", query: "@" }),
     openSessions: () => current.set({ kind: "sessions" }),

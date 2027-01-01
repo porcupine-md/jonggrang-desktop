@@ -301,6 +301,10 @@ export function Shell(props: ShellProps) {
       inspectorShown: nav.inspectorOpen,
       splitRight: () => split("horizontal"),
       splitDown: () => split("vertical"),
+      splitAgent: () => {
+        overlays.openSplitPicker(agent?.name ?? null);
+        splitNext.set("horizontal");
+      },
       closeTab: () => nav.closeTab(),
       closeSplit: nav.closeSplit,
       canSplit: () => layout() === "desktop" && nav.selection() !== null,

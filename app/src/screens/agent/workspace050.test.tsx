@@ -3,7 +3,7 @@
 // context_tokens / context_budget, Stop through agent_interrupt. The 0.49 host
 // (../panes/workspace.entry.tsx, MockBackend.v4()) keeps the context_used meter.
 import { expect, open, test } from "nsh/test";
-import { answerRowKey, answerRowOrder, type AnswerButton } from "./ApprovalCard";
+import { answerRowKey, answerRowOrder, reasonText, waitTick, type AnswerButton } from "./ApprovalCard";
 
 const ENTRY = "./workspace050.entry.tsx";
 const OLD = "../panes/workspace.entry.tsx";
@@ -114,4 +114,44 @@ test("permission box: the card stays and no hint; a working agent still queues a
   await app.press("id:composer-send");
   await app.waitUntil(() => calls(app).includes('agentPrompt["worker-3","then add tests"'));
   expect(calls(app)).not.toMatch(/agentPrompt\["worker-3","then add tests",[^\n]*"answer":true/);
+});
+
+test("BB-03: the card's digit keys answer with nothing focused; the composer keeps its digits", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:approval-1");
+  await app.keyboard.press("1");
+  await app.waitUntil(() => /paneKeys\["[^"]+",\["1"\]\]/.test(calls(app)));
+  // Typing a digit in the composer types it: no second answer.
+  await app.type("id:composer-input", "2");
+  await app.wait(100);
+  expect(app.value("id:composer-input")).toBe("2");
+  expect(calls(app)).not.toMatch(/paneKeys\["[^"]+",\["2"\]\]/);
+});
+
+test("BB-04: a narrow panel (a shell split at 1280) hides the rail and the header's secondary text", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:workspace-header");
+  await app.waitFor("id:workspace-rail");
+  await app.setViewport(560, 900);
+  await app.waitUntil(() => !app.shows("id:workspace-rail"));
+  // Name and status chip stay, side by side (no overlap).
+  const name = app.layout("id:workspace-name")!;
+  const pill = app.layout("id:workspace-status")!;
+  expect(name.width).toBeGreaterThan(20);
+  expect(pill.x).toBeGreaterThanOrEqual(name.x + name.width - 1);
+  // The composer footer stays inside the box.
+  const box = app.layout("id:composer-footer")!;
+  const send = app.layout("id:composer-send")!;
+  expect(send.x + send.width).toBeLessThanOrEqual(box.x + box.width + 1);
+});
+
+test("BB-22 / BB-23 units: reason lines; the waiting clock ticks every second for a minute", () => {
+  expect(reasonText("Make count.sh executable and run the gate check Quoted text in this command can't be checked before it runs", "~/app")).toBe(
+    "Make count.sh executable and run the gate check\nQuoted text in this command can't be checked before it runs\ncwd ~/app",
+  );
+  expect(reasonText("Run the tests", "~/app")).toBe("Run the tests · cwd ~/app");
+  expect(reasonText(null, null)).toBe("");
+  expect(waitTick(1000, 30_000)).toBe(1000);
+  expect(waitTick(1000, 90_000)).toBe(15000);
+  expect(waitTick(null, 90_000)).toBe(15000);
 });

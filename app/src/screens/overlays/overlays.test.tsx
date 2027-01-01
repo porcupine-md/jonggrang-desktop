@@ -1,6 +1,8 @@
 // Overlays over the v4 mock store: the ⌘K palette (§3.7), the ⌘/ shortcut sheet
 // (§4), the sessions switcher and context menus.
 import { expect, open, test } from "nsh/test";
+import { splitRows } from "./GoToAnything";
+import { withCardOptions } from "./keymap";
 import { capRows, matchScore, MAX_ROWS, MORE_ID, sameRows, visibleEntries, type PaletteEntry } from "./entries";
 
 const ENTRY = "./overlays.entry.tsx";
@@ -190,7 +192,7 @@ const SHEET: [string, string[]][] = [
 const ROWS = [
   "views", "agent", "cycle", "next-needs-you", "palette", "new-task", "filter", "close-drawer",
   "tabs", "composer", "send", "newline", "type-terminal", "stop", "split", "move-focus",
-  "allow-once", "allow-session", "allow-always", "deny", "inbox-move", "mark-done", "retry",
+  "allow-once", "allow-other", "deny", "inbox-move", "mark-done", "retry",
   "approve", "reject", "comment",
 ];
 
@@ -425,4 +427,48 @@ test("palette perf: a refresh that changes nothing shown keeps the same rows", (
   const b = taskRows(90);
   b[3] = { ...b[3], pill: { label: "Review", tone: "amber" } };
   expect(sameRows(a, b)).toBe(false);
+});
+
+test("BB-05: ⌘\\ opens an agents-only 'Split with…' picker; Enter splits with its first row, never runs a command", async () => {
+  const app = await connected();
+  await app.press("id:btn-split-picker");
+  await app.waitFor("id:goto");
+  const t = paletteText(app);
+  expect(t).toContain("Split with…");
+  expect(t).not.toContain("Approve");
+  expect(t).not.toContain("Open Board");
+  // worker-1 is the agent shown: left out.
+  expect(t).not.toMatch(/\bworker-1\b/);
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => / split$/m.test(log(app)));
+  expect(log(app)).toMatch(/^open agent:.* split$/m);
+});
+
+test("BB-05 / BB-24 units: split rows keep agents only; the sheet reads the card's options", () => {
+  const e = (id: string, label: string, section = "Agents", shortcut?: string) => ({ id, label, section, shortcut, run: () => {} });
+  const rows = splitRows([e("cmd:approve:x", "Approve x", "Commands"), e("agent:lead", "lead", "Agents", "Ctrl+1"), e("agent:worker-1", "worker-1"), e("pane:%3", "shell 1"), e("task:t", "t", "Tasks")], "", "worker-1");
+  expect(rows.map((r) => r.id)).toEqual(["agent:lead"]);
+  expect(rows[0].shortcut).toBe(undefined);
+  expect(splitRows([e("agent:lead", "lead"), e("agent:worker-2", "worker-2")], "@wor").map((r) => r.label)).toEqual(["worker-2"]);
+
+  const km = [
+    { id: "stop", group: "Agent", action: "Stop", keys: ["esc"] },
+    { id: "allow-once", group: "Approvals", action: "Allow once", keys: ["1"] },
+    { id: "allow-other", group: "Approvals", action: "The card's other options", keys: ["2…9"] },
+    { id: "deny", group: "Approvals", action: "Deny", keys: ["Esc"] },
+    { id: "inbox-move", group: "Inbox", action: "Move", keys: ["j"] },
+  ];
+  expect(withCardOptions(km, null)).toBe(km);
+  const card = withCardOptions(km, [
+    { key: "Escape", label: "Deny", hint: "esc", role: "deny" },
+    { key: "2", label: "Auto mode", hint: "2", role: "other" },
+    { key: "1", label: "Allow once", hint: "1", role: "once" },
+  ]);
+  expect(card.map((r) => `${r.id}:${r.action}:${r.keys.join()}`)).toEqual([
+    "stop:Stop:esc",
+    "allow-once:Allow once:1",
+    "allow-other:Auto mode:2",
+    "deny:Deny:Esc",
+    "inbox-move:Move:j",
+  ]);
 });

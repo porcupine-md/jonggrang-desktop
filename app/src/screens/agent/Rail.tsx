@@ -14,7 +14,7 @@ import type { LeaseRequest, Store, TaskDetail, TaskSummary } from "../../store";
 import { ActionButton, type CheckState, CheckStrip, checkSteps, errorText, Icon, Label } from "../../ui";
 import { tildePath } from "../panes/model";
 import { LeaseRequestCard } from "./ApprovalCard";
-import { type ChangedFile, changedFiles } from "./model";
+import { type ChangedFile, changedFiles, friendlyModel } from "./model";
 
 export interface RailProps {
   store: Store;
@@ -152,7 +152,7 @@ export function Rail(props: RailProps) {
     if (role) rows.push(["Role", String(role), false]);
     const harness = view()?.harness || (a?.harness as string | undefined) || a?.kind;
     if (harness) rows.push(["Harness", String(harness), false]);
-    if (typeof a?.model === "string" && a.model) rows.push(["Model", a.model, false]);
+    if (typeof a?.model === "string" && a.model) rows.push(["Model", friendlyModel(a.model), false]);
     const paneId = view()?.pane ?? pane()?.id;
     if (paneId) rows.push(["Pane", paneId, true]);
     const cwd = pane()?.cwd;

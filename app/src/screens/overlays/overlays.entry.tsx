@@ -67,6 +67,7 @@ mount(() => (
           <Button testID="btn-commands" label="Commands" onPress={() => controller.openPalette(">")} />
           <Button testID="btn-agent" label="Go to Agent" onPress={() => controller.openGoToAgent()} />
           <Button testID="btn-sessions" label="Sessions" onPress={() => controller.openSessions()} />
+          <Button testID="btn-split-picker" label="Split with" onPress={() => controller.openSplitPicker("worker-1")} />
           <Button testID="btn-shortcuts" label="Shortcuts" onPress={() => controller.openShortcuts()} />
           <Button
             testID="btn-refuse-close"

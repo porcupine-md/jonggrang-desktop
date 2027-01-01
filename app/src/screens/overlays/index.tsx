@@ -14,7 +14,9 @@ import type { Store } from "../../store";
 import type { ShellApi } from "../types";
 import { overlays, type OverlayController } from "./controller";
 import type { PaletteCommand } from "./entries";
-import type { KeymapRow } from "./keymap";
+import { type KeymapRow, withCardOptions } from "./keymap";
+import { answerButtons } from "../agent/model";
+import { isPlainQuestion } from "../../store/agentModel";
 import { GoToAnything } from "./GoToAnything";
 import { SessionsSwitcher } from "./SessionsSwitcher";
 import { ShortcutsSheet } from "./ShortcutsSheet";
@@ -35,7 +37,13 @@ export interface OverlaysProps {
 export function Overlays(props: OverlaysProps) {
   const c = () => props.controller ?? overlays;
   const menu = () => props.menu?.() ?? [];
-  const keymap = () => props.keymap?.() ?? [];
+  /** BB-24: the open card's options (the focused agent's prompt) for the sheet's Approvals group. */
+  const cardOptions = () => {
+    const name = props.store.focusedAgent();
+    const n = name ? props.store.agentView(name)?.needsInput : null;
+    return n && !isPlainQuestion(n) && !n.prompt ? answerButtons(n) : null;
+  };
+  const keymap = () => withCardOptions(props.keymap?.() ?? [], cardOptions());
   const state = () => c().current();
   // Crossing the phone / desktop breakpoint closes the palette: its phone and desktop forms differ.
   let lastLayout: string | undefined;
@@ -55,6 +63,8 @@ export function Overlays(props: OverlaysProps) {
           commands={props.commands?.()}
           keymap={keymap()}
           initialQuery={(state() as { query?: string } | null)?.query ?? ""}
+          scope={(state() as { scope?: "split" } | null)?.scope}
+          exclude={(state() as { exclude?: string | null } | null)?.exclude ?? null}
           onClose={c().close}
         />
       </If>
@@ -89,16 +99,18 @@ export {
   menuCommands,
   filterGroups,
   keyOf,
+  withCardOptions,
   sheetColumns,
   SHEET_COLUMNS,
   type KeymapRow,
   type ShortcutGroup,
   type ShortcutRow,
   type MenuCommand,
+  type CardOption,
 } from "./keymap";
 export { menuEntries, runMenu, isShell, newShellLabel, canNewShell, openNewShell, closeShellSpec, closeRefusal, type MenuContext } from "./menus";
 export { shellPanes, shellName, shellSubtitle } from "./status";
-export { GoToAnything, type GoToAnythingProps } from "./GoToAnything";
+export { GoToAnything, splitRows, type GoToAnythingProps } from "./GoToAnything";
 export { SessionsSwitcher, switchEntries, type SessionsSwitcherProps } from "./SessionsSwitcher";
 export { ShortcutsSheet, type ShortcutsSheetProps } from "./ShortcutsSheet";
 export { ItemContextMenu, type ItemContextMenuProps } from "./ItemContextMenu";

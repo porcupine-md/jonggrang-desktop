@@ -13,14 +13,29 @@
 import { cleanup, computed, keymap as keys, signal, untracked, View } from "nsh";
 import { Label } from "../../ui";
 import type { OpenMode } from "../types";
-import { capRows, entryId, paletteEntries, sameRows, visibleEntries, type EntryContext, type PaletteEntry } from "./entries";
+import { capRows, entryId, matches, paletteEntries, sameRows, visibleEntries, type EntryContext, type PaletteEntry } from "./entries";
 import { keyOf } from "./keymap";
 import { KeyHint, V3Palette } from "./Palette";
 
 export interface GoToAnythingProps extends EntryContext {
   /** The query it opens with (`"@"` for Go to Agent…). */
   initialQuery?: string;
+  /** "split" (⌘\\, BB-05): agents only, titled "Split with…"; Enter splits with the row. */
+  scope?: "split";
+  /** The agent already shown (the split picker leaves it out). */
+  exclude?: string | null;
   onClose: () => void;
+}
+
+/**
+ * The split picker's rows: the agents of `all` (no commands, tasks, files or plain shells), minus
+ * `exclude`, filtered by every word of `query`. No digit keycaps: ⌘1… open an agent, not a split.
+ */
+export function splitRows(all: PaletteEntry[], query: string, exclude?: string | null): PaletteEntry[] {
+  const q = query.replace(/^@/, "").trim().toLowerCase();
+  return all
+    .filter((e) => e.id.startsWith("agent:") && e.label !== exclude && matches(e, q))
+    .map((e) => ({ ...e, shortcut: undefined }));
 }
 
 /** How often the open palette takes a new snapshot of the board. */
@@ -46,17 +61,23 @@ export function GoToAnything(props: GoToAnythingProps) {
     },
     { equals: sameRows },
   );
-  const shown = computed<PaletteEntry[]>(() => capRows(visibleEntries(all(), query(), props.controller.recent())), { equals: sameRows });
+  const picker = () => props.scope === "split";
+  const shown = computed<PaletteEntry[]>(
+    () => capRows(picker() ? splitRows(all(), query(), props.exclude) : visibleEntries(all(), query(), props.controller.recent())),
+    { equals: sameRows },
+  );
   const phone = () => props.shell.layout() === "mobile";
   const desktop = () => props.shell.layout() === "desktop";
 
   const select = (raw: string, split = false) => {
     const id = entryId(raw);
     const entry = all().find((e) => e.id === id);
+    // Read before closing: the scope is the overlay state's, which closing clears.
+    const pick = picker();
     props.onClose();
     if (!entry || entry.disabled) return;
-    if (!id.startsWith("cmd:")) props.controller.remember(id);
-    const mode: OpenMode = split && desktop() ? "split" : "pin";
+    if (!id.startsWith("cmd:") && !pick) props.controller.remember(id);
+    const mode: OpenMode = pick || (split && desktop()) ? "split" : "pin";
     entry.run(mode);
   };
 
@@ -92,9 +113,16 @@ export function GoToAnything(props: GoToAnythingProps) {
           onHighlight={(id) => highlighted.set(id)}
           onSelect={(id) => select(id)}
           onCancel={props.onClose}
-          placeholder="Search commands, agents, tasks, files"
+          title={picker() ? "Split with…" : undefined}
+          emptyText={picker() ? "No other agent to split with" : undefined}
+          placeholder={picker() ? "Search agents" : "Search commands, agents, tasks, files"}
           hints={
-            phone()
+            picker()
+              ? [
+                  { key: "↑↓", label: "move" },
+                  { key: "⏎", label: "split" },
+                ]
+              : phone()
               ? [{ key: "⏎", label: "open" }]
               : [
                   { key: "↑↓", label: "move" },
@@ -107,7 +135,7 @@ export function GoToAnything(props: GoToAnythingProps) {
                 ]
           }
           footerEnd={
-            phone() ? undefined : (
+            phone() || picker() ? undefined : (
               <View testID="goto-shortcuts" role="button" accessibilityLabel="All shortcuts" onPress={() => props.controller.openShortcuts()}>
                 <View class="flex-row items-center gap-1">
                   <Label size="sm" tone="muted">All shortcuts</Label>

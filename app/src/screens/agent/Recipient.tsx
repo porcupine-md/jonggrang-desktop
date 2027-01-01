@@ -6,6 +6,7 @@
 import { keymap, platform, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import type { AgentView } from "../../store";
+import { agentOrder } from "../overlays/entries";
 import { HarnessIcon, Icon, KeyChip, StatePill, type PillState } from "../../ui";
 
 /** One agent the composer can address. */
@@ -16,16 +17,31 @@ export interface RecipientOption {
   /** The task id it works on, if any. */
   task: string | null;
   state: PillState;
+  /** BB-25: its ⌘-number, the sidebar's and the palette's (⌘2 opens it there); none past 9. */
+  number?: number;
 }
 
-/** The live agents as recipients; `leadFirst` (the Board) puts the lead on top. Gone agents are left out. */
-export function recipientsOf(views: readonly AgentView[], opts: { leadFirst?: boolean } = {}): RecipientOption[] {
-  const out = views.map(
-    (v): RecipientOption => ({ name: v.name, harness: v.harness, role: v.role, task: v.task?.id ?? null, state: v.state as PillState }),
-  );
-  if (!opts.leadFirst) return out;
-  const lead = out.filter((o) => o.role === "lead");
-  return [...lead, ...out.filter((o) => o.role !== "lead")];
+/**
+ * The live agents as recipients, in the sidebar's order (lead, workers, reviewers: BB-25) and
+ * numbered as the sidebar and the palette number them (⌘1…⌘9). An agent without a pane (a
+ * reviewer the host runs elsewhere) can't take a message and is left out, keeping the others'
+ * numbers. `leadFirst` is kept for callers: the order always has the lead first.
+ */
+export function recipientsOf(views: readonly AgentView[], _opts: { leadFirst?: boolean } = {}): RecipientOption[] {
+  return agentOrder([...views])
+    .map(
+      (v, i): RecipientOption & { pane: boolean } => ({
+        name: v.name,
+        harness: v.harness,
+        role: v.role,
+        task: v.task?.id ?? null,
+        state: v.state as PillState,
+        number: i < 9 ? i + 1 : undefined,
+        pane: !!v.pane,
+      }),
+    )
+    .filter((o) => o.pane)
+    .map(({ pane: _pane, ...o }) => o);
 }
 
 /** The options whose name, role or task contains `query` (case ignored). */
@@ -186,9 +202,10 @@ export function RecipientMenu(props: RecipientMenuProps) {
         }}
         onKeyDown={(e) => {
           if (e.key === "Escape") return props.onClose();
-          // ⌘1…⌘6 picks a row (the numbers the rows show).
+          // ⌘1…⌘9 picks the row showing that number (the sidebar's numbering, BB-25).
           const n = Number(e.key);
-          if ((e.modifiers.platform || e.modifiers.control) && n >= 1 && n <= 6 && shown()[n - 1]) props.onPick(shown()[n - 1].name);
+          const hit = n >= 1 ? shown().find((o) => o.number === n) : undefined;
+          if ((e.modifiers.platform || e.modifiers.control) && hit) props.onPick(hit.name);
         }}
       />
       <If when={shown().length === 0}>
@@ -198,7 +215,7 @@ export function RecipientMenu(props: RecipientMenuProps) {
           several times a second), and rows keyed by object identity were remade under the
           mouse, so they never kept a hover or finished a click (v5 real-host round). */}
       <Each of={shown()} key={(o) => o.name}>
-        {(o, i) => (
+        {(o) => (
           <BaseButton
             testID={`${id()}-${o().name}`}
             accessibilityLabel={`Send to ${o().name}`}
@@ -209,8 +226,8 @@ export function RecipientMenu(props: RecipientMenuProps) {
             <Text class="text-[13px] leading-[18px] font-medium text-popover-foreground">{o().name}</Text>
             <Text class="flex-1 text-[12px] leading-[16px] text-muted-foreground line-clamp-1">{recipientDetail(o())}</Text>
             <StatePill state={o().state} />
-            <If when={i() < 6}>
-              <KeyChip keys={`${modKey()}${i() + 1}`} />
+            <If when={o().number}>
+              <KeyChip testID={`${id()}-${o().name}-key`} keys={`${modKey()}${o().number}`} />
             </If>
           </BaseButton>
         )}

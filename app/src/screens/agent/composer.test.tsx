@@ -37,14 +37,17 @@ test("helpers: meter, autonomy, @agent, recipients", () => {
   expect(leadingAgent("@src/api.ts fix it", names)).toBe(null);
   expect(leadingAgent("ask @lead", names)).toBe(null);
 
-  const v = (name: string, role: string, task: string | null): AgentView =>
-    ({ id: name, name, role, harness: "claude", pane: null, task: task ? { id: task, title: task, status: "claimed" } : null, state: "idle", states: ["idle"], needsInput: null, confirm: null, unseen: false, lastOutputAt: null, activity: null }) as AgentView;
+  const v = (name: string, role: string, task: string | null, pane: string | null = `p-${name}`): AgentView =>
+    ({ id: name, name, role, harness: "claude", pane, task: task ? { id: task, title: task, status: "claimed" } : null, state: "idle", states: ["idle"], needsInput: null, confirm: null, unseen: false, lastOutputAt: null, activity: null }) as AgentView;
   const opts = recipientsOf([v("worker-1", "worker", "login"), v("lead", "lead", "plan"), v("reviewer", "reviewer", null)], { leadFirst: true });
   expect(opts.map((o) => o.name)).toEqual(["lead", "worker-1", "reviewer"]);
   expect(recipientDetail(opts[0])).toBe("lead · plan");
   expect(recipientDetail(opts[1])).toBe("login");
   expect(filterRecipients(opts, "rev").map((o) => o.name)).toEqual(["reviewer"]);
   expect(filterRecipients(opts, "login").map((o) => o.name)).toEqual(["worker-1"]);
+  // BB-25: the sidebar's order and numbers; a pane-less agent is left out, keeping the others' numbers.
+  const numbered = recipientsOf([v("worker-2", "worker", null), v("reviewer", "reviewer", null, null), v("worker-1", "worker", null), v("lead", "lead", null)]);
+  expect(numbered.map((o) => `${o.name}:${o.number}`)).toEqual(["lead:1", "worker-1:2", "worker-2:3"]);
 
   // ⌘L is in the sheet for the Board too; worker-3's drawer row is there.
   const ids = keymap().map((k) => k.id);

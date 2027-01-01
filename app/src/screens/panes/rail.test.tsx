@@ -82,7 +82,7 @@ test("rail: a task-less agent shows AGENT and RECENT TASKS", async () => {
   expect(text(app, "rail-no-task")).toBe("lead has no task.");
   expect(text(app, "rail-agent-role")).toContain("lead");
   expect(text(app, "rail-agent-harness")).toContain("claude");
-  expect(text(app, "rail-agent-model")).toContain("sonnet");
+  expect(text(app, "rail-agent-model")).toContain("Sonnet"); // BB-26: the composer chip's friendly name, not the raw id
   expect(text(app, "rail-agent-pane")).toContain("w1:p1");
   await app.waitUntil(() => text(app, "rail-agent-cwd").includes("~/code/app"));
   // It finished nothing yet: no RECENT TASKS section.

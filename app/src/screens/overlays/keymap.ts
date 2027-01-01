@@ -160,3 +160,37 @@ export function sheetColumns(keymap: readonly KeymapRow[]): { group: string; row
     groups.map((group) => ({ group, rows: keymap.filter((r) => r.group === group) })).filter((g) => g.rows.length > 0),
   );
 }
+
+/** One answer of an open approval card, as the sheet lists it. */
+export interface CardOption {
+  key: string;
+  label: string;
+  hint: string;
+  role: "deny" | "once" | "other";
+}
+
+/**
+ * BB-24: the keymap with its Approvals rows replaced by the open card's own options (1 "Allow
+ * once", 2 "Auto mode", esc "Deny"), so the sheet and the card's key chips agree. Without a
+ * card (`buttons` empty) the keymap's generic rows stay.
+ */
+export function withCardOptions(rows: readonly KeymapRow[], buttons: readonly CardOption[] | null | undefined): readonly KeymapRow[] {
+  if (!buttons || buttons.length === 0) return rows;
+  const at = rows.findIndex((r) => r.group === "Approvals");
+  if (at < 0) return rows;
+  const escKeys = rows.find((r) => r.id === "deny")?.keys ?? ["esc"];
+  const answers = buttons
+    .filter((b) => b.role !== "deny" && /^[1-9]$/.test(b.hint))
+    .sort((a, b) => a.hint.localeCompare(b.hint));
+  let others = 0;
+  const card: KeymapRow[] = answers.map((b) => ({
+    id: b.role === "once" ? "allow-once" : others++ === 0 ? "allow-other" : `allow-other-${b.hint}`,
+    group: "Approvals",
+    action: b.label,
+    keys: [b.hint],
+  }));
+  const deny = buttons.find((b) => b.role === "deny");
+  if (deny) card.push({ id: "deny", group: "Approvals", action: deny.label, keys: escKeys });
+  const rest = rows.filter((r) => r.group !== "Approvals");
+  return [...rest.slice(0, at), ...card, ...rest.slice(at)];
+}

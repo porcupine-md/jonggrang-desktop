@@ -678,8 +678,11 @@ export function Composer(props: ComposerProps) {
           }}
           onSubmit={submit}
         />
-        <View class="flex-row items-center gap-2">
+        {/* BB-08: the row stays inside the box: the chips (recipient, model, mode) shrink and
+            truncate, the buttons (Stop, Send) never shrink. */}
+        <View testID="composer-footer" class={`${props.mini ? "shrink-0" : "min-w-0"} flex-row items-center gap-2`}>
           <If when={!props.mini}>
+            <View class="min-w-0 shrink">
             <RecipientChip
               testID="composer-recipient"
               name={to()}
@@ -689,6 +692,7 @@ export function Composer(props: ComposerProps) {
               disabled={!props.store}
               onPress={() => menuOpen.set(!menuOpen())}
             />
+            </View>
             <Tipped text="Mention a file or an agent (@)">
               <IconButton testID="composer-at" icon="at-sign" label="Mention" tone="muted" size="sm" onPress={mention} />
             </Tipped>
@@ -697,36 +701,40 @@ export function Composer(props: ComposerProps) {
                 <IconButton testID="composer-attach" icon="paperclip" label="Attach a project file" tone="muted" size="sm" onPress={mention} />
               </Tipped>
             </If>
-            <If when={models().length > 0} else={<Label testID="composer-model" size="sm" tone="muted">{model()}</Label>}>
+            <If when={models().length > 0} else={<Label testID="composer-model" size="sm" tone="muted" truncate class="min-w-0 shrink">{model()}</Label>}>
+              <View class="min-w-0 shrink">
               <Menu
                 testID="composer-model-menu"
                 placement="top"
                 items={models().map((m): MenuEntry => ({ id: m, label: m, checked: modelMatches(model(), m) }))}
                 onSelect={pickModel}
                 trigger={
-                  <View testID="composer-model" accessibilityLabel={`Model: ${model()}`} class="h-6 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-raised">
-                    <Text testID="composer-model-label" class="text-[13px] leading-[16px] text-muted-foreground">{model()}</Text>
+                  <View testID="composer-model" accessibilityLabel={`Model: ${model()}`} class="h-6 min-w-0 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-raised">
+                    <Text testID="composer-model-label" class="min-w-0 shrink line-clamp-1 text-[13px] leading-[16px] text-muted-foreground">{model()}</Text>
                     <Icon name="chevron-down" size={12} color="muted-foreground" />
                   </View>
                 }
               />
+              </View>
             </If>
             <If when={autonomy()}>
+              <View class="min-w-0 shrink">
               <Menu
                 testID="composer-autonomy-menu"
                 placement="top"
                 items={(Object.keys(AUTONOMY_LABEL) as Autonomy[]).map((a): MenuEntry => ({ id: a, label: AUTONOMY_LABEL[a], checked: a === autonomy() }))}
                 onSelect={(a) => void setAutonomy(a as Autonomy)}
                 trigger={
-                  <View testID="composer-autonomy" accessibilityLabel={`Autonomy: ${AUTONOMY_LABEL[autonomy()!]}`} class="h-6 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-raised">
+                  <View testID="composer-autonomy" accessibilityLabel={`Autonomy: ${AUTONOMY_LABEL[autonomy()!]}`} class="h-6 min-w-0 flex-row items-center gap-1 rounded-md px-1.5 hover:bg-raised">
                     <Icon name="shield-alert" size={13} color={autonomy() === "bypass" ? "tone-amber" : "muted-foreground"} />
-                    <Text testID="composer-autonomy-label" class="text-[13px] leading-[16px] text-muted-foreground">
+                    <Text testID="composer-autonomy-label" class="min-w-0 shrink line-clamp-1 text-[13px] leading-[16px] text-muted-foreground">
                       {switching() ? "Switching…" : AUTONOMY_LABEL[autonomy()!]}
                     </Text>
                     <Icon name="chevron-down" size={12} color="muted-foreground" />
                   </View>
                 }
               />
+              </View>
             </If>
             <View class="flex-1" />
             <If when={meter()}>
@@ -734,7 +742,7 @@ export function Composer(props: ComposerProps) {
                 testID="composer-context"
                 accessibilityLabel={meter()?.tip ?? meter()?.label ?? ""}
                 tooltip={meter()?.tip ? <Tip text={meter()!.tip!} mono /> : undefined}
-                class="flex-row items-center gap-2"
+                class="shrink-0 flex-row items-center gap-2"
               >
                 <View class="h-1 w-14 overflow-hidden rounded-full bg-raised">
                   <View class="h-1 bg-muted-foreground" style={{ width: `${Math.round((meter()?.fill ?? 0) * 100)}%` }} />
@@ -752,7 +760,7 @@ export function Composer(props: ComposerProps) {
               accessibilityLabel={stopping() ? `Stopping ${to()}` : `Stop ${to()}`}
               disabled={stopping()}
               onPress={() => (self() || !props.store ? props.stop() : void props.store.stopAgent(to()).catch((e) => error.set(errorText(e))))}
-              class={`h-[26px] flex-row items-center gap-1.5 rounded-md border border-border px-2 ${stopping() ? "opacity-60" : "hover:bg-raised"}`}>
+              class={`h-[26px] shrink-0 flex-row items-center gap-1.5 rounded-md border border-border px-2 ${stopping() ? "opacity-60" : "hover:bg-raised"}`}>
               <Icon name="square" size={12} color="foreground" />
               <Text testID="composer-stop-label" class="text-[12.5px] leading-[16px] font-medium text-foreground">{stopping() ? "Stopping…" : "Stop"}</Text>
               <If when={!props.mini && !stopping()}>
@@ -769,7 +777,7 @@ export function Composer(props: ComposerProps) {
                 disabled={!canSend()}
                 busy={sending()}
                 onPress={submit}
-                class={`h-[26px] flex-row items-center rounded-md border border-border px-2 hover:bg-raised ${canSend() ? "" : "opacity-50"}`}>
+                class={`h-[26px] shrink-0 flex-row items-center rounded-md border border-border px-2 hover:bg-raised ${canSend() ? "" : "opacity-50"}`}>
                 <Text class="text-[12.5px] leading-[16px] font-medium text-foreground">{sendTip()}</Text>
               </BaseButton>
             }>
@@ -780,7 +788,7 @@ export function Composer(props: ComposerProps) {
               busy={sending()}
               tooltip={<Tip text={sendTip()} />}
               onPress={submit}
-              class={`h-7 w-7 items-center justify-center rounded-full ${canSend() ? "bg-primary hover:opacity-90" : "bg-raised"}`}>
+              class={`h-7 w-7 shrink-0 items-center justify-center rounded-full ${canSend() ? "bg-primary hover:opacity-90" : "bg-raised"}`}>
               <Icon name="arrow-up" size={15} strokeWidth={2.25} color={canSend() ? "primary-foreground" : "muted-foreground"} />
             </BaseButton>
           </If>
@@ -811,7 +819,7 @@ const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 /** A hover tooltip around a control. */
 function Tipped(props: { text: string; children: JSX.Element }) {
-  return <View tooltip={<Tip text={props.text} />}>{props.children}</View>;
+  return <View class="shrink-0" tooltip={<Tip text={props.text} />}>{props.children}</View>;
 }
 
 function Tip(props: { text: string; mono?: boolean }) {
