@@ -218,6 +218,22 @@ export function autonomyOf(screen: string | null | undefined): Autonomy | null {
   return null;
 }
 
+/** A 0.52 host's `permission_mode` (Claude Code's names) as the picker's mode; null when unknown. */
+export function autonomyOfMode(mode: string | null | undefined): Autonomy | null {
+  switch (mode) {
+    case "default":
+      return "ask";
+    case "acceptEdits":
+      return "edits";
+    case "plan":
+      return "plan";
+    case "bypassPermissions":
+      return "bypass";
+    default:
+      return null;
+  }
+}
+
 /** The models the harness's `/model` takes (Claude Code's aliases); none: no menu. */
 export const HARNESS_MODELS: Record<string, string[]> = {
   claude: ["opus", "sonnet", "haiku"],
@@ -476,6 +492,13 @@ export function Composer(props: ComposerProps) {
     pendingModel.set(null);
   };
   cleanup(clearPending);
+  /** 0.52: team_status's `model` is the live one (it follows `/model`; `launch_model` is set
+   * apart), so no transcript is read for it. Null on older hosts. */
+  const liveModel = (agent: string): string | null | undefined => {
+    const a = props.store?.agents().find((x) => x.name === agent || x.id === agent);
+    if (!a || !("launch_model" in a)) return undefined;
+    return typeof a.model === "string" && a.model ? a.model : null;
+  };
   const switched = (agent: string) => modelSwitchOf(props.store?.transcript(agent) ?? []);
   const launchModel = () => {
     if (self() && props.model) return props.model;
@@ -486,11 +509,16 @@ export function Composer(props: ComposerProps) {
   /** The pick still waiting: a newer `/model` result in the transcript confirms it (whatever it names wins). */
   const waiting = (agent: string) => {
     const p = pendingModel();
-    return p && p.agent === agent && switched(agent).count <= p.count ? p : null;
+    if (!p || p.agent !== agent) return null;
+    const live = liveModel(agent);
+    if (live !== undefined) return live && modelMatches(live, p.alias) ? null : p;
+    return switched(agent).count <= p.count ? p : null;
   };
   const knownModel = () => {
     const p = waiting(to());
     if (p) return friendlyModel(p.alias);
+    const live = liveModel(to());
+    if (live !== undefined && !(self() && props.model)) return live ? friendlyModel(live) : null;
     const l = switched(to()).model ?? launchModel();
     return l ? friendlyModel(l) : null;
   };
@@ -500,8 +528,10 @@ export function Composer(props: ComposerProps) {
     const agent = to();
     clearPending();
     error.set(null);
-    const count = untracked(() => switched(agent).count);
-    const stop = props.store && !self() ? props.store.watchTranscript(agent) : () => undefined;
+    // 0.52: the live model confirms the pick (agent.state pushes the change): no transcript watch.
+    const live = untracked(() => liveModel(agent)) !== undefined;
+    const count = live ? 0 : untracked(() => switched(agent).count);
+    const stop = props.store && !self() && !live ? props.store.watchTranscript(agent) : () => undefined;
     const timer = setTimeout(() => {
       if (untracked(pendingModel)?.agent !== agent) return;
       const unconfirmed = !!untracked(() => waiting(agent));
@@ -518,7 +548,13 @@ export function Composer(props: ComposerProps) {
   // Autonomy: parsed from the recipient's pane footer (Claude Code only).
   const pane = () => props.store?.agentView(to())?.pane ?? null;
   const screen = () => (pane() ? props.store!.paneText()[pane()!] ?? null : null);
-  const autonomy = () => (harness() === "claude" ? autonomyOf(screen()) : null);
+  // The footer is read first: a shift+tab shows there at once, while 0.52's permission_mode only
+  // moves with the agent's next hook. Without a screen (nobody reads the pane) the host's mode.
+  const hostMode = () => {
+    const a = props.store?.agents().find((x) => x.name === to() || x.id === to());
+    return autonomyOfMode(typeof a?.permission_mode === "string" ? a.permission_mode : null);
+  };
+  const autonomy = () => (harness() === "claude" ? (autonomyOf(screen()) ?? hostMode()) : null);
   const setAutonomy = async (want: Autonomy) => {
     const p = pane();
     if (!p || !props.store || switching()) return;

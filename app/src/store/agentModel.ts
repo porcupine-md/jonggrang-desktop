@@ -10,8 +10,8 @@
 //   a prompt are re-read until the prompt leaves.
 // - transcript: `parse_transcript` over the polled scrollback, incrementally.
 // - prompt queue: held here, in memory, lost on quit (`QUEUE_IS_VOLATILE`).
-// - lease requests to the user: no operator call yet; `setLeaseRequests`
-//   feeds them when one exists (empty until then).
+// - lease requests: 0.52 hosts list them (`lease_requests`, host.hostLeaseRequests);
+//   older hosts have no call and `setLeaseRequests` feeds them (empty until then).
 //
 // On a 0.50 host (store.agentFeatures()) the host fills these gaps instead:
 // - status and needs-input from team_status `state` / `needs_input` and
@@ -38,6 +38,7 @@ import type {
   AgentSummary,
   Approval,
   HostConfirm,
+  HostLastTool,
   HostNeedsInput,
   HostPromptList,
   HostTranscriptEvent,
@@ -154,9 +155,14 @@ export type TranscriptItem =
     }
   | { type: "raw"; text: string };
 
-/** A lease another agent asks the user to release (no operator call yet: API gap 35). */
+/** A lease another agent asks its holder to release. 0.52 hosts list them (`lease_requests`,
+ * `hostId` set) and the operator answers for the holder; older hosts have no call (API gap 35). */
 export interface LeaseRequest {
   id: string;
+  /** 0.52: the host's request id (lease_keep takes it). */
+  hostId?: number | null;
+  /** 0.52: the file the requester wants to edit. */
+  path?: string | null;
   /** The agent asking. */
   from: string;
   glob: string;
@@ -570,6 +576,10 @@ export interface ModelHost {
   agentPromptCancel?(id: number): Promise<unknown>;
   agentPromptSendNow?(id: number, interrupt?: boolean): Promise<unknown>;
   agentInterrupt?(agent: string, pane?: string): Promise<unknown>;
+  // 0.52
+  /** The host's open lease requests; null when the host has no lease_requests (the model's own
+   * list, fed by setLeaseRequests, is used then). */
+  hostLeaseRequests?(): LeaseRequest[] | null;
 }
 
 /** Default labels of answer keys when the screen does not name them. */
@@ -583,7 +593,15 @@ const KEY_LABELS: Record<string, string> = { "1": "Yes", "2": "Yes, and don't as
  * a free-form question.
  */
 export function needsInputOfHost(h: HostNeedsInput, parsed: NeedsInput | null = null, pendingCommand: string | null = null, pendingTool: string | null = null): NeedsInput {
-  let keys = h.answer_keys ?? (h.options ?? []).map((o) => o.key);
+  // 0.52: options read off the pane by the host are the prompt's real rows (the screen parse is
+  // only for hosts before 0.52 and the `fallback` keys); tool/target name the call it is about.
+  const paneRows = h.options_source === "pane" && (h.options ?? []).some((o) => o.label);
+  if (h.kind === "trust_folder") {
+    const rows = paneRows ? (h.options ?? []).map((o) => ({ key: o.key, label: o.label ?? "" })) : (parsed?.options ?? []);
+    return { kind: "question", title: "Trust this folder?", question: parsed?.question || h.text || "", options: rows, raw_box: parsed?.raw_box ?? h.text ?? "" };
+  }
+  let keys = (h.options ?? []).length ? h.options!.map((o) => o.key) : (h.answer_keys ?? []);
+  pendingCommand = h.target || pendingCommand;
   // Plan approval and AskUserQuestion: the host sends Claude's generic permission keys ("Claude
   // needs your permission", `1 2 3`); the rows come from the screen, the kind from the pending tool.
   const structured = structuredPromptOf(parsed, h.tool ?? pendingTool, h.text ?? "");
@@ -593,13 +611,15 @@ export function needsInputOfHost(h: HostNeedsInput, parsed: NeedsInput | null = 
       kind: "question",
       title: parsed?.title || (structured === "plan" ? "Plan ready" : "Question"),
       question: parsed?.question || h.text || "",
-      options: parsed?.options.length ? parsed.options : hostOpts,
+      options: parsed?.options.length && !paneRows ? parsed.options : hostOpts,
       raw_box: parsed?.raw_box ?? h.text ?? "",
       prompt: structured,
     };
   }
   // A box on the screen the host reports without keys (a numbered choice): the screen's rows.
   if (keys.length === 0 && parsed?.kind === "question" && parsed.options.length) return parsed;
+  // The host read the rows itself: the screen lends only its title, question and command.
+  if (paneRows && parsed) parsed = { ...parsed, options: [] };
   // A real 0.50 host sends Claude's `1 2 3` without the `4. No` the screen shows: when the
   // parsed prompt offers every host key, its keys win (so the card keeps its Deny).
   const pk = parsed?.options.map((o) => o.key) ?? [];
@@ -621,7 +641,8 @@ export function needsInputOfHost(h: HostNeedsInput, parsed: NeedsInput | null = 
     question: parsed?.question || text,
     // The host's text is a generic "Claude needs your permission": the command comes from the
     // screen, else the transcript's pending tool call.
-    command: parsed?.command ?? (mcp ? `${mcp[1]} · ${mcp[2]}` : null) ?? pendingCommand ?? (yesNo ? null : text),
+    // 0.52: the host's target names the call itself, ahead of the screen parse.
+    command: (h.target && !mcp ? h.target : null) ?? parsed?.command ?? (mcp ? `${mcp[1]} · ${mcp[2]}` : null) ?? pendingCommand ?? (yesNo ? null : text),
     reason: parsed?.command ? (parsed.reason ?? null) : mcp ? (pendingCommand ?? parsed?.reason ?? null) : (parsed?.reason ?? null),
     options: [
       // Keys with no label from the screen or KEY_LABELS are left out (no blind "Option 3"
@@ -632,6 +653,19 @@ export function needsInputOfHost(h: HostNeedsInput, parsed: NeedsInput | null = 
     ],
     raw_box: parsed?.raw_box ?? text,
   };
+}
+
+/** Which prompt of an agent the host reports: its state_since, plus `pending` on 0.52 (stacked
+ * prompts keep the since while one fewer waits). */
+export function promptKeyOf(a: Pick<AgentSummary, "state_since" | "needs_input">): number | string | null {
+  const p = a.needs_input?.pending;
+  return typeof p === "number" ? `${a.state_since ?? ""}:${p}` : (a.state_since ?? null);
+}
+
+/** A 0.52 `last_tool` as the sidebar line (verb, target, ±); null when there is none. */
+export function lastToolOfHost(t: HostLastTool | null | undefined): string | null {
+  if (!t?.name) return null;
+  return toolLine({ type: "tool", name: t.name, target: t.input_summary ?? null, output: [], added: t.added ?? null, removed: t.removed ?? null });
 }
 
 /** The name of the transcript's last tool call still waiting for its result (`ExitPlanMode`,
@@ -947,7 +981,9 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   /** Parsed prompts by pane (null entries are dropped). */
   const needsInput = signal<Record<string, NeedsInput>>({});
   const queue = signal<Record<string, QueuedPrompt>>({});
-  const leaseRequests = signal<LeaseRequest[]>([]);
+  const ownLeaseRequests = signal<LeaseRequest[]>([]);
+  /** The host's list on 0.52, else the model's own. */
+  const leaseRequests = computed<LeaseRequest[]>(() => host.hostLeaseRequests?.() ?? ownLeaseRequests());
   /** Lanes the user holds besides the unassigned ones (e.g. "product"). */
   const userLanes = signal<string[]>([]);
   /** The agent the user is looking at (no notifications for it). */
@@ -959,7 +995,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   const hostTx = signal<Record<string, { items: TranscriptItem[]; cursor: string | null; supported: boolean }>>({});
   /** 0.50: agents answered from the app, by name → the state_since of the prompt answered, so the
    * card leaves at once instead of waiting for the host's next agent.state. */
-  const answered = signal<Record<string, number | null>>({});
+  const answered = signal<Record<string, number | string | null>>({});
   /** 0.50: the last tool line of agents whose transcript nobody watches, by agent id (read at most
    * every ACTIVITY_POLL_MS while they work; only the line and the cursor are kept). */
   const lastTool = signal<Record<string, string>>({});
@@ -1003,7 +1039,9 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       const rawHostState = f?.agent_state ? (a.state ?? null) : null;
       // The user answered the prompt: the host still says needs_input until the next hook, but
       // the agent is running again (else it reads Idle while the approved command runs).
-      const answeredHere = rawHostState === "needs_input" && a.name in done && done[a.name] === (a.state_since ?? null);
+      // 0.52 stacked prompts: answering one leaves the state (and its since) as it was with one
+      // fewer `pending`: the next prompt is a new one (promptKeyOf), not the answered one.
+      const answeredHere = rawHostState === "needs_input" && a.name in done && done[a.name] === promptKeyOf(a);
       const hostState = answeredHere ? "working" : rawHostState;
       let needs = parsed;
       if (parsed && parsed.kind === "question" && !parsed.prompt) {
@@ -1060,7 +1098,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         contextBudget: a.context_budget ?? null,
       };
       const tx = hostTx()[a.id];
-      const last = tx?.supported ? lastToolLine(tx.items) : (tools[a.id] ?? null);
+      // 0.52: the hooks' last_tool; older hosts: the transcript (open, or read for the line).
+      const last = "last_tool" in a ? lastToolOfHost(a.last_tool) : tx?.supported ? lastToolLine(tx.items) : (tools[a.id] ?? null);
       return { ...base, activity: activityOf(base, pane, last, tasks) } as AgentView;
     });
     const next = new Map<string, AgentView>();
@@ -1483,7 +1522,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     if (!a) return;
     const hostAsks = !!features()?.agent_state && a.state === "needs_input";
     // -1 never matches a state_since: it only hides a stale program_status.
-    answered.set({ ...answered(), [a.name]: hostAsks ? (a.state_since ?? null) : -1 });
+    answered.set({ ...answered(), [a.name]: hostAsks ? promptKeyOf(a as AgentSummary) : -1 });
   }
 
   function clearAnswered(name: string | null): void {
@@ -1663,8 +1702,10 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
    * agent.transcript event), each at most every ACTIVITY_POLL_MS. */
   function pollActivity(now: number): void {
     if (!features()?.transcript || !host.agentTranscript || !host.online()) return;
+    // 0.52 agents carry last_tool: no transcript read for the line.
+    const hostLine = new Set((host.agents() as AgentSummary[]).filter((a) => "last_tool" in a).map((a) => a.id));
     for (const v of views()) {
-      if (txWatchers.has(v.id) || hostTx()[v.id] || actFetching.has(v.id)) continue;
+      if (hostLine.has(v.id) || txWatchers.has(v.id) || hostTx()[v.id] || actFetching.has(v.id)) continue;
       if (!(v.busy || v.state === "working")) continue;
       if (actCursor.has(v.id) && !actDirty.has(v.id)) continue;
       if (now - (actAt.get(v.id) ?? 0) < ACTIVITY_POLL_MS) continue;
@@ -1728,7 +1769,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     setFocusedAgent: (agent: string | null) => focusedAgent.set(agent),
     setUserLanes: (lanes: string[]) => userLanes.set(lanes),
     /** Lease requests addressed to the user (no operator call yet: API gap 35). */
-    setLeaseRequests: (reqs: LeaseRequest[]) => leaseRequests.set(reqs),
+    setLeaseRequests: (reqs: LeaseRequest[]) => ownLeaseRequests.set(reqs),
     /** Parses a pane's screen now (a screen opening, a test). */
     checkNeedsInput: checkPane,
     /** Re-evaluates transitions now (tests; the tick does it every `tickMs`). */
@@ -1931,7 +1972,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         scrollback.set({});
         needsInput.set({});
         firstSeen.set({});
-        leaseRequests.set([]);
+        ownLeaseRequests.set([]);
         hostTx.set({});
         lastTool.set({});
         answered.set({});

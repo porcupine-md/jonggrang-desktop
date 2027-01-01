@@ -5,8 +5,10 @@
 // to agent" and "Log"), CHANGED FILES (from the task's diff), LEASE REQUESTS
 // and LEASES. A task-less agent shows AGENT (role, harness, model, pane, cwd)
 // and RECENT TASKS (the last 3 it finished) instead. Sections without data are
-// not drawn. Lease requests have no operator call (API gap 35): Release asks
-// the holding agent to release it; Keep dismisses the request here.
+// not drawn. Lease requests: a 0.52 host lists them (lease_requests) and
+// Release / Keep answer for the holder (lease_release {task, glob, commit},
+// lease_keep {request_id, reason}); older hosts have no call (API gap 35):
+// Release asks the holding agent to release it, Keep dismisses it here.
 import { cleanup, computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import type { LeaseRequest, Store, TaskDetail, TaskSummary } from "../../store";
 import { ActionButton, type CheckState, CheckStrip, checkSteps, errorText, Icon, Label } from "../../ui";
@@ -79,6 +81,8 @@ export function Rail(props: RailProps) {
   const files = signal<ChangedFile[]>([]);
   const gateTail = signal<string | null>(null);
   const sendState = signal<string | null>(null);
+  /** A refused lease_release / lease_keep (e.g. touched files without commit). */
+  const leaseError = signal<string | null>(null);
   const now = signal(Date.now());
   const clock = setInterval(() => now.set(Date.now()), 15000);
   cleanup(() => clearInterval(clock));
@@ -122,7 +126,8 @@ export function Rail(props: RailProps) {
   const meta = () => (props.task ? s.taskMeta(props.task.id) : null);
   /** The gate event time: when the gate last passed (the ledger's done / approval event). */
   const lastRun = () => {
-    const at = meta()?.doneAt;
+    const g = detail()?.gate;
+    const at = g?.at != null ? g.at * 1000 : meta()?.doneAt;
     return at ? railClock(at, now()) : undefined;
   };
   const since = () => {
@@ -160,7 +165,8 @@ export function Rail(props: RailProps) {
       .tasks()
       .filter((t) => t.status === "done" && !!t.assignee && mine.has(t.assignee))
       .map((t) => ({ t, m: s.taskMeta(t.id) }))
-      .sort((a, b) => (b.m.doneAt ?? 0) - (a.m.doneAt ?? 0))
+      // 0.52 has no finish time per task in team_status: the newest claim orders them then.
+      .sort((a, b) => (b.m.doneAt ?? b.m.claimedAt ?? 0) - (a.m.doneAt ?? a.m.claimedAt ?? 0))
       .slice(0, 3);
   };
 
@@ -175,11 +181,32 @@ export function Rail(props: RailProps) {
     }
   };
   const release = async (r: LeaseRequest, commit: boolean) => {
+    leaseError.set(null);
+    if (r.hostId != null) {
+      try {
+        await s.leaseRelease(r, commit);
+      } catch (e) {
+        leaseError.set(errorText(e));
+      }
+      return;
+    }
     try {
       await s.prompt(props.agent, `${r.from} asks for your lease on ${r.glob}${r.reason ? ` (${r.reason})` : ""}. Release it with lease_release${commit ? " and commit: true" : ""}.`);
       s.setLeaseRequests(s.leaseRequests().filter((x) => x.id !== r.id));
     } catch (e) {
       sendState.set(errorText(e));
+    }
+  };
+  const keep = async (r: LeaseRequest) => {
+    leaseError.set(null);
+    if (r.hostId == null) {
+      s.setLeaseRequests(s.leaseRequests().filter((x) => x.id !== r.id));
+      return;
+    }
+    try {
+      await s.leaseKeep(r, `${props.agent} keeps ${r.glob} for now (answered from the app).`);
+    } catch (e) {
+      leaseError.set(errorText(e));
     }
   };
   const harnessOf = (name: string) => {
@@ -274,7 +301,7 @@ export function Rail(props: RailProps) {
           <CheckStrip testID="rail-check" steps={steps()} lastRun={lastRun()} />
           <If when={checks().Gate === "failed"}>
             <View testID="rail-gate-failed" class="gap-1.5 rounded-md bg-tone-red-bg px-3 py-2">
-              <Label testID="rail-gate-summary" size="sm" tone="red" truncate>{gateFailSummary(gateTail())}</Label>
+              <Label testID="rail-gate-summary" size="sm" tone="red" truncate>{gateFailSummary(gateTail() ?? (detail()?.gate?.passed === false ? (detail()?.gate?.summary ?? null) : null))}</Label>
               <View class="flex-row items-center gap-1">
                 <If when={s.canAct()}>
                   <ActionButton testID="rail-send-failure" label="Send failure to agent" icon="send" kind="ghost" size="sm" onPress={() => void sendFailure()} />
@@ -314,10 +341,13 @@ export function Rail(props: RailProps) {
                 harness={harnessOf(r().from)}
                 now={now()}
                 onRelease={(commit) => void release(r(), commit)}
-                onKeep={() => s.setLeaseRequests(s.leaseRequests().filter((x) => x.id !== r().id))}
+                onKeep={() => void keep(r())}
               />
             )}
           </Each>
+          <If when={leaseError()}>
+            <Label testID="rail-lease-error" size="sm" tone="red">{leaseError() ?? ""}</Label>
+          </If>
         </Section>
       </If>
 

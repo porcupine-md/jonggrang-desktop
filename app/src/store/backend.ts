@@ -8,6 +8,7 @@ import type {
   AgentFeatures,
   AgentPromptOptions,
   HarnessList,
+  HostLeaseRequest,
   HostPromptList,
   TranscriptPage,
   FileList,
@@ -195,6 +196,14 @@ export interface Backend {
   /** esc in the agent's pane; on a 0.49 host the native core falls back to pane_keys into `pane`. */
   agentInterrupt(agent: string, pane?: string): Promise<unknown>;
   harnessStatus(): Promise<HarnessList>;
+
+  // 0.52 lease requests (tools lease_requests / lease_release / lease_keep; older hosts reject)
+  /** The open lease requests, oldest first. */
+  leaseRequests(): Promise<HostLeaseRequest[]>;
+  /** Releases `task`'s leases that `glob` covers, for its holder (`commit`: commit its touched files first). */
+  leaseRelease(task: string, glob: string, commit?: boolean): Promise<unknown>;
+  /** Declines lease request `requestId`; the requester is told `reason`. */
+  leaseKeep(requestId: number, reason: string): Promise<unknown>;
 
   // events
   /** One long-poll from `cursor` (null: from now); `kinds` are kind prefixes. */
@@ -435,6 +444,9 @@ export function nativeBackend(): Backend {
     agentPromptSendNow: async (id, i) => reply(await Jg.agentPromptSendNow(id, opt(i))),
     agentInterrupt: async (a, p) => reply(await Jg.agentInterrupt(a, opt(p))),
     harnessStatus: async () => parse<HarnessList>(await Jg.harnessStatus()),
+    leaseRequests: async () => parse<{ requests?: HostLeaseRequest[] }>(await Jg.leaseRequests()).requests ?? [],
+    leaseRelease: async (t, g, c) => reply(await Jg.leaseRelease(t, g, opt(c))),
+    leaseKeep: async (id, r) => reply(await Jg.leaseKeep(id, r)),
 
     nextEvents: async (c, k, t) => parse<EventBatch>(await Jg.nextEvents(c, k, opt(t))),
   };

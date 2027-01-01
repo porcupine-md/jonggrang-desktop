@@ -14,6 +14,7 @@ import type {
   AgentPromptOptions,
   AgentSummary,
   HarnessInfo,
+  HostLeaseRequest,
   HostNeedsInput,
   HostPrompt,
   HostTranscriptEvent,
@@ -292,6 +293,61 @@ export class MockBackend implements Backend {
       { id: "e3", kind: "tool_use", text: "", name: "Edit", input_summary: "src/api/routes.ts" },
       { id: "e4", kind: "tool_result", text: "", ok: true, summary: "Updated src/api/routes.ts with 12 additions" },
     ];
+    return m;
+  }
+
+  /** The v50 fixture on a 0.52 host: the lease-request tools; tasks with claimed_at / commit /
+   * files (task_get with commit and gate); agents with last_tool, a live model, launch_model and
+   * permission_mode; needs_input with kind, tool/target and the pane's options. One open lease
+   * request (worker-2 asks for worker-3's src/api/**). */
+  static v52(): MockBackend {
+    const m = MockBackend.v50();
+    m.tools = [...m.tools, ...MOCK_TOOLS_052];
+    const now = 1798790000;
+    const meta: Record<string, { claimed_at: number | null; commit: string | null; files: number }> = {
+      "login-form": { claimed_at: now - 600, commit: null, files: 2 },
+      signup: { claimed_at: now - 500, commit: null, files: 0 },
+      "api-routes": { claimed_at: now - 400, commit: null, files: 3 },
+      billing: { claimed_at: now - 900, commit: null, files: 1 },
+      docs: { claimed_at: null, commit: null, files: 0 },
+      theme: { claimed_at: now - 3000, commit: "a1b2c3d4e5", files: 4 },
+      "api-auth": { claimed_at: now - 1200, commit: "9f8e7d6c5b", files: 2 },
+      search: { claimed_at: null, commit: null, files: 0 },
+    };
+    for (const t of m.data.board.tasks) Object.assign(t, meta[t.id] ?? { claimed_at: null, commit: null, files: 0 });
+    Object.assign(m.data.tasks.theme, { commit: "a1b2c3d4e5", gate: { passed: true, at: now - 2000, summary: null } });
+    Object.assign(m.data.tasks.billing, { commit: null, gate: { passed: false, at: now - 100, summary: "2 tests failed" } });
+    for (const a of m.data.board.agents as AgentSummary[]) {
+      Object.assign(a, { last_tool: null, launch_model: a.model ?? null, permission_mode: a.harness === "claude" ? "default" : null });
+    }
+    const set = (name: string, patch: Partial<AgentSummary>) => {
+      const a = m.data.board.agents.find((x) => x.name === name);
+      if (a) Object.assign(a, patch);
+    };
+    set("worker-1", {
+      needs_input: {
+        kind: "permission",
+        text: "Claude needs your permission to use Bash",
+        tool: "Bash",
+        target: "rm -rf dist",
+        options: [
+          { key: "1", label: "Yes" },
+          { key: "2", label: "Yes, and don't ask again for rm commands" },
+          { key: "3", label: "Yes, and switch to auto mode" },
+          { key: "4", label: "No, and tell Claude what to do differently (esc)" },
+        ],
+        options_source: "pane",
+        answer_keys: ["1", "2", "3", "4"],
+        pending: 1,
+      },
+    });
+    set("worker-3", {
+      model: "claude-opus-5-5",
+      launch_model: "sonnet",
+      permission_mode: "acceptEdits",
+      last_tool: { name: "Edit", input_summary: "src/api/users.ts", at: now + 190, added: 9, removed: 1 },
+    });
+    m.leaseRequestList = [{ id: 1, path: "src/api/users.ts", reason: "needs the user type", from_task: "signup", from_agent: "worker-2", to_task: "api-routes", to_agent: "worker-3", glob: "src/api/**", at: now }];
     return m;
   }
 
@@ -854,7 +910,24 @@ export class MockBackend implements Backend {
     const since = Math.floor(Date.now() / 1000);
     const from = a.state ?? null;
     Object.assign(a, { state, state_since: since, needs_input: state === "needs_input" ? needs_input : null });
-    this.emit({ type: "agent_state", agent: a.id, project: this.data.board.project ?? null, state, from, since, needs_input: a.needs_input ?? null });
+    this.emit({ type: "agent_state", agent: a.id, project: this.data.board.project ?? null, state, from, since, needs_input: a.needs_input ?? null, raw: this.agentStateRaw(a, state, from, since) });
+  }
+
+  /** Test control (0.52): the agent's last_tool / live model / permission_mode change (patches
+   * team_status, emits agent.state with `from` equal to `state`). */
+  setAgentLive(agent: string, patch: Pick<AgentSummary, "last_tool" | "model" | "permission_mode" | "context_budget">): void {
+    const a = this.agentOf(agent);
+    Object.assign(a, patch);
+    const state = a.state ?? null;
+    const since = a.state_since ?? null;
+    this.emit({ type: "agent_state", agent: a.id, project: this.data.board.project ?? null, state, from: state, since, needs_input: a.needs_input ?? null, raw: this.agentStateRaw(a, state, state, since) });
+  }
+
+  /** The host's agent.state event object: 0.52 fields in `data` only when the agent has them. */
+  private agentStateRaw(a: AgentSummary, state: string | null, from: string | null, since: number | null): unknown {
+    const data: Record<string, unknown> = { state, from, since, detail: a.needs_input ?? null };
+    for (const k of ["last_tool", "model", "launch_model", "permission_mode", "context_budget"] as const) if (k in a) data[k] = a[k];
+    return { kind: "agent.state", agent: a.id, project: this.data.board.project ?? null, data };
   }
 
   /** Test control: `agent`'s host transcript grows (emits agent.transcript). */
@@ -953,6 +1026,46 @@ export class MockBackend implements Backend {
   }
   harnessStatus() {
     return this.call("harnessStatus", [], () => (this.online(), this.needs("harness_status"), { harnesses: this.harnesses }));
+  }
+
+  // --- 0.52 lease requests ---
+  /** Open lease requests (`lease_requests`), oldest first. */
+  leaseRequestList: HostLeaseRequest[] = [];
+  leaseRequests() {
+    return this.call("leaseRequests", [], () => (this.online(), this.needs("lease_requests"), [...this.leaseRequestList]));
+  }
+  leaseRelease(task: string, glob: string, commit?: boolean) {
+    return this.call("leaseRelease", [task, glob, commit], () => {
+      this.online();
+      this.needs("lease_release");
+      const b = this.data.board;
+      const gone = b.leases.filter((l) => l.task === task && l.glob === glob);
+      if (gone.length === 0) throw new Error(`task ${task} holds no lease covered by ${glob}`);
+      b.leases = b.leases.filter((l) => !gone.includes(l));
+      const answered = this.leaseRequestList.filter((r) => r.to_task === task && r.glob === glob);
+      this.leaseRequestList = this.leaseRequestList.filter((r) => !answered.includes(r));
+      this.emit(this.leaseEvent("lease.released", task, { glob, commit: !!commit, requests: answered.map((r) => r.id) }));
+      return { released: [glob], requests: answered.map((r) => r.id) } as unknown;
+    });
+  }
+  leaseKeep(requestId: number, reason: string) {
+    return this.call("leaseKeep", [requestId, reason], () => {
+      this.online();
+      this.needs("lease_keep");
+      const r = this.leaseRequestList.find((x) => x.id === requestId);
+      if (!r) throw new Error(`no open lease request ${requestId}`);
+      this.leaseRequestList = this.leaseRequestList.filter((x) => x !== r);
+      this.emit(this.leaseEvent("lease.kept", r.to_task ?? null, { request: requestId, reason }));
+      return { kept: requestId } as unknown;
+    });
+  }
+  /** Test control: an agent asks for a lease (emits lease.requested). */
+  requestLease(r: HostLeaseRequest): void {
+    this.leaseRequestList = [...this.leaseRequestList, r];
+    this.emit(this.leaseEvent("lease.requested", r.to_task ?? null, { request: r.id, glob: r.glob }));
+  }
+  private leaseEvent(kind: string, task: string | null, data: Record<string, unknown>): JgEvent {
+    return { type: "ledger", family: "lease", action: kind.slice(6), kind, project: this.data.board.project ?? null, task, agent: null, data };
   }
 
   private agentStatus(agent: string, status: string, action: string) {
@@ -1531,6 +1644,9 @@ export const MOCK_TOOLS = [
 
 /** Tools a 0.50 host adds (MockBackend.v50). */
 export const MOCK_TOOLS_050 = ["agent_transcript", "agent_prompt_list", "agent_prompt_cancel", "agent_prompt_send_now", "agent_interrupt", "harness_status"];
+
+/** Tools a 0.52 host adds (MockBackend.v52). */
+export const MOCK_TOOLS_052 = ["lease_requests", "lease_release", "lease_keep"];
 
 const MOCK_KEY_NAMES = [
   "enter", "esc", "tab", "backspace", "space", "up", "down", "left", "right", "menu", "plus", "minus", "comma",

@@ -3,8 +3,8 @@ jg-bridge: gaps in jonggrang-sdk / the operator API for a fully native UI
 
 Status against jonggrang-sdk 0.52.0 (git rev b312b4fb, the v0.52.0 tag).
 0.52 closed items 24, 25, 27, 28, 35, 36, 40, 41 and 44 in the bridge; the
-app side of 35, 36, 40 and 41 (using the new fields and calls in the store
-and UI) is task t7. Items 1-30 were checked against 0.48.0, 31-38 against
+app side of 35, 36, 40 and 41 (the new fields and calls in the store and
+UI) is done (t7). Items 1-30 were checked against 0.48.0, 31-38 against
 0.49.0 and 0.50.0, 39 against 0.51.0. Each entry: the gap, then CLOSED (by
 which API, and the bridge call) or OPEN (what the bridge does meanwhile,
 what would close it). Hosts on older versions get the old behaviour: the
@@ -181,12 +181,13 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     operator tools lease_requests, lease_release {task, glob, commit} and
     lease_keep {request_id, reason} (Remote::lease_requests /
     lease_release / lease_keep; native lease_requests / lease_release /
-    lease_keep). The Rail buttons are the app side (t7). Older hosts: no
+    lease_keep). The Rail's Release / Keep buttons call them (store.leaseRelease /
+    leaseKeep; the list refreshes on lease.requested / released / kept). Older hosts: no
     such tools; the app shows the leases from ledger
     deltas only.
 36. task_get had no gate result and no commit field. CLOSED in 0.52 by
     `commit` and `gate {passed, at, summary}` on task_get (Remote::task_get;
-    TaskDetail keeps them in its extra fields, read by t7). The gate's
+    TaskDetail keeps them in its extra fields, read by the Rail's last run and store.taskMeta). The gate's
     output is still gate_log {task, max_bytes} (Remote::gate_log -> GateLog),
     which answers "no gate log for task …" for a gate that ran elsewhere or
     never. Older hosts: the commit is only in review_list's approvals and in
@@ -218,7 +219,7 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     every project.
 40. No claim time, commit or file count on tasks. CLOSED in 0.52 by
     `claimed_at`, `commit` and `files` on team_status tasks (passed through
-    in the SDK's extra fields; the store side is t7). Older hosts:
+    in the SDK's extra fields; store.taskMeta / loadTaskFiles prefer them). Older hosts:
     Remote::task_ledger reads events_history (task.claimed / task.done /
     task.approval, newest 500) into [{task, claimed_at, claimed_by,
     done_at, commit}], kept current by live task events (store.taskLedger /
@@ -226,7 +227,8 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     demand (store.loadTaskFiles).
 41. No per-agent latest action on team_status. CLOSED in 0.52 by
     `last_tool {name, input_summary, added, removed}` on team_status agents
-    and agent.state (passed through; the sidebar side is t7). Older hosts:
+    and agent.state (passed through; it is the sidebar's activity line, with no transcript
+    read). Older hosts:
     the sidebar's activity line reads agent_transcript for working agents
     nobody watches (at most every 5 s, after agent.transcript events), and
     0.49 hosts and pi/opencode fall back to program_status msg. Still OPEN:
@@ -283,3 +285,12 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     ask again" key as it appears. Closing it: jonggrang pre-allows
     mcp__jonggrang__* at team start even in --ask, or team_set
     {allow_tools: ["mcp__jonggrang__*"]} writes the rule for each agent.
+50. team_status needs_input has no `pending` (0.52). The SDK's NeedsInput
+    struct (kind, text, tool, target, options, options_source, dialog,
+    answer_keys) has no `pending` field and no flatten, so the count of
+    stacked prompts is dropped from team_status; only the agent.state
+    event's raw data.detail carries it. OPEN. The store reads it from
+    agent.state (applyAgentState) and keys an answered prompt by
+    state_since plus pending (agentModel promptKeyOf); without it, by
+    state_since alone. Closing it: `pending` on NeedsInput (or #[serde(flatten)]
+    extras).

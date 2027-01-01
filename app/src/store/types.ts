@@ -118,6 +118,12 @@ export interface TaskSummary {
   status?: TaskStatus | null;
   assignee?: string | null;
   deps?: string[] | null;
+  /** 0.52 team_status: unix seconds of the newest claim (null: never claimed). */
+  claimed_at?: number | null;
+  /** 0.52 team_status: the commit its last passed gate made. */
+  commit?: string | null;
+  // 0.52 team_status also has `files` (how many files it touched, a number); left untyped: older
+  // fixtures put a path list there. Read it with a typeof check.
   [extra: string]: unknown;
 }
 
@@ -127,6 +133,10 @@ export interface TaskDetail extends TaskSummary {
   accept?: string | null;
   role?: string | null;
   note?: string | null;
+  /** 0.52: the commit its last passed gate made. */
+  commit?: string | null;
+  /** 0.52: the last gate run (null when task_done never ran it). */
+  gate?: HostGate | null;
 }
 
 export interface Agent {
@@ -174,8 +184,46 @@ export interface AgentSummary extends Agent {
   needs_input?: HostNeedsInput | null;
   /** 0.50: context tokens used; null when unknown. */
   context_tokens?: number | null;
-  /** 0.50: tokens that count as 100 % context; null when unknown. */
+  /** 0.50: tokens that count as 100 % context; null when unknown (0.52: follows the live model). */
   context_budget?: number | null;
+  /** 0.52: the latest tool call from the hooks (null before any; absent on older hosts). */
+  last_tool?: HostLastTool | null;
+  /** 0.52: the model it was started with (`model` is then the live one, following `/model`). */
+  launch_model?: string | null;
+  /** 0.52: Claude Code's `default`, `acceptEdits`, `plan`, `bypassPermissions` …; null when the
+   * harness reports none. */
+  permission_mode?: string | null;
+}
+
+/** 0.52 `last_tool`: an agent's latest tool call. */
+export interface HostLastTool {
+  name: string;
+  input_summary?: string | null;
+  /** Unix seconds. */
+  at?: number | null;
+  added?: number | null;
+  removed?: number | null;
+}
+
+/** 0.52 `lease_requests` entry (an agent asks the task leasing `path` to release it). */
+export interface HostLeaseRequest {
+  id: number;
+  path?: string | null;
+  reason?: string | null;
+  from_task?: string | null;
+  from_agent?: string | null;
+  to_task?: string | null;
+  to_agent?: string | null;
+  glob?: string | null;
+  at?: number | string | null;
+}
+
+/** 0.52 task_get `gate`: the last gate run. */
+export interface HostGate {
+  passed: boolean;
+  /** Unix seconds. */
+  at?: number | null;
+  summary?: string | null;
 }
 
 /** What a 0.50 agent waits on (`AgentSummary.needs_input`). */
@@ -194,6 +242,10 @@ export interface HostNeedsInput {
   options?: { key: string; label?: string }[];
   /** 0.51: a startup dialog (`trust`, `bypass`, `mcp`). */
   dialog?: string | null;
+  /** 0.52: `pane` (options are the prompt's rows) or `fallback` (the harness's usual keys). */
+  options_source?: string | null;
+  /** 0.52: how many stacked permission prompts wait (parallel tool calls); absent when unknown. */
+  pending?: number | null;
 }
 
 /** Which 0.50 agent tools the host offers (`Jg.agentFeatures()`, from tools/list); all false on 0.49. */

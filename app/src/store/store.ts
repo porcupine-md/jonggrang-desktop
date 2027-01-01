@@ -13,7 +13,7 @@
 
 import { batch, computed, signal, Storage } from "nsh";
 import type { Backend } from "./backend";
-import { createAgentModel, type AgentModelOptions } from "./agentModel";
+import { createAgentModel, type AgentModelOptions, type LeaseRequest } from "./agentModel";
 import { applyDelta, deltaOf } from "./delta";
 import { handled } from "./promise";
 import { findProject, isProjectAmbiguous, liveAgents, projectOfPane, qualifyPane, type ProjectTeam } from "./scope";
@@ -23,6 +23,7 @@ import type {
   AgentPromptOptions,
   AgentSummary,
   HarnessInfo,
+  HostLeaseRequest,
   Board,
   BoardPlacement,
   ConnState,
@@ -247,6 +248,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   const taskLedger = signal<Record<string, TaskLedger>>({});
   /** Files each task touched (`diff {task}`), read on demand by `loadTaskFiles`. */
   const taskFiles = signal<Record<string, number>>({});
+  /** 0.52: the host's open lease requests (`lease_requests`); null on an older host or until read. */
+  const hostLeaseRequests = signal<LeaseRequest[] | null>(null);
   /** The project whose task_ledger was read (null: none yet on this connection). */
   let ledgerFor: string | null = null;
   /** A snapshot is due: read task_ledger again (events may have been missed). */
@@ -626,6 +629,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       void refreshTaskLedger(project);
     }
     if (supports("review_list")) backend.reviewList().then((q) => reviewQueue.set(q), quiet);
+    if (supports("lease_requests")) void refreshLeaseRequests();
     const open = taskDetail();
     if (open) taskDetail.set(await backend.task(open.id));
   }
@@ -747,6 +751,16 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       state_since: e.since ?? cur.state_since ?? null,
       needs_input: e.state === "needs_input" ? (e.needs_input ?? null) : null,
     };
+    // 0.52: last_tool, the live model, launch_model, permission_mode and context_budget ride in
+    // the event's data (the bridge keeps them in `raw`), and `detail.pending` (stacked prompts).
+    const data = (e.raw as { data?: Record<string, unknown> } | null | undefined)?.data;
+    if (data && typeof data === "object") {
+      for (const k of ["last_tool", "model", "launch_model", "permission_mode", "context_budget"] as const) {
+        if (k in data) (next as Record<string, unknown>)[k] = data[k] ?? null;
+      }
+      const pending = (data.detail as { pending?: unknown } | null | undefined)?.pending;
+      if (next.needs_input && typeof pending === "number") next.needs_input = { ...next.needs_input, pending };
+    }
     if (e.delta?.agent) {
       const d = e.delta.agent;
       if (d.status !== undefined) next.status = d.status;
@@ -961,7 +975,13 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         taskFiles.set({});
       });
     }
-    if (!supports("events_history")) return;
+    // 0.52: team_status tasks carry claimed_at / commit / files; no events_history reconstruction.
+    // Before the board is read the host's kind is unknown: refreshTeam runs this again then.
+    if (!board()) {
+      ledgerStale = true;
+      return;
+    }
+    if (!supports("events_history") || hostTaskDetail()) return;
     try {
       const list = await backend.taskLedger();
       if (ledgerFor !== project) return;
@@ -994,10 +1014,40 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     }
   }
 
+  /** 0.52: team_status tasks carry `claimed_at` / `commit` / `files` (the ledger and the diff
+   * counts are only for older hosts). */
+  function hostTaskDetail(): boolean {
+    return (board()?.tasks ?? []).some((t) => "files" in t || "claimed_at" in t);
+  }
+
+  /** 0.52: reads the host's open lease requests (null before 0.52). */
+  async function refreshLeaseRequests(): Promise<void> {
+    if (!supports("lease_requests")) {
+      hostLeaseRequests.set(null);
+      return;
+    }
+    try {
+      const list = await backend.leaseRequests();
+      hostLeaseRequests.set(list.map(leaseRequestOfHost));
+    } catch (e) {
+      quiet(e);
+    }
+  }
+  let leaseReqTimer: ReturnType<typeof setTimeout> | undefined;
+  function scheduleLeaseRequests(): void {
+    if (leaseReqTimer !== undefined || !supports("lease_requests")) return;
+    leaseReqTimer = setTimeout(() => {
+      leaseReqTimer = undefined;
+      void refreshLeaseRequests();
+    }, opt.teamDebounceMs);
+  }
+
   const filesLoading = new Set<string>();
   /** Reads how many files `task` touched (its `diff {task}`) into `taskFiles`; cached until the
    * task is claimed or passes again. */
   async function loadTaskFiles(task: string): Promise<number | null> {
+    const own = tasks().find((t) => t.id === task)?.files;
+    if (typeof own === "number") return own;
     if (task in taskFiles()) return taskFiles()[task];
     if (filesLoading.has(task) || !supports("diff")) return null;
     filesLoading.add(task);
@@ -1065,6 +1115,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
           if (e.family !== "operator") {
             noteTaskEvent(e);
             applyLedger(e);
+            if (e.kind === "lease.requested" || e.kind === "lease.released" || e.kind === "lease.kept") scheduleLeaseRequests();
           }
           break;
         case "workspace":
@@ -1456,6 +1507,19 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
      * claimed it (agent id), finished (ms), commit (short hash), files (after loadTaskFiles).
      * Each null when unknown. Reactive. */
     taskMeta: (task: string): TaskMeta => {
+      const own = tasks().find((x) => x.id === task);
+      // 0.52: team_status has claimed_at / commit / files; the gate time comes from task_get.
+      if (own && ("files" in own || "claimed_at" in own)) {
+        const d = taskDetail();
+        const gateAt = d?.id === task && d.gate?.passed ? (d.gate.at ?? null) : null;
+        return {
+          claimedAt: typeof own.claimed_at === "number" ? own.claimed_at * 1000 : null,
+          claimedBy: own.claimed_at != null ? (own.assignee ?? null) : null,
+          doneAt: gateAt != null ? gateAt * 1000 : null,
+          commit: own.commit ?? (d?.id === task ? (d.commit ?? null) : null),
+          files: typeof own.files === "number" ? own.files : null,
+        };
+      }
       const t = taskLedger()[task];
       const f = taskFiles()[task];
       return {
@@ -1648,6 +1712,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         confirms.set([]);
         taskLedger.set({});
         taskFiles.set({});
+        hostLeaseRequests.set(null);
         projectTeams.set({});
         loadedStatus.set({});
       });
@@ -1825,6 +1890,24 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     sessionKill: (session: string, deleteState?: boolean) => act(`sessionKill:${session}`, () => backend.sessionKill(session, deleteState)),
     /** `gate_log` (0.49): the end of a task's newest gate log (rejects `no gate log …` or `unsupported:`). */
     gateLog: (task: string, maxBytes?: number) => backend.gateLog(task, maxBytes),
+    /** 0.52: the host answers lease requests (`lease_requests` listed); older hosts: no calls. */
+    hostLeaseRequestsOn: (): boolean => hostLeaseRequests() !== null,
+    /** 0.52 `lease_release`: releases `req.glob` of `req.task` for its holder (`commit`: commit the
+     * task's touched files there first, which asks a host confirm). */
+    async leaseRelease(req: LeaseRequest, commit = false): Promise<unknown> {
+      if (!req.task) throw new Error("lease request names no task");
+      const r = await act(`leaseRelease:${req.id}`, () => backend.leaseRelease(req.task!, req.glob, commit));
+      await refreshLeaseRequests();
+      return r;
+    },
+    /** 0.52 `lease_keep`: declines the request; the requester is told `reason`. */
+    async leaseKeep(req: LeaseRequest, reason: string): Promise<unknown> {
+      if (req.hostId == null) throw new Error("not a host lease request");
+      const r = await act(`leaseKeep:${req.id}`, () => backend.leaseKeep(req.hostId!, reason));
+      await refreshLeaseRequests();
+      return r;
+    },
+    refreshLeaseRequests,
   };
 
   // --- v4 agent model (agentModel.ts): status, needs-input, transcript, attention, queue ---
@@ -1853,6 +1936,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       agentPromptCancel: store.agentPromptCancel,
       agentPromptSendNow: store.agentPromptSendNow,
       agentInterrupt: store.agentInterrupt,
+      hostLeaseRequests,
       fail,
     },
     opt.model,
@@ -1929,6 +2013,21 @@ export function ledgerSeconds(at: unknown): number | null {
     return Number.isFinite(ms) ? ms / 1000 : null;
   }
   return null;
+}
+
+/** A 0.52 `lease_requests` entry as the model's LeaseRequest (`at` in ms). */
+export function leaseRequestOfHost(r: HostLeaseRequest): LeaseRequest {
+  const at = ledgerSeconds(r.at);
+  return {
+    id: `host:${r.id}`,
+    hostId: r.id,
+    from: r.from_agent || r.from_task || "an agent",
+    glob: r.glob || r.path || "",
+    path: r.path ?? null,
+    task: r.to_task ?? null,
+    reason: r.reason ?? null,
+    at: at != null ? at * 1000 : null,
+  };
 }
 
 /** Files in a unified diff (`diff --git` headers; `+++ ` lines when there are none). */
