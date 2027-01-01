@@ -59,7 +59,9 @@ test("ledger events without a delta (pre-0.48 host) re-fetch the board; actions 
   const before = mock.callsOf("teamStatus").length;
   await store.reviewApprove("api-auth");
   await until(() => store.tasks().find((t) => t.id === "api-auth")?.status === "done");
-  expect(mock.callsOf("teamStatus").length).toBeGreaterThan(before);
+  // BB-02: the task record is patched from task_get right after the call; the delta-less event
+  // still re-reads team_status.
+  await until(() => mock.callsOf("teamStatus").length > before);
   expect(store.reviews()).toHaveLength(0);
   expect(store.pending()).toHaveLength(0);
 

@@ -214,6 +214,9 @@ export interface AgentStateInput {
   /** The user answered the agent's prompt from the app and nothing newer was reported: a
    * program_status still saying `blocked` is stale (F8). */
   answered?: boolean;
+  /** The one busy signal (busyOf), decided by the caller: when set it replaces agentBusy for
+   * `working`, so the state and the composer / queue / Esc never disagree (BB-01). */
+  busy?: boolean;
 }
 
 /**
@@ -244,6 +247,43 @@ export function agentBusy(i: Pick<AgentStateInput, "pane" | "agentStatus" | "hos
   return ps ? ps.state === "working" || ps.state === "busy" : i.agentStatus === "working";
 }
 
+/** A tool call newer than this counts as in flight while the host says idle (BB-H2); the host's
+ * own in-flight window (jg-core IN_FLIGHT_MAX_SECS). */
+export const TOOL_IN_FLIGHT_SECS = 1800;
+
+/**
+ * BB-01: the ONE busy signal every surface uses (state chip, sidebar row, palette, composer Stop,
+ * queue, Esc). Busy when any of:
+ * - agentBusy: the host's state says working (or, on older hosts, program_status / status);
+ * - the host holds a queued prompt for it (the host itself thinks it is busy), unless it needs input;
+ * - a hook reported a tool call after the host's last idle (BB-H2: team_status says `idle` while a
+ *   long command runs), within TOOL_IN_FLIGHT_SECS;
+ * - the pane's program still reports working while the host says idle.
+ * Never busy once a Stop from the app showed its interrupt (`stopped`).
+ */
+export function busyOf(i: {
+  pane: Pane | null;
+  agentStatus: string | null;
+  hostState: string | null;
+  stateSince?: number | null;
+  lastTool?: HostLastTool | null;
+  hostQueued?: boolean;
+  stopped?: boolean;
+  /** Epoch ms. */
+  now: number;
+}): boolean {
+  if (i.stopped) return false;
+  if (agentBusy(i)) return true;
+  const st = i.hostState;
+  if (st === "needs_input" || st === "failed" || st === "blocked") return false;
+  if (i.hostQueued) return true;
+  if (st !== "idle") return false;
+  const at = i.lastTool?.at ?? null;
+  if (at != null && i.stateSince != null && at > i.stateSince && i.now / 1000 - at < TOOL_IN_FLIGHT_SECS) return true;
+  const ps = i.pane?.program_status ?? null;
+  return !!ps && ps.source !== "agent" && (ps.state === "working" || ps.state === "busy");
+}
+
 /** Every state that applies, highest priority first (never empty). */
 export function agentStatesOf(i: AgentStateInput): AgentState[] {
   const out = new Set<AgentState>();
@@ -259,7 +299,7 @@ export function agentStatesOf(i: AgentStateInput): AgentState[] {
   // (its status line repaints while idle), never when the pane has a program_status.
   const outputCounts = !ps && !i.hostState && (i.harness ?? "claude") !== "claude";
   const recent = outputCounts && (i.recentOutput ?? (i.lastOutputAt != null && i.now - i.lastOutputAt < (i.workingWindowMs ?? 5000)));
-  if (recent || agentBusy(i)) out.add("working");
+  if (recent || (i.busy ?? agentBusy(i))) out.add("working");
   if (task === "done" || task === "approval") out.add("done");
   const alive = !DEAD.has(i.agentStatus ?? "");
   if (out.size === 0) out.add(alive ? "idle" : "done");
@@ -429,11 +469,28 @@ export function attentionItemsOf(i: AttentionInput): AttentionItem[] {
   for (const l of i.leaseRequests) {
     push({ id: `lease:${l.id}`, section: "needs-you", kind: "lease", agent: l.from, pane: i.views.find((v) => v.name === l.from)?.pane ?? null, task: taskOf(l.task), lease: l });
   }
+  const listed = new Set<string>();
   for (const a of i.reviewQueue?.approvals ?? []) {
+    // BB-02: a task the board already has done (approved here, the queue not read again yet) is
+    // no review any more. A rejected one leaves with the queue re-read right after the call.
+    const t = taskOf(a.task);
+    if (t && (t.status === "done" || t.status === "cancelled")) continue;
     const lanes = userLanesPending(a, i.reviewQueue, i.userLanes);
-    if (lanes.length === 0) continue;
     const v = i.views.find((x) => x.name === a.assignee);
-    push({ id: `review:${a.task}`, section: "reviews", kind: "review", agent: a.assignee ?? null, pane: v?.pane ?? null, task: taskOf(a.task) ?? { id: a.task, title: a.title, status: "approval", assignee: a.assignee }, approval: a, lanes });
+    listed.add(a.task);
+    if (lanes.length === 0) {
+      // BB-07: every open lane is a reviewer agent's: still listed under Reviews (never as done),
+      // but not counted as waiting for the user.
+      push({ id: `review:${a.task}`, section: "reviews", kind: "review", agent: a.assignee ?? null, pane: v?.pane ?? null, task: t ?? { id: a.task, title: a.title, status: "approval", assignee: a.assignee }, approval: a, lanes, verb: REVIEWER_VERB });
+      continue;
+    }
+    push({ id: `review:${a.task}`, section: "reviews", kind: "review", agent: a.assignee ?? null, pane: v?.pane ?? null, task: t ?? { id: a.task, title: a.title, status: "approval", assignee: a.assignee }, approval: a, lanes });
+  }
+  // BB-07: a task in approval the review queue does not list (no review_list, or not read yet).
+  for (const t of i.tasks) {
+    if (t.status !== "approval" || listed.has(t.id)) continue;
+    const v = i.views.find((x) => x.name === t.assignee);
+    push({ id: `review:${t.id}`, section: "reviews", kind: "review", agent: t.assignee ?? null, pane: v?.pane ?? null, task: t, lanes: [] });
   }
   for (const t of i.tasks) {
     if (t.status !== "review") continue;
@@ -446,13 +503,18 @@ export function attentionItemsOf(i: AttentionInput): AttentionItem[] {
     }
   }
   for (const v of i.views) {
-    if (v.unseen && v.state === "done") push({ id: `done:${v.name}`, section: "done", kind: "done", agent: v.name, pane: v.pane, task: v.task });
+    // BB-07: a task in approval is listed under Reviews, never as done.
+    if (v.unseen && v.state === "done" && v.task?.status !== "approval") push({ id: `done:${v.name}`, section: "done", kind: "done", agent: v.name, pane: v.pane, task: v.task });
   }
   return out;
 }
 
-/** The amber nav count: open items of the first three sections. */
-export const attentionCountOf = (items: AttentionItem[]) => items.filter((x) => x.section !== "done").length;
+/** The verb of a review whose open lanes are all reviewer agents' (BB-07). */
+export const REVIEWER_VERB = "waiting for a reviewer";
+
+/** The amber nav count: open items of the first three sections (a review only a reviewer agent
+ * holds waits for nobody here, BB-07). */
+export const attentionCountOf = (items: AttentionItem[]) => items.filter((x) => x.section !== "done" && !(x.kind === "review" && x.verb === REVIEWER_VERB)).length;
 
 // --------------------------------------------------------------- transcript
 
@@ -1079,6 +1141,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     const done = answered();
     const tools = lastTool();
     const stopMarks = stops();
+    const queued = queue();
     const built = (host.agents() as AgentSummary[]).map((a) => {
       const pane = paneOfAgent(a, panes, host.projectRoot?.(), host.paneSession?.());
       const task = taskOfAgent(a, tasks);
@@ -1117,6 +1180,16 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       const leaseRequest = reqs.some((r) => r.from === a.name);
       const lastOutputAt = paneId ? (out[paneId] ?? null) : null;
       const harness = harnessOf(a);
+      const busy = busyOf({
+        pane,
+        agentStatus: a.status ?? null,
+        hostState,
+        stateSince: hostState ? (a.state_since ?? null) : null,
+        lastTool: a.last_tool ?? null,
+        hostQueued: queued[a.name]?.hostId != null && !needs,
+        stopped,
+        now,
+      });
       const states = agentStatesOf({
         harness,
         agentStatus: a.status ?? null,
@@ -1133,6 +1206,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         // Older hosts: "idle" makes program_status / output not count as working.
         hostState: stopped && !hostState ? "idle" : hostState,
         answered: a.name in done,
+        busy,
       });
       const base = {
         id: a.id,
@@ -1143,7 +1217,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         task,
         state: states[0],
         states,
-        busy: !stopped && agentBusy({ pane, agentStatus: a.status ?? null, hostState }),
+        busy,
         stopping: stopLive && !stopped,
         needsInput: needs,
         confirm,

@@ -5,7 +5,7 @@ import { expect, open, test } from "nsh/test";
 import {
   answerButtons,
   changedFiles,
-  checksOf,
+  railSteps,
   mentionQuery,
   mentionsOf,
   onlyRaw,
@@ -46,8 +46,8 @@ test("model: density, tool meta, mentions, diff stat, checks", () => {
     { path: "x.ts", status: "M", added: 2, removed: 1 },
     { path: "y.ts", status: "A", added: 1, removed: 0 },
   ]);
-  expect(checksOf("review", true)).toEqual({ Leases: "ok", Gate: "failed", Review: "none", Commit: "none" });
-  expect(checksOf("approval", true).Review).toBe("pending");
+  expect(railSteps("review").map((s) => s.state)).toEqual(["ok", "failed", "pending", "pending"]);
+  expect(railSteps("approval").find((s) => s.id === "review")!.state).toBe("running");
 });
 
 test("model: hook-injected prompts are system cards, not the user's; an empty transcript is not 'only raw'", () => {

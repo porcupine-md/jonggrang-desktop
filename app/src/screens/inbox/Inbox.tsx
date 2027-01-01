@@ -108,6 +108,11 @@ function openItem(c: Ctx, it: AttentionItem): void {
     return;
   }
   if (it.kind === "done" && it.pane) c.store.markSeen(it.pane);
+  // BB-27: a done row is a task: it opens the task's drawer (the agent only when there is none).
+  if (it.kind === "done" && it.task) {
+    openTask(c.store, it.task.id, "overview");
+    return;
+  }
   if (it.agent) c.shell.open({ kind: "agent", name: it.agent, pane: it.pane });
   else if (it.task) openTask(c.store, it.task.id, "overview");
 }

@@ -6,7 +6,7 @@ import { cleanup, effect, keymap, Scroll, signal, Text, untracked, View } from "
 import { Button as BaseButton, Input } from "nsh/base";
 import type { JSX, ViewRef } from "nsh";
 import type { Approval, GateLog, Store, TaskDetail, TranscriptItem } from "../../store";
-import { ActionButton, type CheckState as StripState, CheckStrip, HarnessIcon, Icon, Label, V3_RADIUS, errorText } from "../../ui";
+import { ActionButton, CheckStrip, HarnessIcon, Icon, Label, V3_RADIUS, errorText } from "../../ui";
 import type { ShellApi } from "../types";
 import {
   addComment,
@@ -43,7 +43,6 @@ import {
   authorLine,
   DRAWER_TABS,
   type ActivityLine,
-  type CheckState,
   type DiffFile,
   type DiffLine,
   type DrawerPillTone,
@@ -98,8 +97,6 @@ function Mono(props: { children: string; tone?: "faint" | "muted" | "text" | "st
   return <Text testID={props.testID} class={`font-mono text-[12px] leading-[18px] ${tone()} ${props.class ?? ""}`}>{props.children}</Text>;
 }
 
-/** The drawer's check states as the shared CheckStrip draws them (icons, v5 §5). */
-const STRIP: Record<CheckState, StripState> = { done: "ok", active: "running", failed: "failed", todo: "pending" };
 
 
 function Section(props: { title: string; children?: JSX.Element; testID?: string }) {
@@ -403,7 +400,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
         </If>
       </View>
       <View testID="drawer-checks">
-        <CheckStrip testID="drawer-check" steps={checkStrip(detail()?.status).map((c) => ({ id: c.id, label: c.label, state: STRIP[c.state] }))} />
+        <CheckStrip testID="drawer-check" steps={checkStrip(detail()?.status)} />
       </View>
       <View testID="drawer-tabs" class="mt-1 flex-row gap-5 border-b border-hairline">
         <Each of={DRAWER_TABS} key={(t) => t.id}>

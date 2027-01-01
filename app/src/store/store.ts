@@ -68,6 +68,8 @@ export interface StoreOptions {
   teamDebounceMs?: number;
   /** Pane poller tick (ms): visible panes are read every tick, others every `hiddenEvery` ticks. */
   paneTickMs?: number;
+  /** BB-11: how often host_info is timed again for the sidebar footer's latency while online (ms). */
+  latencyPingMs?: number;
   hiddenEvery?: number;
   /** events_wait timeout (s). */
   eventTimeoutSec?: number;
@@ -98,6 +100,7 @@ export interface StoreOptions {
 const DEFAULTS: Required<StoreOptions> = {
   teamDebounceMs: 50, // delta-less task.* events patch the card first (latency-052), so this only batches
   paneTickMs: 250, // 4 Hz for visible panes
+  latencyPingMs: 15_000,
   hiddenEvery: 4, // 1 Hz otherwise
   eventTimeoutSec: 25,
   eventRetryMs: 2000,
@@ -299,6 +302,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   let teamTimer: number | undefined;
   let queueTimer: number | undefined;
   let paneTimer: number | undefined;
+  let latencyTimer: number | undefined;
   let paneListTimer: number | undefined;
   let tick = 0;
   const watched = new Map<string, number>(); // pane → watchers
@@ -714,16 +718,33 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     } catch (e) {
       quiet(e);
     }
-    if (supports("host_info")) {
-      const t0 = Date.now();
-      backend.hostInfo().then((h) => {
+    pingLatency(true);
+    await Promise.all([refreshConfirms(), refreshFeatures()]);
+  }
+
+  let pinging = false;
+  /** BB-11: times one host_info round trip for the sidebar footer (at connect, then every
+   * latencyPingMs while online), so the number follows the live connection instead of the value
+   * measured at connect. One ping at a time; a ping that outlives its connection is dropped. */
+  function pingLatency(connecting = false): void {
+    if (pinging || (!connecting && !online()) || !supports("host_info")) return;
+    pinging = true;
+    const g = gen;
+    const t0 = Date.now();
+    backend.hostInfo().then(
+      (h) => {
+        pinging = false;
+        if (g !== gen) return;
         batch(() => {
           hostInfo.set(h);
           latencyMs.set(Date.now() - t0);
         });
-      }, quiet);
-    }
-    await Promise.all([refreshConfirms(), refreshFeatures()]);
+      },
+      (e) => {
+        pinging = false;
+        quiet(e);
+      },
+    );
   }
 
   let featuresGen = -1;
@@ -1113,6 +1134,23 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         if (taskDetail()?.id === id) taskDetail.set(x);
       }, quiet);
     }
+  }
+
+  /**
+   * BB-02: right after review_approve / review_reject, the task record, the reviews, the review
+   * queue and the open drawer's detail are read again (the board's task event may come late or
+   * carry no delta), so the drawer and the palette stop offering Approve at once.
+   */
+  function afterReview<T>(id: string, reply: T): T {
+    backend.task(id).then((x) => {
+      const b = board();
+      if (b && b.tasks.some((t) => t.id === id)) board.set({ ...b, tasks: b.tasks.map((t) => (t.id === id ? { ...t, status: x.status ?? t.status } : t)) });
+      const rest = reviews().filter((r) => r.id !== id);
+      reviews.set(x.status === "approval" ? [...rest, x] : rest);
+      if (taskDetail()?.id === id) taskDetail.set(x);
+    }, quiet);
+    if (supports("review_list")) backend.reviewList().then((q) => reviewQueue.set(q), quiet);
+    return reply;
   }
 
   function setPaneStatus(pane: string, status: string | null | undefined): void {
@@ -1593,6 +1631,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       void loadSshSuggestions();
       void connLoop();
       paneTimer = setInterval(paneTick, opt.paneTickMs);
+      latencyTimer = setInterval(() => pingLatency(), opt.latencyPingMs);
     },
     /** Stops every loop (the connection stays as it is). */
     stop(): void {
@@ -1605,6 +1644,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       paneListTimer = undefined;
       if (switchTimer !== undefined) clearTimeout(switchTimer);
       switchTimer = undefined;
+      if (latencyTimer !== undefined) clearInterval(latencyTimer);
+      latencyTimer = undefined;
       paneTimer = undefined;
       teamTimer = undefined;
       queueTimer = undefined;
@@ -1832,8 +1873,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       harnesses.set(h.harnesses);
       return h.harnesses;
     },
-    reviewApprove: (t: string, note?: string) => act(`reviewApprove:${t}`, () => backend.reviewApprove(t, note)),
-    reviewReject: (t: string, reason: string) => act(`reviewReject:${t}`, () => backend.reviewReject(t, reason)),
+    reviewApprove: (t: string, note?: string) => act(`reviewApprove:${t}`, async () => afterReview(t, await backend.reviewApprove(t, note))),
+    reviewReject: (t: string, reason: string) => act(`reviewReject:${t}`, async () => afterReview(t, await backend.reviewReject(t, reason))),
     /** `opts.refusalShown`: the caller shows a candi-confirm refusal itself (the terminal's
      * banner), so it raises no error toast. */
     paneSend: (p: string, text: string, enter?: boolean, opts?: { refusalShown?: boolean }) =>

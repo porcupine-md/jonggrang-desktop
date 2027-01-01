@@ -134,7 +134,9 @@ test("items leave on their own when the cause ends; done rows open and mark seen
   await app.waitUntil(() => !app.shows(FAILED));
   expect(app.texts(DONE).join(" ")).toContain("theme");
   await app.press(DONE);
-  await app.waitUntil(() => opened(app).includes("agent:::worker-6"));
+  // BB-27: a done row is a task: it opens the task's drawer, not the agent.
+  await app.waitUntil(() => opened(app).includes("task:theme:overview"));
+  expect(opened(app).includes("agent:::worker-6")).toBe(false);
   await app.waitUntil(() => calls(app).includes('markSeen[{"pane":"w1:p7"}]'));
   await app.waitUntil(() => !app.shows(DONE));
 });

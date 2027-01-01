@@ -128,9 +128,11 @@ test("model: gate failures, state pill, check strip, leases, memory, activity, c
   expect(drawerState({ status: "running" }).label).toBe("Doing");
   expect(drawerState(null).label).toBe("Queued");
 
-  expect(checkStrip("approval").map((c) => c.state)).toEqual(["done", "done", "active", "done"]);
-  expect(checkStrip("review").map((c) => c.state)).toEqual(["done", "failed", "todo", "todo"]);
-  expect(checkStrip("queued").every((c) => c.state === "todo")).toBe(true);
+  // BB-12: the shared task-step model: Working › Gate › Review › Done (Review runs while in approval).
+  expect(checkStrip("approval").map((c) => `${c.label}:${c.state}`)).toEqual(["Working:ok", "Gate:ok", "Review:running", "Done:pending"]);
+  expect(checkStrip("review").map((c) => c.state)).toEqual(["ok", "failed", "pending", "pending"]);
+  expect(checkStrip("queued").every((c) => c.state === "pending")).toBe(true);
+  expect(checkStrip("claimed")[0]).toEqual({ id: "work", label: "Claimed", state: "running" });
 
   const task = { id: "t", title: "T", paths: ["src/x/**"] };
   expect(leaseRows(task, [{ glob: "src/y/**", task: "other" }])).toEqual([{ glob: "src/x/**", holder: null }]);

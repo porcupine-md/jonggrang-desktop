@@ -1,6 +1,6 @@
 // The workspace's right rail, 320 wide (v4-SPEC §3.1, v5-GAPS §1.6): TASK
 // (title, goal, deps with ✓ once done, lane, since the claim, the acceptance
-// gate), CHECKS (the ui CheckStrip: Leases › Gate › Review › Commit with
+// gate), CHECKS (the ui CheckStrip over the shared task steps: Working › Gate › Review › Done, then
 // "last run"; a failed gate summarises the fail count and offers "Send failure
 // to agent" and "Log"), CHANGED FILES (from the task's diff), LEASE REQUESTS
 // and LEASES. A task-less agent shows AGENT (role, harness, model, pane, cwd)
@@ -10,8 +10,8 @@
 // lease_keep {request_id, reason}); older hosts have no call (API gap 35):
 // Release asks the holding agent to release it, Keep dismisses it here.
 import { cleanup, computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
-import type { LeaseRequest, Store, TaskDetail, TaskSummary } from "../../store";
-import { ActionButton, type CheckState, CheckStrip, checkSteps, errorText, Icon, Label } from "../../ui";
+import { taskStepsOf, type LeaseRequest, type Store, type TaskDetail, type TaskSummary } from "../../store";
+import { ActionButton, type CheckStep, CheckStrip, errorText, Icon, Label } from "../../ui";
 import { tildePath } from "../panes/model";
 import { LeaseRequestCard } from "./ApprovalCard";
 import { type ChangedFile, changedFiles, friendlyModel } from "./model";
@@ -24,18 +24,10 @@ export interface RailProps {
   openTask: (id: string, opts?: { tab?: string; file?: string }) => void;
 }
 
-type Check = "ok" | "failed" | "pending" | "none";
-
-/** The check strip of a task status ("pending": a review in progress, drawn as the blue spinner). */
-export function checksOf(status: string | null | undefined, hasLeases: boolean): Record<"Leases" | "Gate" | "Review" | "Commit", Check> {
-  const s = status ?? "";
-  const gate: Check = s === "review" ? "failed" : s === "approval" || s === "done" ? "ok" : "none";
-  const review: Check = s === "approval" ? "pending" : s === "done" ? "ok" : "none";
-  return { Leases: hasLeases || s === "done" ? "ok" : "none", Gate: gate, Review: review, Commit: s === "done" ? "ok" : "none" };
+/** The rail's CHECKS: the shared task-step model (store/taskSteps, BB-12), as the drawer draws it. */
+export function railSteps(status: string | null | undefined): CheckStep[] {
+  return taskStepsOf(status).map((st) => ({ id: st.id, label: st.label, state: st.state }));
 }
-
-/** The rail's checks as CheckStrip states: a pending review runs (blue spinner); nothing yet is pending. */
-export const STRIP_STATE: Record<Check, CheckState> = { ok: "ok", failed: "failed", pending: "running", none: "pending" };
 
 /** 24 h clock time of `ms` ("10:42"); a date ("Dec 31 10:42") when it is not today. */
 export function railClock(ms: number, now = Date.now()): string {
@@ -118,11 +110,7 @@ export function Rail(props: RailProps) {
 
   const leases = () => (s.board()?.leases ?? []).filter((l) => (props.task && l.task === props.task.id) || (!l.task && l.holder === props.agent));
   const requests = () => s.leaseRequests().filter((r) => (props.task && r.task === props.task.id) || leases().some((l) => l.glob === r.glob));
-  const checks = () => checksOf(props.task?.status, leases().length > 0);
-  const steps = () => {
-    const c = checks();
-    return checkSteps({ leases: STRIP_STATE[c.Leases], gate: STRIP_STATE[c.Gate], review: STRIP_STATE[c.Review], commit: STRIP_STATE[c.Commit] });
-  };
+  const steps = () => railSteps(props.task?.status);
   const meta = () => (props.task ? s.taskMeta(props.task.id) : null);
   /** The gate event time: when the gate last passed (the ledger's done / approval event). */
   const lastRun = () => {
@@ -299,7 +287,7 @@ export function Rail(props: RailProps) {
 
         <Section testID="rail-checks" title="CHECKS">
           <CheckStrip testID="rail-check" steps={steps()} lastRun={lastRun()} />
-          <If when={checks().Gate === "failed"}>
+          <If when={props.task?.status === "review"}>
             <View testID="rail-gate-failed" class="gap-1.5 rounded-md bg-tone-red-bg px-3 py-2">
               <Label testID="rail-gate-summary" size="sm" tone="red" truncate>{gateFailSummary(gateTail() ?? (detail()?.gate?.passed === false ? (detail()?.gate?.summary ?? null) : null))}</Label>
               <View class="flex-row items-center gap-1">

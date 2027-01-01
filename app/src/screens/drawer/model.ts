@@ -1,7 +1,7 @@
 // Task drawer model (design/v4-SPEC.md §3.4): pure functions the drawer and its
 // tests share. The unified diff parser, the review comment batch, gate log
 // highlighting, the state pill, the check strip and the activity lines.
-import type { Approval, JgEvent, TaskDetail, TaskSummary, TranscriptItem } from "../../store";
+import { taskStepsOf, type Approval, type JgEvent, type TaskDetail, type TaskStep, type TaskSummary, type TranscriptItem } from "../../store";
 import { toolVerb } from "../agent/model";
 
 export type DrawerTab = "overview" | "conversation" | "changes" | "gate" | "activity";
@@ -272,39 +272,10 @@ export function drawerState(task: Pick<TaskSummary, "status"> | null, approval?:
 
 // ---------------------------------------------------------------- check strip
 
-export type CheckState = "done" | "active" | "failed" | "todo";
-
-export interface Check {
-  id: "leases" | "gate" | "review" | "commit";
-  label: string;
-  state: CheckState;
-}
-
-/** Leases › Gate › Review › Commit, from the task status. */
-export function checkStrip(status: string | null | undefined): Check[] {
-  const s = status ?? "queued";
-  const st = (leases: CheckState, gate: CheckState, review: CheckState, commit: CheckState): Check[] => [
-    { id: "leases", label: "Leases", state: leases },
-    { id: "gate", label: "Gate", state: gate },
-    { id: "review", label: "Review", state: review },
-    { id: "commit", label: "Commit", state: commit },
-  ];
-  switch (s) {
-    case "claimed":
-    case "running":
-    case "waiting":
-    case "blocked":
-      return st("done", "todo", "todo", "todo");
-    case "review":
-      return st("done", "failed", "todo", "todo");
-    // A passed gate commits, then waits for the reviewer lanes.
-    case "approval":
-      return st("done", "done", "active", "done");
-    case "done":
-      return st("done", "done", "done", "done");
-    default:
-      return st("todo", "todo", "todo", "todo");
-  }
+/** The drawer's strip: the shared task-step model (store/taskSteps, BB-12), the same marks the
+ * inspector shows: Claimed/Working › Gate › Review › Done. */
+export function checkStrip(status: string | null | undefined): TaskStep[] {
+  return taskStepsOf(status);
 }
 
 // ---------------------------------------------------------------- overview / activity

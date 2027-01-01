@@ -6,9 +6,9 @@
 // detected-prompt bar, the composer), and the right rail. A split shows two
 // agents side by side, each with its own header and a mini composer; the
 // focused one has a blue outline (⌘\ splits, ⌘⌥←/→ moves the focus).
-import { Clipboard, cleanup, computed, effect, type KeyEvent, signal, Text, untracked, View } from "nsh";
+import { Clipboard, cleanup, computed, effect, type KeyEvent, keymap, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import type { AgentState, Store } from "../../store";
+import { taskStepLabel, type AgentState, type Store } from "../../store";
 import { ConfirmDialog, type ConfirmSpec, HarnessIcon, Icon, IconButton, type IconName, KeyChip, Label, Menu, type MenuEntry, StatePill as KitStatePill } from "../../ui";
 import type { NavItem } from "../types";
 import { shortcutLabel } from "../../shell/menu";
@@ -46,8 +46,8 @@ export function contextTokens(summary: Record<string, unknown> | undefined): num
 }
 
 /** The §2 status as a pill: tinted text, no glyph (v5 §1.1; the kit's StatePill). */
-export function StatePill(props: { state: AgentState; testID?: string }) {
-  return <KitStatePill testID={props.testID} state={props.state} />;
+export function StatePill(props: { state: AgentState; testID?: string; label?: string }) {
+  return <KitStatePill testID={props.testID} state={props.state} label={props.label} />;
 }
 
 /** Conversation | Terminal segmented tabs, each with its icon; icon-only when `iconOnly` (narrow split). */
@@ -131,6 +131,9 @@ export function AgentPanel(props: PanelProps) {
   const box = () => (needs() && !question() ? needs() : null);
   /** Clearly busy (program_status): Stop shows and Enter queues; otherwise Enter sends at once. */
   const busy = () => !!view()?.busy;
+  /** BB-13: a "done" agent whose task still waits in approval reads the task's step ("In review"),
+   * from the shared task-step model; every other state keeps the pill's own label. */
+  const pillLabel = () => (view()?.state === "done" && view()?.task?.status === "approval" ? taskStepLabel("approval") : undefined);
   /**
    * A box in the pane reads keys as answers (permission, question, host confirm): text + Enter typed
    * there would pick an option, so the composer never types into the pane while one is up (the same
@@ -229,6 +232,18 @@ export function AgentPanel(props: PanelProps) {
       return false;
     };
 
+  // BB-01: Esc stops a busy agent (the shortcut sheet's "Stop the agent"), from the composer too:
+  // the same busy signal shows the Stop button. Bound at the window level (a panel's onKeyDown never
+  // sees Esc) only while this panel has the focus, the agent is busy, no prompt box or question is
+  // up (Esc denies / is the card's then) and no Stop is pending (one interrupt). A focused
+  // component's own Esc (a drawer, a menu) still wins over it.
+  const escStops = computed(() => !!props.focused && canAct() && busy() && !box() && !question() && !view()?.stopping);
+  effect(() => {
+    if (!escStops()) return;
+    const off = keymap.bind("escape", () => void s.stopAgent(name()).catch(() => undefined), { when: "always" });
+    return off;
+  });
+
   const files = async (dir: string) => {
     const l = await s.filesList({ path: dir || undefined, depth: 1, limit: 200 });
     return l.entries.map((f) => (f.type === "dir" ? `${f.path}/` : f.path));
@@ -295,7 +310,7 @@ export function AgentPanel(props: PanelProps) {
         </If>
         <If when={view()}>
           <View class="shrink-0">
-            <StatePill testID="workspace-status" state={view()!.state} />
+            <StatePill testID="workspace-status" state={view()!.state} label={pillLabel()} />
           </View>
         </If>
         <View class="flex-1" />

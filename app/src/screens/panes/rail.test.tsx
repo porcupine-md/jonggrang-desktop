@@ -4,7 +4,7 @@
 // tab's frame bar, over workspace.entry.tsx (MockBackend.v4()).
 import { expect, open, test } from "nsh/test";
 import { shortAge } from "../agent/ApprovalCard";
-import { gateFailSummary, railClock, STRIP_STATE } from "../agent/Rail";
+import { gateFailSummary, railClock, railSteps } from "../agent/Rail";
 import { frameMeta } from "./AgentView";
 
 const ENTRY = "./workspace.entry.tsx";
@@ -28,8 +28,9 @@ test("model: fail summary, clock, ages, frame meta, strip states", () => {
   expect(frameMeta("w1:p3", { cols: 118, rows: 36 }, "/home/me/code/app")).toBe("w1:p3 · 118×36 · ~/code/app");
   expect(frameMeta("w1:p3", null, null)).toBe("w1:p3");
   expect(frameMeta("w1:p3", { cols: 0, rows: 0 }, null)).toBe("w1:p3");
-  expect(STRIP_STATE.pending).toBe("running");
-  expect(STRIP_STATE.none).toBe("pending");
+  // BB-12: the rail shows the drawer's steps; Leases is no step (released when the gate passes).
+  expect(railSteps("done").map((s) => `${s.label}:${s.state}`)).toEqual(["Working:ok", "Gate:ok", "Review:ok", "Done:ok"]);
+  expect(railSteps("approval").find((s) => s.id === "review")!.state).toBe("running");
 });
 
 test("rail: Since from the claim, CheckStrip icons, done deps get a check", async () => {
@@ -41,8 +42,8 @@ test("rail: Since from the claim, CheckStrip icons, done deps get a check", asyn
   await app.press("id:hook-ledger");
   await app.waitFor("id:rail-since");
   expect(text(app, "rail-since")).toBe("00:42");
-  // Leases ok (icon), the rest pending (dashed icons), no last run before the gate ran.
-  expect(app.shows("id:rail-check-leases-icon")).toBe(true);
+  // Working runs (spinner) or shows its icon, the rest pending (dashed icons), no last run before the gate ran.
+  expect(app.shows("id:rail-check-work-icon") || app.shows("id:rail-check-work-spinner")).toBe(true);
   expect(app.shows("id:rail-check-gate-icon")).toBe(true);
   expect(app.shows("id:rail-check-last")).toBe(false);
   // worker-5 waits on api-routes: no check until it is done.

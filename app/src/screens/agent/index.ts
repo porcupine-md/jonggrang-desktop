@@ -5,5 +5,5 @@ export { Workspace, AgentPanel, StatePill, type WorkspaceProps, type WorkspaceSh
 export { TranscriptItemView, TranscriptList, type TranscriptItemProps, type TranscriptListProps } from "./Transcript";
 export { ApprovalCard, PromptBar, LeaseRequestCard, answerButtons, type AnswerButton } from "./ApprovalCard";
 export { Composer, QueuedChip } from "./Composer";
-export { Rail, checksOf } from "./Rail";
+export { Rail, railSteps } from "./Rail";
 export * from "./model";

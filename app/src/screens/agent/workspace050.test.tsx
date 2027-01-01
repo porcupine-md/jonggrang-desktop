@@ -49,6 +49,28 @@ test("Stop: the button reads 'Stopping…' until the pane shows the interrupt, t
   await app.waitUntil(() => !app.shows("id:composer-stop"));
 });
 
+test("BB-01: Esc on the agent page stops a busy agent, from the composer too; once while Stopping…", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.press("id:pick-worker-3");
+  await app.waitFor("id:composer-stop");
+  await app.type("id:composer-input", "next");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => calls(app).includes('agentInterrupt["worker-3"'));
+  await app.waitUntil(() => text(app, "id:composer-stop-label") === "Stopping…");
+  await app.keyboard.press("escape");
+  await app.wait(100);
+  expect(calls(app).split("\n").filter((l) => l.startsWith("agentInterrupt")).length).toBe(1);
+});
+
+test("BB-01: Esc with the composer focused (a message typed) still stops the busy agent", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.press("id:pick-worker-3");
+  await app.waitFor("id:composer-stop");
+  await app.type("id:composer-input", "next");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => calls(app).includes('agentInterrupt["worker-3"'));
+});
+
 test("approval card: one press answers once; the row keeps Allow once at its right edge", async () => {
   const app = await open(ENTRY, DESK);
   await app.waitFor("id:approval-1");

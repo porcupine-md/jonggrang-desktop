@@ -225,7 +225,9 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
   }
   // v6 F15: the board's rule: a task in approval (a reviewer lane waits) can be approved by the
   // user too; a task that went straight to done has nothing to approve.
-  for (const t of store.tasks().filter((x) => x.status === "approval"))
+  // The Inbox lists every task in approval under Reviews (BB-07): one Approve per task.
+  const inReviews = new Set(reviews.map((r) => r.task!.id));
+  for (const t of store.tasks().filter((x) => x.status === "approval" && !inReviews.has(x.id)))
     command(`approve:${t.id}`, `Approve ${t.id}`, () => void store.reviewApprove(t.id).catch(() => {}), {
       hint: `Waiting for a reviewer lane · ${t.title}`,
       disabled: !store.canAct(),
