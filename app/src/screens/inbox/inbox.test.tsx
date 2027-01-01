@@ -407,3 +407,19 @@ test("auto-allow sweep: answers only a real jonggrang tool prompt, never a forge
     autoAllowProjects.set([]);
   }
 });
+
+// v6 F13: after a click on a card (its command, a button, the card itself) the digit keys still
+// answer: they are bound for the whole screen, not only while screen-inbox has the key focus.
+test("keys: 1 answers the focused card after a click inside it", async () => {
+  const app = await ready();
+  await app.press(W1);
+  await app.press(`${W1}-command`);
+  await app.keyboard.press("1");
+  await app.waitUntil(() => calls(app).includes('paneKeys["w1:p2",["1"]]'));
+  // A digit typed in a reply field is text, not an answer.
+  const before = calls(app).split("paneKeys").length;
+  await app.press(`${W2}-reply`);
+  await app.keyboard.press("2");
+  await new Promise((r) => setTimeout(r, 200));
+  expect(calls(app).split("paneKeys").length).toBe(before);
+});

@@ -5,6 +5,7 @@
 import { expect, open, test } from "nsh/test";
 import {
   activityLines,
+  approveRule,
   checkStrip,
   commentsPrompt,
   diffTotals,
@@ -52,10 +53,46 @@ test("model: unified diff → files with numbered lines", () => {
   ]);
   expect(files[1].from).toBe("old.rs");
   expect(files[2].binary).toBe(true);
-  expect(diffTotals(files)).toEqual({ files: 3, additions: 1, deletions: 1 });
+  expect(diffTotals(files)).toEqual({ files: 3, additions: 1, deletions: 1, memory: 0 });
+  expect(files.map((f) => f.status)).toEqual(["modified", "modified", "modified"]);
   expect(parseUnifiedDiff("")).toEqual([]);
   // The mock's header-less snippet still gives a file with a numbered line.
   expect(parseUnifiedDiff("diff --git a/x b/x\n+// hi\n")[0].lines[0]).toEqual({ kind: "add", text: "// hi", oldNo: null, newNo: 1 });
+});
+
+test("model: new / deleted files, memory nodes apart from the counts, the approve rule (v6 F15)", () => {
+  const files = parseUnifiedDiff(
+    [
+      "diff --git a/tally.py b/tally.py",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/tally.py",
+      "@@ -0,0 +1,2 @@",
+      "+import sys",
+      "+print(1)",
+      "diff --git a/old.py b/old.py",
+      "deleted file mode 100644",
+      "--- a/old.py",
+      "+++ /dev/null",
+      "@@ -1 +0,0 @@",
+      "-x = 1",
+      "diff --git a/.jonggrang/memory/nodes/01A.md b/.jonggrang/memory/nodes/01A.md",
+      "new file mode 100644",
+      "--- /dev/null",
+      "+++ b/.jonggrang/memory/nodes/01A.md",
+      "@@ -0,0 +1,3 @@",
+      "+a",
+      "+b",
+      "+c",
+      "",
+    ].join("\n"),
+  );
+  expect(files.map((f) => f.status)).toEqual(["added", "deleted", "added"]);
+  expect(diffTotals(files)).toEqual({ files: 2, additions: 2, deletions: 1, memory: 1 });
+  expect(approveRule("approval")).toEqual({ canApprove: true, note: null });
+  expect(approveRule("done").canApprove).toBe(false);
+  expect(approveRule("done").note).toContain("no reviewer lane");
+  expect(approveRule("running")).toEqual({ canApprove: false, note: null });
 });
 
 test("model: comments batch as one prompt with file:line refs, and as a reject reason", () => {
@@ -150,7 +187,8 @@ test("drawer: review task: head, changes, comments, send to the assignee", async
   expect(app.texts("id:drawer-state")).toContain("Review · product lane");
   expect(app.texts("id:drawer-people").join(" ")).toContain("added by lead · worker-7 wrote it");
   await app.waitFor("id:drawer-stats");
-  expect(app.texts("id:drawer-stats").join(" ")).toContain("3 files · +4 -1");
+  // Memory nodes are not changed files (v6 F15): 2 files, their ±, the node apart.
+  expect(app.texts("id:drawer-stats").join(" ")).toContain("2 files · +3 -1 · 1 memory node");
   // The shared CheckStrip: icons, the running review gets the spinner.
   expect(app.accessibility("id:drawer-check-review")!.label).toBe("Review: running");
   expect(app.shows("id:drawer-check-review-spinner")).toBe(true);
@@ -161,6 +199,7 @@ test("drawer: review task: head, changes, comments, send to the assignee", async
   expect(app.shows("id:drawer-file-head--jonggrang-memory-nodes-01ABC-md")).toBe(false);
   await app.press("id:drawer-memory-fold");
   await app.waitFor("id:drawer-file-head--jonggrang-memory-nodes-01ABC-md");
+  expect(app.texts("id:drawer-file-status--jonggrang-memory-nodes-01ABC-md")).toContain("new");
   await app.press("id:drawer-memory-fold");
   // Footer buttons carry icons and key hints.
   expect(app.shows("id:drawer-approve-icon")).toBe(true);
@@ -172,9 +211,23 @@ test("drawer: review task: head, changes, comments, send to the assignee", async
   expect(app.shows("id:diff-line-src-api-auth-rs-41")).toBe(true);
   expect(app.shows("id:diff-line-src-api-auth-rs--41")).toBe(true);
   expect(app.shows("id:diff-line-src-api-lib-rs-2")).toBe(true);
+  // Red / green bars on changed lines, none on context.
+  expect(app.shows("id:diff-bar-add-src-api-auth-rs-41")).toBe(true);
+  expect(app.shows("id:diff-bar-del-src-api-auth-rs--41")).toBe(true);
   // Collapse a file.
   await app.press("id:drawer-file-head-src-api-lib-rs");
   expect(app.shows("id:diff-line-src-api-lib-rs-2")).toBe(false);
+  // The file list: collapse all, then jump to one file expands just that one.
+  expect(app.texts("id:drawer-file-list").join(" ")).toContain("2 FILES");
+  await app.press("id:drawer-collapse-all");
+  expect(app.shows("id:diff-line-src-api-auth-rs-41")).toBe(false);
+  await app.press("id:drawer-jump-src-api-lib-rs");
+  await app.waitFor("id:diff-line-src-api-lib-rs-2");
+  expect(app.shows("id:diff-line-src-api-auth-rs-41")).toBe(false);
+  await app.press("id:drawer-expand-all");
+  await app.waitFor("id:diff-line-src-api-auth-rs-41");
+  // A review task takes an approve: no "done without review" note.
+  expect(app.shows("id:drawer-approve-note")).toBe(false);
 
   // Hover a line → "+ comment" → type → add: a pending comment under the line.
   expect(app.shows("id:diff-comment-src-api-auth-rs-42")).toBe(false);
@@ -236,8 +289,10 @@ test("drawer: approve with ⌘⏎", async () => {
   await app.keyboard.press("mod+enter");
   await app.waitUntil(() => app.texts("id:drawer-state").includes("Done"));
   await app.waitUntil(() => app.texts("id:calls").join("\n").includes("reviewApprove"));
-  // A done task has no review footer.
+  // A done task has no review footer, and the Changes tab says why there is no approve (v6 F15).
   expect(app.shows("id:drawer-approve")).toBe(false);
+  await app.waitFor("id:drawer-approve-note");
+  expect(app.texts("id:drawer-approve-note").join(" ")).toContain("no reviewer lane");
 });
 
 test("drawer: ⌘⏎ in the comment editor saves the comment and does not approve", async () => {

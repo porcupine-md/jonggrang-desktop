@@ -34,6 +34,8 @@ export interface DiffFile {
   additions: number;
   deletions: number;
   binary: boolean;
+  /** `new file mode` / `deleted file mode` in the header: the whole file is added or removed. */
+  status: "added" | "deleted" | "modified";
   lines: DiffLine[];
 }
 
@@ -49,7 +51,7 @@ export function parseUnifiedDiff(text: string): DiffFile[] {
   for (const raw of text.split("\n")) {
     if (raw.startsWith("diff --git ")) {
       const m = /^diff --git a\/(.+?) b\/(.+)$/.exec(raw);
-      f = { path: m?.[2] ?? raw.slice(11), from: null, additions: 0, deletions: 0, binary: false, lines: [] };
+      f = { path: m?.[2] ?? raw.slice(11), from: null, additions: 0, deletions: 0, binary: false, status: "modified", lines: [] };
       if (m && m[1] !== m[2]) f.from = m[1];
       files.push(f);
       inHunk = false;
@@ -66,6 +68,8 @@ export function parseUnifiedDiff(text: string): DiffFile[] {
     }
     if (!inHunk) {
       if (raw.startsWith("Binary files")) f.binary = true;
+      else if (raw.startsWith("new file mode")) f.status = "added";
+      else if (raw.startsWith("deleted file mode")) f.status = "deleted";
       else if (raw.startsWith("rename from ")) f.from = raw.slice(12);
       else if (raw.startsWith("+++ b/")) f.path = raw.slice(6);
       else if (raw.startsWith("+") && !raw.startsWith("+++")) {
@@ -91,11 +95,20 @@ export function parseUnifiedDiff(text: string): DiffFile[] {
   return files;
 }
 
-export function diffTotals(files: readonly DiffFile[]): { files: number; additions: number; deletions: number } {
+/** Project memory nodes the gate commits with the code: not "changed files" to a reader (v6 F15). */
+export const isMemoryFile = (path: string): boolean => path.startsWith(".jonggrang/memory/");
+
+/**
+ * The counts the head and the Changes tab show: code files only; `memory` counts the
+ * `.jonggrang/memory/` nodes apart (their lines are not in the ±).
+ */
+export function diffTotals(files: readonly DiffFile[]): { files: number; additions: number; deletions: number; memory: number } {
+  const code = files.filter((f) => !isMemoryFile(f.path));
   return {
-    files: files.length,
-    additions: files.reduce((n, f) => n + f.additions, 0),
-    deletions: files.reduce((n, f) => n + f.deletions, 0),
+    files: code.length,
+    additions: code.reduce((n, f) => n + f.additions, 0),
+    deletions: code.reduce((n, f) => n + f.deletions, 0),
+    memory: files.length - code.length,
   };
 }
 
@@ -171,6 +184,17 @@ export interface DrawerState {
 
 /** The lanes of `approval` not yet approved. */
 export const openLanes = (a: Approval | null | undefined): string[] => (a?.lanes ?? []).filter((l) => !l.approved).map((l) => l.lane);
+
+/**
+ * Whether the user can approve `status` (v6 F15), as the board rules it: only a task in
+ * `approval` (a reviewer lane waits) takes an approve. A task that went straight to done had no
+ * lane on the team: its commit is made, there is nothing to approve, and `note` says so.
+ */
+export function approveRule(status: string | null | undefined): { canApprove: boolean; note: string | null } {
+  if (status === "approval") return { canApprove: true, note: null };
+  if (status === "done") return { canApprove: false, note: "Done without review: the team has no reviewer lane, so the gate's commit is final. Comments go to the assignee." };
+  return { canApprove: false, note: null };
+}
 
 /** The drawer's state pill: `Review · code lane` in approval, else the column. */
 export function drawerState(task: Pick<TaskSummary, "status"> | null, approval?: Approval | null): DrawerState {

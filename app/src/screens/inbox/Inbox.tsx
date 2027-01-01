@@ -3,7 +3,7 @@
 // Reviews waiting for you, Failed gates, Done · unread — with segments, Mark all
 // read, item cards per kind and a key hint bar. Items leave on their own when the
 // store's cause ends; E hides one locally until its cause goes and comes back.
-import { cleanup, effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { cleanup, effect, keymap, Scroll, signal, Text, untracked, View } from "nsh";
 import { Input } from "nsh/base";
 import type { AttentionItem, GateLog, Store } from "../../store";
 import { isPlainQuestion } from "../../store/agentModel";
@@ -631,6 +631,22 @@ export function InboxScreen(props: ScreenProps) {
     }
   };
 
+  // 1 / 2 / 3 answer the focused card wherever the focus is inside the Inbox (v6 F13): a click on
+  // a card, its command or a button moves the key focus off screen-inbox, whose onKeyDown then never
+  // hears the digit. Bound for the screen's life (it unmounts when another view shows); in a split,
+  // only while the Inbox's pane has the focus, so a digit never answers a card the user is not on.
+  // "notEditing": a digit typed in the question reply field stays text.
+  const paneFocused = () => (props.shell as { paneFocused?: () => boolean }).paneFocused?.() ?? true;
+  for (const digit of ["1", "2", "3"] as const) {
+    keymap.bind(
+      digit,
+      () => {
+        if (paneFocused() && !typing()) onKey({ type: "answer", digit });
+      },
+      { when: "notEditing" },
+    );
+  }
+
   return (
     <View
       testID="screen-inbox"
@@ -640,7 +656,8 @@ export function InboxScreen(props: ScreenProps) {
         // The reply field takes its own keys (typing J or E there is text, not a command).
         if (typing() || e.defaultPrevented || e.isComposing) return;
         const a = inboxKey(e);
-        if (a) onKey(a);
+        // Digits go through the keymap above (it hears them from anywhere in the screen).
+        if (a && a.type !== "answer") onKey(a);
       }}
     >
       <View testID="inbox-header" class="min-h-[52px] flex-row flex-wrap items-center gap-3 border-b border-hairline px-5 py-2">
