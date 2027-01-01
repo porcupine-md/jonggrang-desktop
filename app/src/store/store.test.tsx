@@ -534,3 +534,13 @@ test("diffText unwraps a real host's JSON diff reply and passes plain patches th
   expect(diffText("diff --git a/x b/x\n")).toBe("diff --git a/x b/x\n");
   expect(diffText("{not json")).toBe("{not json");
 });
+
+test("localJonggrangPath: the local binary's path when one was found, null otherwise (and on mobile)", () => {
+  const backend = new MockBackend();
+  const store = createStore(backend);
+  expect(store.localJonggrangPath()).toBe(null);
+  backend.localFound = true;
+  expect(store.localJonggrangPath()).toBe("/home/me/.local/bin/jonggrang");
+  backend.stdioSupported = false;
+  expect(store.localJonggrangPath()).toBe(null);
+});

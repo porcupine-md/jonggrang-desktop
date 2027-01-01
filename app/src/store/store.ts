@@ -682,6 +682,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     sshSuggestions,
     stdioSupported,
     localAvailable,
+    /** The local jonggrang binary's path ("This computer"), null when none was found. */
+    localJonggrangPath: (): string | null => backend.localJonggrangPath(),
     projects,
     session,
     currentProject,

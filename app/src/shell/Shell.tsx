@@ -10,6 +10,7 @@ import { overlays, type PaletteCommand } from "../screens/overlays";
 import { openTaskDrawer, TaskDrawerHost, type DrawerTab } from "../screens/drawer";
 import type { PaneHostApi } from "../screens/panes";
 import { FirstRun, relaunchCheck, type LastOpened } from "../screens/firstrun";
+import { machineKind } from "../screens/machines/model";
 import { ActionButton, Label, Logo } from "../ui";
 import { loadLastOpened, saveLastOpened } from "./lastOpened";
 import { setInboxTaskOpener } from "../screens/inbox";
@@ -401,6 +402,7 @@ export function Shell(props: ShellProps) {
             recentProjects={recentProjects}
             initialMachine={relaunchFailed()?.machine ?? firstRunMachine()}
             notice={relaunchFailed()?.reason ?? null}
+            jonggrangPath={(m) => (machineKind(m) === "local" ? store.localJonggrangPath() : null)}
           />
         </View>
       </If>

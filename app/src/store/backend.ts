@@ -67,6 +67,8 @@ export interface Backend {
   savedSshMachines(): Promise<SavedSshMachine[]>;
   /** Whether a local jonggrang was found. */
   localAvailable(): boolean;
+  /** The local jonggrang binary's path, null when none was found (or on mobile). */
+  localJonggrangPath(): string | null;
   renameMachine(machine: string, name: string): Promise<Machine>;
   /** Whether the core can scope an ssh/local machine to a remote session (the native one can; the mock is configurable). */
   canSetSession(): boolean;
@@ -301,6 +303,13 @@ export function nativeBackend(): Backend {
         return Jg.localAvailable();
       } catch {
         return false;
+      }
+    },
+    localJonggrangPath: () => {
+      try {
+        return Jg.localJonggrangPath() ?? null;
+      } catch {
+        return null;
       }
     },
     renameMachine: async (m, n) => parse<Machine>(await Jg.renameMachine(m, n)),

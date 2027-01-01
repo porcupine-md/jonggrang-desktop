@@ -182,3 +182,10 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
 37. Host confirms can only be answered on the host (candi), by design.
     The app shows pending_confirms / host.confirm_* as waiting, with no
     buttons. OPEN (by design; listed so the UI does not look for a call).
+38. host_info has no path of the jonggrang binary. OPEN (requested
+    upstream: `path: current_exe()` on host_info). App: the first-run
+    check "jonggrang found" shows the path only for "This computer"
+    (native local_jonggrang_path, the PATH / ~/.local/bin lookup the
+    bridge already does) and for hosts whose host_info carries `path`
+    (firstrun/model.ts hostPath); other remote machines show the version
+    alone. Closing it: `path` on host_info.

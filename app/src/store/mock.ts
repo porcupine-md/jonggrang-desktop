@@ -516,6 +516,11 @@ export class MockBackend implements Backend {
   localAvailable() {
     return this.stdioSupported && this.localFound;
   }
+  /** Where the mock pretends the local jonggrang lives (null: not found). */
+  localPath = "/home/me/.local/bin/jonggrang";
+  localJonggrangPath() {
+    return this.localAvailable() ? this.localPath : null;
+  }
   renameMachine(machine: string, name: string) {
     return this.call("renameMachine", [machine, name], () => {
       const m = this.findMachine(machine);

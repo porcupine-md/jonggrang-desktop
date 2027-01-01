@@ -316,6 +316,15 @@ impl Jg {
         bridge().map(|b| b.local_jonggrang().is_some()).unwrap_or(false)
     }
 
+    /// The path of the local jonggrang binary (PATH, then ~/.local/bin), or
+    /// `null` when none was found.
+    pub fn local_jonggrang_path() -> Option<String> {
+        bridge()
+            .ok()
+            .and_then(|b| b.local_jonggrang())
+            .map(|p| p.to_string_lossy().into_owned())
+    }
+
     /// Renames a saved machine (any kind). JSON machine.
     pub async fn rename_machine(machine: String, name: String) -> Result<String, String> {
         let b = bridge()?;
