@@ -90,12 +90,52 @@ export function teamHarnesses(agents: { harness?: string | null; kind?: string |
   return out;
 }
 
-/** The project picked by default: the current one, else the most recently used running one, else the first. */
+/** Newest first (v6 F9): running before stopped, then the most recent activity (`last_used`), then name. */
+export const byActivity = (a: Project, b: Project): number =>
+  Number(b.running) - Number(a.running) || (b.last_used ?? 0) - (a.last_used ?? 0) || a.name.localeCompare(b.name);
+
+/**
+ * The project picked by default (v6 F9): the most recently used running one (the team just
+ * started), else the current one (the connection's scope), else the most recent one.
+ */
 export function defaultProject(projects: Project[], current: string | null): string | null {
+  const sorted = [...projects].sort(byActivity);
+  if (sorted[0]?.running) return sorted[0].name;
   if (current && projects.some((p) => p.name === current)) return current;
-  const sorted = [...projects].sort((a, b) => Number(b.running) - Number(a.running) || (b.last_used ?? 0) - (a.last_used ?? 0));
   return sorted[0]?.name ?? null;
 }
+
+/**
+ * What tells projects with the same name apart (v6 F9): the shortest tail of the parent folders
+ * that differs (`~/work/feat-test` vs `/tmp/feat-test` → `work/`, `tmp/`). Null for a name used once.
+ */
+export function distinctParent(p: Project, all: Project[]): string | null {
+  const twins = all.filter((x) => x.name === p.name && (x.path || x.name) !== (p.path || p.name));
+  if (twins.length === 0) return null;
+  const parts = (path: string) => shortPath(path).split("/").filter(Boolean).slice(0, -1);
+  const mine = parts(p.path);
+  for (let n = 1; n <= mine.length; n++) {
+    const tail = mine.slice(-n).join("/");
+    if (twins.every((t) => parts(t.path).slice(-n).join("/") !== tail)) return `${tail}/`;
+  }
+  return shortPath(p.path);
+}
+
+/** A folder name `jonggrang projects new` takes (one path component), or the reason it doesn't. */
+export function newProjectName(raw: string): { name: string | null; error: string | null } {
+  const name = raw.trim();
+  if (!name) return { name: null, error: null };
+  if (name === "." || name === ".." || /[/\\\s]/.test(name)) return { name: null, error: "One folder name: no spaces or slashes." };
+  if (!/^[\w.-]+$/.test(name)) return { name: null, error: "Letters, digits and . _ - only." };
+  return { name, error: null };
+}
+
+/**
+ * The command that creates a project and starts its team (v6 F9): `projects new` makes
+ * `<projects folder>/<name>` with git init and prints its path. The store has no project_new call
+ * yet (bridge gap), so First run offers the command with Copy / Run in terminal.
+ */
+export const newProjectCommand = (name: string): string => `cd "$(jonggrang projects new ${name})" && jonggrang up`;
 
 /** The four checks, in order. A step after a failed or unfinished one is pending (◯). */
 export function checklist(i: CheckInput): Step[] {
@@ -285,19 +325,13 @@ export interface PickerView {
 }
 
 /**
- * The picker's rows: the most relevant first (most agents, then most recently used, then
- * name). Collapsed, the first PICKER_CAP, plus the chosen one if it falls outside them.
- * Expanded, every project whose name or path contains `filter` (case ignored).
+ * The picker's rows, newest first (v6 F9: running, then last activity, then name; it was most
+ * agents first, which buried the project just started). Collapsed, the first PICKER_CAP, plus the
+ * chosen one (a name, or a root path: names repeat) if it falls outside them. Expanded, every
+ * project whose name or path contains `filter` (case ignored).
  */
-export function pickerProjects(
-  projects: Project[],
-  agentsOf: (name: string) => number | null,
-  chosen: string | null,
-  opts: { expanded: boolean; filter?: string },
-): PickerView {
-  const sorted = [...projects].sort(
-    (a, b) => (agentsOf(b.name) ?? -1) - (agentsOf(a.name) ?? -1) || (b.last_used ?? 0) - (a.last_used ?? 0) || a.name.localeCompare(b.name),
-  );
+export function pickerProjects(projects: Project[], chosen: string | null, opts: { expanded: boolean; filter?: string }): PickerView {
+  const sorted = [...projects].sort(byActivity);
   const total = sorted.length;
   if (opts.expanded) {
     const q = (opts.filter ?? "").trim().toLowerCase();
@@ -306,7 +340,7 @@ export function pickerProjects(
   }
   if (total <= PICKER_CAP) return { shown: sorted, total, more: false };
   const shown = sorted.slice(0, PICKER_CAP);
-  const pick = chosen ? sorted.find((p) => p.name === chosen) : undefined;
+  const pick = chosen ? (sorted.find((p) => p.path === chosen) ?? sorted.find((p) => p.name === chosen)) : undefined;
   if (pick && !shown.includes(pick)) shown.push(pick);
   return { shown, total, more: true };
 }

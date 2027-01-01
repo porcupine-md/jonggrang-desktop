@@ -56,7 +56,7 @@ test("model: hook-injected prompts are system cards, not the user's; an empty tr
   expect(systemPrompt("Task v4-store (v4 store: one status model) passed its gate and awaits your review. See its change")?.title).toBe("Review request");
   expect(systemPrompt("▶ resume t3: t1 is done")?.title).toBe("Resume");
   expect(systemPrompt("<system-reminder>be brief</system-reminder>")).toEqual({ title: "System", text: "be brief" });
-  expect(systemPrompt("You are worker-1, a claude worker in a jonggrang team. Loop: call task_next")?.title).toBe("Launch prompt");
+  expect(systemPrompt("You are worker-1, a claude worker in a jonggrang team. Loop: call task_next")?.title).toBe("kickoff");
   expect(systemPrompt("please fix the [Link: 1 message(s) received] parsing")).toBe(null);
   const shown = shownItems([{ type: "user", text: "[Link: 1 message(s) received]\n\nFrom \"worker-3\":\nFYI" }, { type: "user", text: "go" }], "normal");
   expect(shown.map((s) => s.kind)).toEqual(["system", "user"]);

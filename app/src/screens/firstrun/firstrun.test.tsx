@@ -2,8 +2,8 @@
 // unknown), "jonggrang found" with host_info's path; a 0.49 host keeps the old checks (every
 // sign-in unknown, the locally found path). Model cases live in ../machines/firstrun.test.tsx.
 import { expect, open, test } from "nsh/test";
-import type { HostInfo, Machine } from "../../store";
-import { checklist, harnessLogins, type CheckInput } from "./model";
+import type { HostInfo, Machine, Project } from "../../store";
+import { checklist, distinctParent, harnessLogins, newProjectCommand, newProjectName, type CheckInput } from "./model";
 
 const DESK = { width: 1200, height: 900, platform: "linux" as const };
 type App = Awaited<ReturnType<typeof open>>;
@@ -55,4 +55,41 @@ test("0.49 host: every sign-in unknown, jonggrang found with the locally found p
   await app.waitFor("id:firstrun-step-jonggrang-detail");
   expect(text(app, "id:firstrun-step-jonggrang-detail")).toContain("~/.local/bin/jonggrang");
   expect(text(app, "id:firstrun-step-jonggrang-detail")).not.toContain("/usr/local/bin");
+});
+
+test("v6 F9: the project just started is first and chosen, running/stopped shown, twins told apart, New project…", async () => {
+  const app = await open("./firstrunNewest.entry.tsx", DESK);
+  await app.waitFor("id:firstrun-project-tally-chosen");
+  expect(text(app, "id:firstrun-step-project-detail")).toBe("tally");
+  expect(text(app, "id:firstrun-project-tally-state")).toContain("running");
+  expect(app.texts("id:firstrun-project-feat-test-state").join(" ")).toContain("stopped");
+  expect(app.texts("id:firstrun-project-feat-test-where")).toEqual(["a/", "b/"]);
+  // Newest first: tally above app (running, no recorded use) above the stopped twins.
+  // (The first "tally" is the step's detail; then the rows in order.)
+  const rows = app.texts().filter((t) => ["tally", "app", "feat-test"].includes(t));
+  expect(rows).toEqual(["tally", "tally", "app", "feat-test", "feat-test"]);
+  // New project…: a folder name builds the command (bad names: the model test above).
+  await app.press("id:firstrun-project-new");
+  expect(app.shows("id:firstrun-new-cmd")).toBe(false);
+  await app.type("id:firstrun-new-name", "my-app");
+  await app.waitFor("id:firstrun-new-cmd");
+  expect(text(app, "id:firstrun-new-cmd")).toBe('$ cd "$(jonggrang projects new my-app)" && jonggrang up');
+  expect(app.enabled("id:firstrun-open")).toBe(true);
+});
+
+test("model v6 F9: twins told apart by the folder above; New project's name check and command", () => {
+  const P = (name: string, path: string): Project => ({ name, path, running: false });
+  const a = P("feat-test", "/home/me/work/feat-test");
+  const b = P("feat-test", "/tmp/feat-test");
+  const c = P("feat-test", "/home/me/play/work/feat-test");
+  expect(distinctParent(a, [a, b])).toBe("work/");
+  expect(distinctParent(b, [a, b])).toBe("tmp/");
+  expect(distinctParent(a, [a, b, c])).toBe("~/work/");
+  expect(distinctParent(c, [a, b, c])).toBe("play/work/");
+  expect(distinctParent(P("solo", "/x/solo"), [a, P("solo", "/x/solo")])).toBe(null);
+  expect(newProjectName(" my-app ")).toEqual({ name: "my-app", error: null });
+  expect(newProjectName("").name).toBe(null);
+  expect(newProjectName("a/b").error).toContain("folder name");
+  expect(newProjectName("a;rm").error).not.toBe(null);
+  expect(newProjectCommand("my-app")).toBe('cd "$(jonggrang projects new my-app)" && jonggrang up');
 });

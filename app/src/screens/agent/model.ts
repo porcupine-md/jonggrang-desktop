@@ -99,7 +99,7 @@ export const dividerText = (t: ToolItem): string => (t.output.find((l) => l.trim
 /** A transcript item and what to draw it as after density; null hides it. */
 export type Shown =
   | { kind: "user" | "assistant" | "divider" | "raw"; item: TranscriptItem; text: string }
-  | { kind: "system"; item: TranscriptItem; title: string; text: string; from?: string }
+  | { kind: "system"; item: TranscriptItem; title: string; text: string; from?: string; compact?: boolean }
   | { kind: "tool"; item: ToolItem; tool: ToolKind; expanded: boolean; failed: boolean }
   | { kind: "command"; item: TranscriptItem; command: string; output: string; failed: boolean }
   | { kind: "status"; item: Extract<TranscriptItem, { type: "status" }> };
@@ -136,7 +136,8 @@ export function shownItems(items: TranscriptItem[], d: Density): Shown[] {
     else if (sys) out.push({ kind: "system", item: it, ...sys });
     else if (it.type === "raw" && isDiffBlock(it.text)) {
       if (d !== "summary") out.push({ kind: "tool", item: derived(it, () => diffTool(it))!, tool: "edit", failed: false, expanded: d === "verbose" });
-    } else if (it.type === "user" || it.type === "assistant" || it.type === "raw") out.push({ kind: it.type, item: it, text: it.text });
+    } else if (it.type === "user") out.push({ kind: "user", item: it, text: stripPasted(it.text) });
+    else if (it.type === "assistant" || it.type === "raw") out.push({ kind: it.type, item: it, text: it.text });
     else if (it.type === "activity") {
       if (d === "summary") continue;
       const calls = derived(it, () => activityTool(it.text));
@@ -239,8 +240,8 @@ export const onlyRaw = (items: TranscriptItem[]): boolean => items.length > 0 &&
  * A prompt jonggrang typed into the agent's pane (hooks, the board, the launch prompt), not the user:
  * its card title and body, else null. Claude Code draws these as `❯ …` like the user's own prompts.
  */
-export function systemPrompt(text: string): { title: string; text: string } | null {
-  const t = text.trim();
+export function systemPrompt(text: string): SystemPrompt | null {
+  const t = stripPasted(text);
   const rest = (head: string) => t.slice(head.length).trim();
   let m = /^\[Link: (\d+) message\(s\) received\]/.exec(t);
   if (m) return { title: m[1] === "1" ? "1 message" : `${m[1]} messages`, text: rest(m[0]) };
@@ -251,9 +252,30 @@ export function systemPrompt(text: string): { title: string; text: string } | nu
   if (xml) return xml;
   if (/^▶ resume\b/.test(t)) return { title: "Resume", text: t.slice(1).trim() };
   if (/^Task [\w.-]+ \(.*\) passed its gate and awaits your review/s.test(t)) return { title: "Review request", text: t };
-  if (/^You are [\w-]+, a \w+ (?:worker|lead|reviewer) in a jonggrang team/.test(t)) return { title: "Launch prompt", text: t };
+  // The board's own prompts (v6 F10): one small collapsed line, not a "You" bubble.
+  if (KICKOFF.test(t)) return { title: "kickoff", text: t, from: "jonggrang", compact: true };
+  if (BOARD_NUDGE.test(t)) return { title: "board", text: t, from: "jonggrang", compact: true };
   return null;
 }
+
+/** What a jonggrang-typed prompt is drawn as; `compact` is one collapsed line (kickoff, board nudges). */
+export interface SystemPrompt {
+  title: string;
+  text: string;
+  from?: string;
+  compact?: boolean;
+}
+
+/** The launch prompt (kickoff) of a worker / reviewer, or of the lead. */
+const KICKOFF = /^You are (?:[\w-]+, an? [\w ]*?(?:worker|lead|reviewer) in a jonggrang team|the lead\. You start alone)/;
+/** The board's nudges: a ready task, or a task blocked from the board. */
+const BOARD_NUDGE = /^(?:There is a ready task for you: call task_next\.?|Your task [\w.-]+ was blocked from the board: stop working on it and call task_next\.?)$/;
+
+/**
+ * Claude Code wraps a long typed prompt in `<pasted_content id="…">…</pasted_content id="…">`:
+ * the text without those tags (v6 F10).
+ */
+export const stripPasted = (text: string): string => text.replace(/<\/?pasted_content\b[^>]*>/g, "").trim();
 
 /**
  * A block of harness/system XML the harness put in the user's turn (Claude Code's
@@ -284,102 +306,8 @@ export function harnessXml(text: string): { title: string; text: string; from: s
 }
 
 // ------------------------------------------------------------------ markdown
-
-/** A run of inline text: plain, **bold**, or `code`. */
-export interface MdSpan {
-  text: string;
-  bold?: boolean;
-  code?: boolean;
-}
-
-/** A block of assistant markdown. */
-export type MdBlock =
-  | { type: "heading"; level: number; spans: MdSpan[] }
-  | { type: "para"; spans: MdSpan[] }
-  | { type: "list"; ordered: boolean; items: { marker: string; spans: MdSpan[] }[] }
-  | { type: "code"; lang: string | null; text: string };
-
-/** Inline markdown: `code` first (its text is literal), then **bold** / __bold__. */
-export function mdSpans(text: string): MdSpan[] {
-  const out: MdSpan[] = [];
-  const push = (sp: MdSpan) => {
-    if (!sp.text) return;
-    const last = out[out.length - 1];
-    if (last && !last.bold && !last.code && !sp.bold && !sp.code) last.text += sp.text;
-    else out.push(sp);
-  };
-  const parts = text.split(/(`[^`\n]+`)/);
-  for (const part of parts) {
-    if (/^`[^`\n]+`$/.test(part)) {
-      push({ text: part.slice(1, -1), code: true });
-      continue;
-    }
-    for (const b of part.split(/(\*\*[^*\n]+?\*\*|__[^_\n]+?__)/)) {
-      if (/^(\*\*|__).+\1$/.test(b)) push({ text: b.slice(2, -2), bold: true });
-      else push({ text: b });
-    }
-  }
-  return out;
-}
-
-const LIST_ITEM = /^(\s*)([-*+•]|\d{1,3}[.)])\s+(.*)$/;
-
-/** Assistant text as blocks: `#` headings, `-`/`1.` lists, ``` fences (mono), paragraphs. */
-export function markdownBlocks(text: string): MdBlock[] {
-  const out: MdBlock[] = [];
-  const lines = text.replace(/\r\n/g, "\n").split("\n");
-  let para: string[] = [];
-  const flush = () => {
-    if (para.length) out.push({ type: "para", spans: mdSpans(para.join("\n")) });
-    para = [];
-  };
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i];
-    const fence = /^\s*(```|~~~)\s*([\w+-]*)\s*$/.exec(line);
-    if (fence) {
-      flush();
-      const body: string[] = [];
-      i++;
-      while (i < lines.length && !new RegExp(`^\\s*${fence[1]}\\s*$`).test(lines[i])) body.push(lines[i++]);
-      out.push({ type: "code", lang: fence[2] || null, text: body.join("\n") });
-      continue;
-    }
-    const h = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line);
-    if (h) {
-      flush();
-      out.push({ type: "heading", level: h[1].length, spans: mdSpans(h[2]) });
-      continue;
-    }
-    const li = LIST_ITEM.exec(line);
-    if (li) {
-      flush();
-      const ordered = /\d/.test(li[2]);
-      const marker = ordered ? li[2].replace(")", ".") : "•";
-      const last = out[out.length - 1];
-      const item = { marker: li[1].length >= 2 && !ordered ? "◦" : marker, spans: mdSpans(li[3]) };
-      if (last && last.type === "list" && last.ordered === ordered) last.items.push(item);
-      else out.push({ type: "list", ordered, items: [item] });
-      continue;
-    }
-    if (!line.trim()) {
-      flush();
-      continue;
-    }
-    // A wrapped list item's continuation line joins that item.
-    const last = out[out.length - 1];
-    if (!para.length && last && last.type === "list" && /^\s{2,}\S/.test(line)) {
-      const it = last.items[last.items.length - 1];
-      it.spans = mdSpans(`${it.spans.map((x) => (x.code ? `\`${x.text}\`` : x.bold ? `**${x.text}**` : x.text)).join("")} ${line.trim()}`);
-      continue;
-    }
-    para.push(line);
-  }
-  flush();
-  return out;
-}
-
-/** The text has markdown worth rendering (else it is drawn as one plain paragraph). */
-export const hasMarkdown = (text: string): boolean => /(^|\n)\s*(#{1,6}\s|[-*+]\s|\d{1,3}[.)]\s|```|~~~)|`[^`\n]+`|\*\*[^*\n]+\*\*/.test(text);
+// Assistant markdown lives in ./markdown.ts; re-exported for the modules that import it from here.
+export { hasMarkdown, markdownBlocks, mdSpans, type MdBlock, type MdSpan } from "./markdown";
 
 /** `@path` mentions in a draft, in order, without duplicates. */
 export function mentionsOf(draft: string): string[] {

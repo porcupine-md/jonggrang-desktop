@@ -346,3 +346,19 @@ export function authorLine(author: string, assignee: string | null): string[] {
   if (assignee) out.push(`${assignee} wrote it`);
   return out;
 }
+
+/**
+ * What the drawer's Note shows (v6 F14): the latest checkpoint note (`task_note`, which task_get
+ * carries as `checkpoint {text, by}`), else the task's status note (block reason, gate tail,
+ * handoff note). A done or approval task's `note` is only its commit hash, which the head
+ * already shows: no Note then. Null: nothing to show.
+ */
+export function taskNote(detail: (TaskDetail & { checkpoint?: unknown }) | null | undefined): { text: string; by: string | null } | null {
+  if (!detail) return null;
+  const cp = detail.checkpoint as { text?: unknown; by?: unknown } | null | undefined;
+  if (cp && typeof cp.text === "string" && cp.text.trim()) return { text: cp.text.trim(), by: typeof cp.by === "string" && cp.by ? cp.by : null };
+  const note = (detail.note ?? "").trim();
+  if (!note) return null;
+  if (/^[0-9a-f]{7,40}$/i.test(note)) return null;
+  return { text: note, by: null };
+}

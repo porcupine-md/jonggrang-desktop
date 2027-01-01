@@ -18,7 +18,29 @@ import { SshSetup } from "../machines/AddMachine";
 import { machineConn, machineKind, machineSlug, machineTarget, sortMachines, transportTag } from "../machines/model";
 import { Pairing } from "../machines/Pairing";
 import { ServerIcon } from "../machines/parts";
-import { canOpen, checklist, defaultProject, hostLabel, harnessLogins, lastUsed, partialFailures, pickerProjects, PICKER_CAP, shortPath, stepIcon, teamHarnesses, type CheckInput, type Choice, type HarnessLogin, type Step, type StepState } from "./model";
+import {
+  byActivity,
+  canOpen,
+  checklist,
+  defaultProject,
+  distinctParent,
+  hostLabel,
+  harnessLogins,
+  lastUsed,
+  newProjectCommand,
+  newProjectName,
+  partialFailures,
+  pickerProjects,
+  PICKER_CAP,
+  shortPath,
+  stepIcon,
+  teamHarnesses,
+  type CheckInput,
+  type Choice,
+  type HarnessLogin,
+  type Step,
+  type StepState,
+} from "./model";
 
 export interface FirstRunProps {
   store: Store;
@@ -128,13 +150,15 @@ export function FirstRun(props: FirstRunProps) {
   effect(() => {
     if (online() && store.projects().length > 0) void store.refreshProjectTeams();
   });
-  /** The project the user picked (by root: names repeat across folders), else the default (the
-   * open one, else the most recent running one). */
+  /** The project the user picked (by root: names repeat across folders), else the default (v6 F9:
+   * the most recently used running one, the team just started; else the open one, else the newest). */
   const chosenProject = computed<Project | null>(() => {
     const list = online() ? store.projects() : [];
     const p = picks();
     const picked = p ? list.find((x) => (x.path || x.name) === p) : undefined;
     if (picked) return picked;
+    const newest = [...list].sort(byActivity)[0];
+    if (newest?.running) return newest;
     const root = store.projectRoot();
     const open = root ? list.find((x) => x.path === root) : undefined;
     if (open) return open;
@@ -201,8 +225,12 @@ export function FirstRun(props: FirstRunProps) {
   const showAll = signal(false);
   const filter = signal("");
   const picker = computed(() =>
-    pickerProjects(store.projects(), (n) => store.projectAgentCount(n), chosen(), { expanded: showAll(), filter: filter() }),
+    pickerProjects(store.projects(), chosenRef(), { expanded: showAll(), filter: filter() }),
   );
+  /** New project… (v6 F9): the inline name field, and the command it builds. */
+  const newForm = signal(false);
+  const newName = signal("");
+  const newCheck = computed(() => newProjectName(newName()));
   const steps = computed(() => checklist(input()));
   const partial = computed(() => partialFailures(input()));
   const ready = () => canOpen(steps());
@@ -253,7 +281,7 @@ export function FirstRun(props: FirstRunProps) {
       class="flex-1 bg-background"
       onKeyDown={(e) => {
         // The SSH and pairing forms take Enter themselves (connect / pair): never open the old host from there.
-        if (e.key === "Enter" && !e.modifiers.shift && !showSshForm() && !showPairing()) open();
+        if (e.key === "Enter" && !e.modifiers.shift && !showSshForm() && !showPairing() && !newForm()) open();
       }}
     >
       <Scroll class="flex-1">
@@ -330,9 +358,20 @@ export function FirstRun(props: FirstRunProps) {
                               class={`mb-1 h-7 bg-background px-2 font-sans text-[13px] text-foreground ${V3_RADIUS.row}`}
                             />
                           </If>
-                          <Each of={picker().shown} key={(p) => p.path || p.name}>
-                            {(p) => <ProjectRow store={store} name={p().name} path={p().path} active={chosenProject() === p()} onPress={() => picks.set(p().path || p().name)} />}
-                          </Each>
+                          {/* Expanded, the rows scroll on their own so Agent logins and Open app stay in view (v6 F9). */}
+                          <Scroll testID="firstrun-project-list" class={showAll() ? "max-h-[232px]" : ""}>
+                            <Each of={picker().shown} key={(p) => p.path || p.name}>
+                              {(p) => (
+                                <ProjectRow
+                                  store={store}
+                                  project={p()}
+                                  where={distinctParent(p(), store.projects())}
+                                  active={chosenProject() === p()}
+                                  onPress={() => picks.set(p().path || p().name)}
+                                />
+                              )}
+                            </Each>
+                          </Scroll>
                           <If when={showAll() && picker().shown.length === 0}>
                             <Label testID="firstrun-project-none" size="sm" tone="faint" class="px-2 py-1">{`No project matches "${filter()}"`}</Label>
                           </If>
@@ -360,6 +399,20 @@ export function FirstRun(props: FirstRunProps) {
                               <Label size="sm" tone="muted">Show fewer</Label>
                             </BaseButton>
                           </If>
+                          <NewProject
+                            open={newForm()}
+                            name={newName()}
+                            check={newCheck()}
+                            copied={copied()}
+                            onOpen={() => newForm.set(true)}
+                            onClose={() => {
+                              newForm.set(false);
+                              newName.set("");
+                            }}
+                            onName={(v) => newName.set(v)}
+                            onCopy={copy}
+                            onRun={props.runInTerminal ? runFix : undefined}
+                          />
                         </View>
                       </If>
                     </StepRow>
@@ -478,31 +531,108 @@ function StepRow(props: {
   );
 }
 
-/** A project on the machine, picked inline: avatar, name, path, agent count, ✓ when chosen. */
-function ProjectRow(props: { store: Store; name: string; path: string; active: boolean; onPress: () => void }) {
-  const count = () => props.store.projectAgentCount(props.name);
+/** A project on the machine, picked inline: avatar, name, the folder that tells twins apart, path,
+ * agent count, running / stopped (dot and word: never colour alone), ✓ when chosen. */
+function ProjectRow(props: { store: Store; project: Project; where: string | null; active: boolean; onPress: () => void }) {
+  const name = () => props.project.name;
+  const count = () => props.store.projectAgentCount(name());
   const countText = () => {
     const n = count();
     return n === null ? "" : n === 0 ? "no agents" : n === 1 ? "1 agent" : `${n} agents`;
   };
+  const running = () => props.project.running;
   return (
     <BaseButton
-      testID={`firstrun-project-${props.name}`}
-      accessibilityLabel={`Choose ${props.name}`}
+      testID={`firstrun-project-${name()}`}
+      accessibilityLabel={`Choose ${name()}${props.where ? ` in ${props.where}` : ""}`}
       selected={props.active}
       onPress={props.onPress}
       class={`h-8 flex-row items-center gap-2 px-2 ${V3_RADIUS.row} ${props.active ? "bg-raised" : "hover:bg-raised"}`}
     >
-      <LetterAvatar name={props.name} size={20} />
-      <Label tone="strong" medium>{props.name}</Label>
-      <Mono testID={`firstrun-project-${props.name}-path`} size="sm" tone="subtext" class="flex-1" truncate>{shortPath(props.path)}</Mono>
-      <Label testID={`firstrun-project-${props.name}-count`} size="sm" tone="faint">{countText()}</Label>
+      <LetterAvatar name={name()} size={20} />
+      <Label tone="strong" medium>{name()}</Label>
+      <If when={props.where}>
+        <Label testID={`firstrun-project-${name()}-where`} size="sm" tone="muted">{props.where!}</Label>
+      </If>
+      <Mono testID={`firstrun-project-${name()}-path`} size="sm" tone="subtext" class="flex-1" truncate>{shortPath(props.project.path)}</Mono>
+      <Label testID={`firstrun-project-${name()}-count`} size="sm" tone="faint">{countText()}</Label>
+      <View testID={`firstrun-project-${name()}-state`} accessibilityLabel={running() ? "running" : "stopped"} class="flex-row items-center gap-1">
+        <View class={`h-[7px] w-[7px] rounded-full ${running() ? "bg-tone-green" : "bg-faint"}`} />
+        <Label size="sm" tone={running() ? "green" : "faint"}>{running() ? "running" : "stopped"}</Label>
+      </View>
       <If when={props.active}>
-        <View testID={`firstrun-project-${props.name}-chosen`} accessibilityLabel="chosen">
+        <View testID={`firstrun-project-${name()}-chosen`} accessibilityLabel="chosen">
           <Icon name="check" size={14} tone="blue" />
         </View>
       </If>
     </BaseButton>
+  );
+}
+
+/** New project… (v6 F9): a folder name, then `jonggrang projects new` + `jonggrang up` to copy or
+ * run in a terminal on the machine (the store has no project_new call yet). */
+function NewProject(props: {
+  open: boolean;
+  name: string;
+  check: { name: string | null; error: string | null };
+  copied: string | null;
+  onOpen: () => void;
+  onClose: () => void;
+  onName: (v: string) => void;
+  onCopy: (cmd: string) => void;
+  onRun?: (cmd: string) => void;
+}) {
+  const cmd = () => (props.check.name ? newProjectCommand(props.check.name) : null);
+  return (
+    <If
+      when={props.open}
+      else={
+        <BaseButton
+          testID="firstrun-project-new"
+          accessibilityLabel="New project…"
+          onPress={props.onOpen}
+          class={`h-7 flex-row items-center gap-2 px-2 ${V3_RADIUS.row} hover:bg-raised`}
+        >
+          <Icon name="plus" size={12} tone="blue" />
+          <Label size="sm" tone="blue">New project…</Label>
+        </BaseButton>
+      }
+    >
+      <View testID="firstrun-new" class={`mt-1 flex-col gap-1.5 bg-background p-2 ${V3_RADIUS.row}`}>
+        <View class="flex-row items-center gap-2">
+          <Label size="sm" tone="muted">Folder name</Label>
+          <Input
+            testID="firstrun-new-name"
+            value={props.name}
+            placeholder="my-app"
+            accessibilityLabel="New project folder name"
+            onChange={(e) => props.onName(e.value)}
+            class={`h-7 flex-1 bg-surface px-2 font-sans text-[13px] text-foreground ${V3_RADIUS.row}`}
+          />
+          <ActionButton testID="firstrun-new-cancel" label="Cancel" kind="ghost" size="sm" onPress={props.onClose} />
+        </View>
+        <If when={props.check.error}>
+          <Label testID="firstrun-new-error" size="sm" tone="red">{props.check.error!}</Label>
+        </If>
+        <If when={cmd()}>
+          <View class="flex-row items-center gap-2">
+            <Mono testID="firstrun-new-cmd" size="sm" tone="text" class="flex-1" truncate>{`$ ${cmd()}`}</Mono>
+            <ActionButton
+              testID="firstrun-new-copy"
+              label={props.copied === cmd() ? "Copied" : "Copy"}
+              icon={props.copied === cmd() ? "check" : "copy"}
+              kind="neutral"
+              size="sm"
+              onPress={() => props.onCopy(cmd()!)}
+            />
+            <If when={props.onRun}>
+              <ActionButton testID="firstrun-new-run" label="Run in terminal" icon="square-terminal" kind="neutral" size="sm" onPress={() => props.onRun?.(cmd()!)} />
+            </If>
+          </View>
+          <Label size="sm" tone="faint">Creates the folder in the machine's projects folder with git init and starts its team. Re-check lists it.</Label>
+        </If>
+      </View>
+    </If>
   );
 }
 
@@ -511,7 +641,7 @@ function RecentRow(props: { store: Store; machine: Machine; projects: string[]; 
   const m = () => props.machine;
   const status = () => machineConn(props.store.conn(), m().name);
   const online = () => status() === "online";
-  const projects = () => (props.store.conn().machine === m().name && props.store.online() ? props.store.projects().map((p) => p.name) : props.projects);
+  const projects = () => (props.store.conn().machine === m().name && props.store.online() ? [...new Set(props.store.projects().map((p) => p.name))] : props.projects);
   const meta = () =>
     [transportTag(m()).toLowerCase() === "tunnel" ? "iroh" : machineKind(m()), machineTarget(m()), projects().length > 0 ? projects().slice(0, 3).join(", ") : null].filter(Boolean).join(" · ");
   const used = () => lastUsed(m().added);

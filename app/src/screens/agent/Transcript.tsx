@@ -13,11 +13,7 @@ import type { TranscriptItem } from "../../store";
 import { Icon, Label, Spinner } from "../../ui";
 import {
   type Density,
-  hasMarkdown,
   isExpanded,
-  markdownBlocks,
-  type MdBlock,
-  type MdSpan,
   onlyRaw,
   RAW_CAP,
   type Shown,
@@ -29,6 +25,7 @@ import {
   type ToolItem,
   type ToolKind,
 } from "./model";
+import { hasMarkdown, markdownBlocks, type MdBlock, type MdSpan } from "./markdown";
 
 export interface TranscriptItemProps {
   /** One shown item (from `shownItems`), or a raw transcript item (drawn at normal density). */
@@ -50,7 +47,7 @@ export function TranscriptItemView(props: TranscriptItemProps) {
     case "divider":
       return (
         <View testID="tx-divider" class="flex-row items-center justify-center py-1">
-          <Text class="text-[12px] leading-[16px] text-faint">{s.text}</Text>
+          <Text class="shrink text-center text-[12px] leading-[16px] text-faint">{s.text}</Text>
         </View>
       );
     case "user":
@@ -63,6 +60,7 @@ export function TranscriptItemView(props: TranscriptItemProps) {
         </View>
       );
     case "system":
+      if (s.compact) return <SystemLine item={s.item} from={s.from ?? "jonggrang"} title={s.title} text={s.text} />;
       return (
         <View testID="tx-system" class="flex-row overflow-hidden rounded-md border border-hairline bg-surface">
           <View class="w-[3px] bg-tone-blue" />
@@ -122,13 +120,41 @@ export function TranscriptItemView(props: TranscriptItemProps) {
   }
 }
 
+/** A prompt the board typed (kickoff, a nudge: v6 F10): one small line `jonggrang · kickoff` and
+ * the text's first line, collapsed; a click shows the whole text. */
+function SystemLine(props: { item: TranscriptItem; from: string; title: string; text: string }) {
+  const open = () => isExpanded(props.item, false);
+  const first = () => props.text.split("\n").find((l) => l.trim())?.trim() ?? "";
+  return (
+    <View testID="tx-system-line" class="gap-1">
+      <BaseButton
+        testID="tx-system-line-row"
+        accessibilityLabel={`${props.from} · ${props.title}`}
+        selected={open()}
+        onPress={() => toggleExpanded(props.item, false)}
+        class="flex-row items-center gap-1.5 self-stretch rounded-[4px] px-1 py-0.5 hover:bg-raised/40">
+        <Icon name={open() ? "chevron-down" : "chevron"} size={11} tone="faint" />
+        <Text testID="tx-system-line-title" class="text-[12px] leading-[16px] text-muted-foreground">{`${props.from} · ${props.title}`}</Text>
+        <If when={!open()}>
+          <Text testID="tx-system-line-preview" class="flex-1 text-[12px] leading-[16px] text-faint line-clamp-1">{first()}</Text>
+        </If>
+      </BaseButton>
+      <If when={open()}>
+        <Text testID="tx-system-line-text" class="pl-5 text-[12.5px] leading-[18px] text-muted-foreground">{props.text}</Text>
+      </If>
+    </View>
+  );
+}
+
 /** Inline spans: **bold** semibold, `code` mono on a raised chip. */
 function Spans(props: { spans: MdSpan[] }) {
   return (
     <Each of={props.spans}>
       {(sp) =>
         sp().code ? (
-          <Text testID="tx-md-code-span" class="rounded-[3px] bg-raised font-mono text-[12.5px] text-strong">{sp().text}</Text>
+          <Text testID={sp().bold ? "tx-md-bold-code" : "tx-md-code-span"} class={`rounded-[3px] bg-raised font-mono text-[12.5px] text-strong ${sp().bold ? "font-semibold" : ""}`}>
+            {sp().text}
+          </Text>
         ) : sp().bold ? (
           <Text testID="tx-md-bold" class="font-semibold text-strong">{sp().text}</Text>
         ) : (

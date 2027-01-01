@@ -36,6 +36,7 @@ import {
   rejectReason,
   shortCommit,
   taskAuthor,
+  taskNote,
   authorLine,
   DRAWER_TABS,
   type ActivityLine,
@@ -467,9 +468,9 @@ export function TaskDrawer(props: TaskDrawerProps) {
           </Each>
         </Section>
       </If>
-      <If when={detail()?.note}>
-        <Section title="Note">
-          <Label>{detail()!.note!}</Label>
+      <If when={taskNote(detail())}>
+        <Section title={taskNote(detail())!.by ? `Note · ${taskNote(detail())!.by}` : "Note"} testID="drawer-note">
+          <Label testID="drawer-note-text">{taskNote(detail())!.text}</Label>
         </Section>
       </If>
       <Section title="Memory learned" testID="drawer-memory">

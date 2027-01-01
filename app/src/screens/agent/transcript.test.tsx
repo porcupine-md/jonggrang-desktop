@@ -143,6 +143,43 @@ test("transcript: harness XML is a system card; markdown blocks and spans", () =
   expect(markdownBlocks("```\nnpm test")).toEqual([{ type: "code", lang: null, text: "npm test" }]);
 });
 
+test("transcript v6 F10: kickoff and board nudges are one compact jonggrang line, pasted tags stripped", () => {
+  const kick = '<pasted_content id="ff5e">\nYou are worker-1, a claude worker in a jonggrang team. Loop: call task_next.\n</pasted_content id="ff5e">';
+  expect(systemPrompt(kick)).toEqual({ title: "kickoff", text: "You are worker-1, a claude worker in a jonggrang team. Loop: call task_next.", from: "jonggrang", compact: true });
+  expect(systemPrompt("You are the lead. You start alone. Wait for the user's goal")?.title).toBe("kickoff");
+  expect(systemPrompt("There is a ready task for you: call task_next.")).toEqual({ title: "board", text: "There is a ready task for you: call task_next.", from: "jonggrang", compact: true });
+  expect(systemPrompt("Your task t3 was blocked from the board: stop working on it and call task_next.")?.compact).toBe(true);
+  const shown = shownItems([{ type: "user", text: kick }, { type: "user", text: "There is a ready task for you: call task_next." }], "summary");
+  expect(shown.map((x) => x.kind === "system" && [x.from, x.title, x.compact])).toEqual([
+    ["jonggrang", "kickoff", true],
+    ["jonggrang", "board", true],
+  ]);
+  // The user's own paste stays a You bubble, without the tags.
+  const mine = shownItems([{ type: "user", text: '<pasted_content id="a1">\nfix the login form\n</pasted_content id="a1">' }], "normal")[0];
+  expect(mine.kind === "user" && mine.text).toBe("fix the login form");
+  expect(systemPrompt("is there a ready task for you?")).toBe(null);
+});
+
+test("transcript v6 F14: bold around code renders as bold spans, never literal asterisks", () => {
+  expect(mdSpans("**`--json`:** prints JSON")).toEqual([
+    { text: "--json", code: true, bold: true },
+    { text: ":", bold: true },
+    { text: " prints JSON" },
+  ]);
+  expect(mdSpans("use **the `x` flag** now")).toEqual([
+    { text: "use " },
+    { text: "the ", bold: true },
+    { text: "x", code: true, bold: true },
+    { text: " flag", bold: true },
+    { text: " now" },
+  ]);
+  expect(mdSpans("`a` `b`")).toEqual([{ text: "a", code: true }, { text: " " }, { text: "b", code: true }]);
+  expect(mdSpans("2 ** 3 is not bold")).toEqual([{ text: "2 ** 3 is not bold" }]);
+  // A wrapped list item keeps bold code from its first line.
+  const l = markdownBlocks("- **`x`** first\n  second")[0];
+  expect(l.type === "list" && l.items[0].spans).toEqual([{ text: "x", code: true, bold: true }, { text: " first second" }]);
+});
+
 // The jg-uji screenshot: the composer's model menu typed `/model opus` into a Claude Code pane.
 const SHOT = [
   { id: "1", kind: "system", text: "<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args>opus</command-args>" },

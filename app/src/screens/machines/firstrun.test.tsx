@@ -64,7 +64,10 @@ test("model: projects listed, none, or not chosen; older host without host_info"
   expect(old[1].detail).toContain("not reported");
   expect(checklist(base({ host: null, hostLoading: true }))[1].state).toBe("running");
   expect(defaultProject([P("a", false, 9), P("b", true, 1), P("c", true, 5)], null)).toBe("c");
-  expect(defaultProject([P("a"), P("b")], "b")).toBe("b");
+  // v6 F9: the newest running project beats the connection's scope; with none running, the scope wins.
+  expect(defaultProject([P("a", true, 1), P("b", true, 7)], "a")).toBe("b");
+  expect(defaultProject([P("a", false, 1), P("b", false, 7)], "a")).toBe("a");
+  expect(defaultProject([P("a", false, 1), P("b", false, 7)], null)).toBe("b");
 });
 
 test("model: logins: unknown is not a failure; a partial failure offers Continue without", () => {
@@ -157,23 +160,23 @@ test("model: jonggrang found shows the version and the path when known", () => {
   expect(jonggrangDetail(null, null)).toBe(null);
 });
 
-test("model: picker caps at 5 (most agents, then recently used), keeps the chosen one, expands with a filter", () => {
+test("model: picker caps at 5 (running, then last activity: v6 F9), keeps the chosen one, expands with a filter", () => {
   const ps = Array.from({ length: 22 }, (_, i) => P(`p${i}`, false, i));
-  const agents: Record<string, number> = { p3: 4, p7: 2 };
-  const of = (n: string) => agents[n] ?? 0;
-  const v = pickerProjects(ps, of, "p3", { expanded: false });
-  expect(v.shown.map((p) => p.name)).toEqual(["p3", "p7", "p21", "p20", "p19"]);
+  ps[3] = P("p3", true, 2);
+  const v = pickerProjects(ps, "p3", { expanded: false });
+  expect(v.shown.map((p) => p.name)).toEqual(["p3", "p21", "p20", "p19", "p18"]);
   expect(v.more).toBe(true);
   expect(v.total).toBe(22);
-  // The chosen one outside the top 5 is added after them.
-  expect(pickerProjects(ps, of, "p0", { expanded: false }).shown.map((p) => p.name)).toEqual(["p3", "p7", "p21", "p20", "p19", "p0"]);
+  // The chosen one outside the top 5 is added after them (by name or by root path).
+  expect(pickerProjects(ps, "p0", { expanded: false }).shown.map((p) => p.name)).toEqual(["p3", "p21", "p20", "p19", "p18", "p0"]);
+  expect(pickerProjects(ps, "/code/p1", { expanded: false }).shown.map((p) => p.name).at(-1)).toBe("p1");
   // Expanded: all, or the filter's matches.
-  expect(pickerProjects(ps, of, null, { expanded: true }).shown.length).toBe(22);
-  expect(pickerProjects(ps, of, null, { expanded: true, filter: "P1" }).shown.map((p) => p.name).sort()).toEqual(
+  expect(pickerProjects(ps, null, { expanded: true }).shown.length).toBe(22);
+  expect(pickerProjects(ps, null, { expanded: true, filter: "P1" }).shown.map((p) => p.name).sort()).toEqual(
     ["p1", "p10", "p11", "p12", "p13", "p14", "p15", "p16", "p17", "p18", "p19"].sort(),
   );
   // Few projects: no "Show all".
-  expect(pickerProjects(ps.slice(0, 5), of, null, { expanded: false }).more).toBe(false);
+  expect(pickerProjects(ps.slice(0, 5), null, { expanded: false }).more).toBe(false);
 });
 
 test("model: relaunch opens when the last project is reachable and there, else fails with the reason", () => {

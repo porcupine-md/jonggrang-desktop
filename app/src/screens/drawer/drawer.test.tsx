@@ -16,6 +16,7 @@ import {
   parseUnifiedDiff,
   rejectReason,
   shortCommit,
+  taskNote,
 } from "./model";
 
 const ENTRY = "./drawer.entry.tsx";
@@ -152,6 +153,18 @@ test("model: gate failures, state pill, check strip, leases, memory, activity, c
   expect(shortCommit("a41c9e2ffff")).toBe("a41c9e2");
   expect(shortCommit("api-auth: Auth API")).toBe("api-auth: Auth API");
   expect(shortCommit(null)).toBe(null);
+});
+
+test("model: the Note is the checkpoint, else the status note; a bare commit hash is no note (v6 F14)", () => {
+  const t = { id: "t", title: "T" };
+  expect(taskNote({ ...t, status: "done", note: "3f2a9c1d7e" })).toBe(null);
+  expect(taskNote({ ...t, status: "blocked", note: "needs the API key name" })).toEqual({ text: "needs the API key name", by: null });
+  expect(taskNote({ ...t, status: "claimed", note: "3f2a9c1", checkpoint: { text: "done: lexer\nleft: emit", by: "worker-1", at: 5 } })).toEqual({
+    text: "done: lexer\nleft: emit",
+    by: "worker-1",
+  });
+  expect(taskNote({ ...t, note: "  " })).toBe(null);
+  expect(taskNote(null)).toBe(null);
 });
 
 test("drawer: opens over the board, esc and the scrim close it", async () => {
