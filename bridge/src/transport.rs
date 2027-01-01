@@ -82,6 +82,11 @@ pub trait Transport: Send + Sync + 'static {
     fn event_feed(&self, _filter: SdkEventFilter, _cursor: Option<String>) -> Option<EventFeed> {
         None
     }
+    /// Whether [`Transport::event_feed`] gives a push feed (for filters
+    /// without `output`).
+    fn pushes_events(&self) -> bool {
+        false
+    }
     /// Watches one pane live (`jonggrang/pane/1`): a snapshot, then output,
     /// resizes and exit. Hosts before 0.48 refuse the stream kind
     /// ([`Error::VersionMismatch`]): poll `pane_read` then.
@@ -106,6 +111,37 @@ pub enum EventFeed {
         rx: mpsc::UnboundedReceiver<Result<Value>>,
         cursor: Arc<Mutex<Option<String>>>,
     },
+    /// The stdio transport's push subscription: each event with the cursor
+    /// after it; dropping it unsubscribes.
+    Push {
+        rx: mpsc::UnboundedReceiver<crate::stdio::PushItem>,
+        cursor: Arc<Mutex<Option<String>>>,
+        _guard: FeedGuard,
+    },
+}
+
+/// Runs a closure once when dropped (an unsubscribe).
+pub struct FeedGuard(Option<Box<dyn FnOnce() + Send + Sync>>);
+
+impl FeedGuard {
+    /// Runs `f` on drop.
+    pub fn new(f: impl FnOnce() + Send + Sync + 'static) -> Self {
+        FeedGuard(Some(Box::new(f)))
+    }
+}
+
+impl std::fmt::Debug for FeedGuard {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("FeedGuard")
+    }
+}
+
+impl Drop for FeedGuard {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f();
+        }
+    }
 }
 
 impl EventFeed {
@@ -122,6 +158,13 @@ impl EventFeed {
                 }
                 Some(v)
             }
+            EventFeed::Push { rx, cursor, .. } => {
+                let (v, c) = rx.recv().await?;
+                if let Some(c) = c {
+                    *cursor.lock().unwrap() = Some(c);
+                }
+                Some(v)
+            }
         }
     }
 
@@ -129,7 +172,9 @@ impl EventFeed {
     pub fn cursor(&self) -> Option<String> {
         match self {
             EventFeed::Sdk(s) => s.cursor(),
-            EventFeed::Chan { cursor, .. } => cursor.lock().unwrap().clone(),
+            EventFeed::Chan { cursor, .. } | EventFeed::Push { cursor, .. } => {
+                cursor.lock().unwrap().clone()
+            }
         }
     }
 }
@@ -146,6 +191,14 @@ impl PaneWatch {
     /// A watch fed from a channel (tests, or another source).
     pub fn from_channel(rx: mpsc::Receiver<Result<PaneEvent>>) -> Self {
         PaneWatch { rx, task: None }
+    }
+
+    /// A watch fed by `task`, which is aborted when the watch is dropped.
+    pub(crate) fn with_task(
+        rx: mpsc::Receiver<Result<PaneEvent>>,
+        task: tokio::task::JoinHandle<()>,
+    ) -> Self {
+        PaneWatch { rx, task: Some(task) }
     }
 
     /// The next event: [`PaneEvent::Snapshot`] first, then `Data` (raw
@@ -258,6 +311,10 @@ impl Transport for SdkTransport {
 
     fn grant(&self) -> Option<Grant> {
         self.op.grant().cloned()
+    }
+
+    fn pushes_events(&self) -> bool {
+        self.op.pushes_events()
     }
 
     fn event_feed(&self, filter: SdkEventFilter, cursor: Option<String>) -> Option<EventFeed> {
@@ -495,6 +552,10 @@ impl Transport for MockTransport {
 
     fn grant(&self) -> Option<Grant> {
         self.inner.lock().unwrap().grant.clone()
+    }
+
+    fn pushes_events(&self) -> bool {
+        self.inner.lock().unwrap().push.is_some()
     }
 
     fn event_feed(&self, filter: SdkEventFilter, cursor: Option<String>) -> Option<EventFeed> {

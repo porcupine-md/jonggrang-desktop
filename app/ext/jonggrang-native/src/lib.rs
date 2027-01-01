@@ -790,10 +790,14 @@ impl Jg {
 
     // events
 
-    /// One `events_wait` long-poll from `cursor` (`null`: from now), only
-    /// `kinds` (prefixes) when non-empty, waiting up to `timeout` seconds
+    /// The next events from `cursor` (`null`: from now), only `kinds`
+    /// (whole dot segments) when non-empty, waiting up to `timeout` seconds
     /// (default 25). JSON `{cursor, reset, events:[{type, ...}]}`; an empty
-    /// `events` without `reset` is a timeout: poll again from `cursor`.
+    /// `events` without `reset` is a timeout: call again from `cursor`.
+    /// A host that pushes events (0.52 stdio, 0.48 iroh/lite) is read from
+    /// one live `events/subscribe` feed kept between calls (the cursor may
+    /// then be a `push:N` token for it); older hosts are long-polled with
+    /// `events_wait`.
     pub async fn next_events(
         cursor: Option<String>,
         kinds: Option<Vec<String>>,
@@ -804,7 +808,13 @@ impl Jg {
             timeout: Some(timeout.unwrap_or(25).min(60)),
             ..EventFilter::default()
         };
-        json_call(move |r| async move { r.poll_events(&filter, cursor.as_deref()).await }).await
+        json_call(move |r| async move {
+            if r.pushes_events() {
+                return feeds::next(r, filter, cursor).await;
+            }
+            r.poll_events(&filter, cursor.as_deref()).await
+        })
+        .await
     }
 
     // --- 0.48: pane stream (an event feed: watch, then poll `pane_next`) ---
@@ -1028,6 +1038,26 @@ impl Jg {
         tool_call(move |r| async move { r.gate_log(&task, max_bytes).await }).await
     }
 
+    /// `lease_requests` (0.52): JSON `{project, requests:[{id, task, glob,
+    /// holder, requester, reason, at, ...}]}` (the host's fields, oldest
+    /// first). Rejects with `unsupported: …` before 0.52.
+    pub async fn lease_requests() -> Result<String, String> {
+        tool_call(move |r| async move { r.lease_requests().await }).await
+    }
+
+    /// `lease_release` (0.52): releases `task`'s lease on `glob` for its
+    /// holder. Files the task touched are refused unless `commit` (which
+    /// commits them and asks a host confirm). JSON: the host's reply.
+    pub async fn lease_release(task: String, glob: String, commit: Option<bool>) -> Result<String, String> {
+        tool_call(move |r| async move { r.lease_release(&task, &glob, commit.unwrap_or(false)).await }).await
+    }
+
+    /// `lease_keep` (0.52): declines lease request `request_id` and tells
+    /// the requester `reason`. JSON: the host's reply.
+    pub async fn lease_keep(request_id: u64, reason: String) -> Result<String, String> {
+        tool_call(move |r| async move { r.lease_keep(request_id, &reason).await }).await
+    }
+
     /// Parses a pane's screen text (`paneRead(pane, null, true)`) for an
     /// agent waiting on the user (`harness`: `claude`, `pi`, ...). JSON
     /// `null`, or `{kind: permission|question|yes_no, title, question,
@@ -1136,6 +1166,106 @@ where
 }
 
 /// Live pane watches by id.
+/// The one live push feed behind `next_events` (0.52 stdio, iroh/lite):
+/// kept while the caller passes back the cursor it was last given, else
+/// replaced by a new subscription from the caller's cursor.
+mod feeds {
+    use std::sync::{Arc, OnceLock};
+    use std::time::Duration;
+
+    use jg_bridge::{Error, EventBatch, EventFilter, Remote, Result, Subscription};
+
+    /// The prefix of a cursor that names the live feed, not a host cursor
+    /// (given when the host has told no cursor yet).
+    const TOKEN: &str = "push:";
+
+    struct Feed {
+        transport: usize,
+        project: Option<String>,
+        kinds: Vec<String>,
+        sub: Subscription,
+        /// The cursor last returned to the caller.
+        given: String,
+        n: u64,
+    }
+
+    fn slot() -> &'static tokio::sync::Mutex<Option<Feed>> {
+        static S: OnceLock<tokio::sync::Mutex<Option<Feed>>> = OnceLock::new();
+        S.get_or_init(|| tokio::sync::Mutex::new(None))
+    }
+
+    pub async fn next(r: Remote, filter: EventFilter, cursor: Option<String>) -> Result<EventBatch> {
+        let wait = Duration::from_secs(filter.timeout.unwrap_or(25));
+        let transport = Arc::as_ptr(r.transport()) as *const () as usize;
+        let mut g = slot().lock().await;
+        let same = g.as_ref().is_some_and(|f| {
+            f.transport == transport
+                && f.project.as_deref() == r.project()
+                && f.kinds == filter.kinds
+                && cursor.as_deref() == Some(f.given.as_str())
+        });
+        // A token for a feed that is gone (reconnect, another project):
+        // start from now and say events may have been missed.
+        let mut reset = false;
+        if !same {
+            let n = g.as_ref().map_or(0, |f| f.n) + 1;
+            let from = match cursor {
+                Some(c) if c.starts_with(TOKEN) => {
+                    reset = true;
+                    None
+                }
+                c => c,
+            };
+            let given = from.clone().unwrap_or_else(|| format!("{TOKEN}{n}"));
+            let sub = r.subscribe(EventFilter { timeout: None, ..filter.clone() }, from);
+            *g = Some(Feed {
+                transport,
+                project: r.project().map(str::to_owned),
+                kinds: filter.kinds.clone(),
+                sub,
+                given,
+                n,
+            });
+        }
+        let f = g.as_mut().expect("feed");
+        let mut out = EventBatch { cursor: f.given.clone(), reset, events: Vec::new() };
+        let first = match tokio::time::timeout(wait, f.sub.next()).await {
+            Err(_) => return Ok(out),
+            Ok(b) => b,
+        };
+        let mut item = first;
+        loop {
+            match item {
+                None | Some(Err(_)) => {
+                    let e = match item {
+                        Some(Err(e)) => e,
+                        _ => Error::Closed("event feed ended".into()),
+                    };
+                    *g = None;
+                    return Err(e);
+                }
+                Some(Ok(b)) => {
+                    if b.reset {
+                        out.reset = true;
+                        out.events.clear();
+                    }
+                    out.events.extend(b.events);
+                    if !b.cursor.is_empty() {
+                        out.cursor = b.cursor;
+                    }
+                }
+            }
+            // Take what is already queued, without waiting.
+            match tokio::time::timeout(Duration::ZERO, f.sub.next()).await {
+                Ok(next) => item = next,
+                Err(_) => break,
+            }
+        }
+        f.given = out.cursor.clone();
+        Ok(out)
+    }
+}
+
 mod watches {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex, OnceLock};

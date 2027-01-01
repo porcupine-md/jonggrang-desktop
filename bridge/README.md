@@ -51,12 +51,18 @@ Candi session, like `jonggrang attach --remote <target> -s S`:
 - Newline-delimited JSON-RPC on the child's stdin/stdout; concurrent
   requests matched by id. Non-JSON stdout lines (a chatty login shell) are
   skipped.
-- The operator server answers one process's requests in order, so
-  `events_wait` runs in a second child, started on first use.
-- No push events and no pane stream: `Remote::subscribe` long-polls
-  `events_wait` (the host holds each poll up to its timeout), and
-  `Remote::pane_stream` fails with `VersionMismatch` (`is_unsupported`; not
-  reported as a lost connection) so the app polls `pane_read`.
+- `initialize` offers `capabilities.experimental["jonggrang/events"]`. A 0.52
+  host (its reply advertises `jonggrang/pane` streams: `StdioTransport::concurrent`)
+  answers concurrently: `events_wait` stays on the one child, a dropped call
+  sends `notifications/cancelled`, `Remote::subscribe` / native `next_events`
+  use pushed events (`events/subscribe`; native keeps one live feed and may
+  return a `push:N` cursor token) and `Remote::pane_stream` uses
+  `pane/subscribe` / `pane/output`.
+- Older hosts answer one process's requests in order: `events_wait` runs in
+  a second child, started on first use; no push, and `Remote::pane_stream`
+  fails with `VersionMismatch` (`is_unsupported`) so the app polls `pane_read`.
+- 0.52 lease requests: `Remote::lease_requests` / `lease_release` /
+  `lease_keep` (native `lease_requests`, `lease_release`, `lease_keep`).
 - The local binary: an override (`Bridge::with_jonggrang_path`), else
   `jonggrang` on `PATH`, else `~/.local/bin/jonggrang`. On the ssh host the
   remote command tries `PATH` (login shell), then `~/.local/bin`.
@@ -80,10 +86,10 @@ Candi session, like `jonggrang attach --remote <target> -s S`:
 `jonggrang-sdk` comes from git, pinned to a public rev:
 
 ```toml
-jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "8a6e85a16d2fcb5bc49c1e44e452bf4ca87b99f8" } # v0.51.0 tag
+jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "b312b4fb25564b169a1fbf52aee216346fd92fb2" } # v0.52.0 tag
 ```
 
-The v0.51.0 tag is `8a6e85a1`.
+The v0.52.0 tag is `b312b4fb`.
 `spikes/mobile-sdk/Cargo.toml` should use the same rev (it still names the
 0.48 rev `4a5dd289` until a task that leases it bumps it). To bump it,
 change `rev` in both, then refresh the lockfiles:

@@ -3,13 +3,19 @@
 //! ([`TransportKind::Ssh`], like `jonggrang attach --remote user@host`).
 //! It speaks newline-delimited JSON-RPC (MCP) on the child's stdin/stdout.
 //!
-//! - Requests are concurrent and matched by id by a reader task. The
-//!   operator server still answers one process's requests one at a time,
-//!   so `events_wait` long-polls ([`LONG_POLL_TOOLS`]) go to a second
-//!   child, started on first use (as [`crate::SdkTransport`] does with a
-//!   second stream).
-//! - No push events and no pane stream: [`crate::Remote::subscribe`]
-//!   long-polls `events_wait`, and pane views poll `pane_read`.
+//! - Requests are concurrent and matched by id by a reader task. At
+//!   `initialize` the client offers `capabilities.experimental
+//!   ["jonggrang/events"]`.
+//! - A 0.52 host ([`StdioTransport::concurrent`]: its `initialize` reply
+//!   advertises `jonggrang/pane` streams) answers requests concurrently:
+//!   `events_wait` runs on the one child, a dropped call is cancelled
+//!   (`notifications/cancelled`), events are pushed (`events/subscribe` ->
+//!   `notifications/jonggrang/events`, [`Transport::event_feed`]) and panes
+//!   stream (`pane/subscribe` -> `pane/output`, [`Transport::pane_stream`]).
+//! - Older hosts answer one process's requests one at a time, so
+//!   `events_wait` long-polls ([`LONG_POLL_TOOLS`]) go to a second child,
+//!   started on first use; no push and no pane stream there
+//!   ([`crate::Remote::subscribe`] long-polls, pane views poll `pane_read`).
 //! - A child that exits fails every waiting call with a connection error,
 //!   so the [`crate::Connection`] reconnects with its backoff. Exit codes
 //!   and the stderr tail become clear errors ([`classify_exit`]); the
@@ -18,19 +24,37 @@
 //! Desktop only: on iOS and Android [`StdioConnector::connect`] fails with
 //! `[unsupported]`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 
-use jonggrang_sdk::{Error, Grant, Mode, Result, Value, MCP_VERSIONS};
+use jonggrang_sdk::{
+    Error, EventFilter as SdkEventFilter, Grant, Mode, PaneEvent, PaneOptions, Result, Value,
+    MCP_VERSIONS,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::conn::{effective_mode, Connected, Connector};
-use crate::transport::{is_long_poll, BoxFut, Transport, TransportKind};
+use crate::transport::{
+    is_long_poll, BoxFut, EventFeed, FeedGuard, PaneWatch, Transport, TransportKind,
+};
+
+/// The capability key of pushed events (`capabilities.experimental`).
+pub const EVENTS_CAPABILITY: &str = "jonggrang/events";
+/// The capability key of pane streams over the operator connection.
+pub const PANE_CAPABILITY: &str = "jonggrang/pane";
+/// The notification that carries a push subscription's events.
+pub const EVENTS_NOTIFICATION: &str = "notifications/jonggrang/events";
+/// The notification that carries a `pane/subscribe` stream's output.
+pub const PANE_NOTIFICATION: &str = "pane/output";
+
+/// `pane/output` frames kept for a stream whose `pane/subscribe` reply is
+/// still on its way (beyond that they are dropped).
+const ORPHAN_FRAMES: usize = 512;
 
 /// How long the child may take to answer `initialize` (an SSH login included).
 pub const STDIO_INIT_TIMEOUT: Duration = Duration::from_secs(30);
@@ -375,11 +399,157 @@ pub fn classify_exit(cmd_kind: TransportKind, what: &str, code: Option<i32>, std
 }
 
 type Pending = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value>>>>>>;
+type Stdin = Arc<tokio::sync::Mutex<Option<tokio::process::ChildStdin>>>;
+
+/// One event of a push subscription and the cursor after it.
+pub type PushItem = (Result<Value>, Option<String>);
+
+/// Where the reader sends notifications: push subscriptions by id, pane
+/// streams by id (frames of a stream not registered yet wait in `orphans`).
+#[derive(Default)]
+struct Sinks {
+    events: HashMap<String, mpsc::UnboundedSender<PushItem>>,
+    panes: HashMap<String, mpsc::UnboundedSender<Result<PaneEvent>>>,
+    orphans: HashMap<String, Vec<Value>>,
+    closed: HashSet<String>,
+    /// Why the child ended, once it did: new sinks get it at once.
+    dead: Option<Error>,
+}
+
+impl Sinks {
+    /// Routes one server notification (pure apart from the channels).
+    fn route(&mut self, method: &str, p: &Value) {
+        match method {
+            EVENTS_NOTIFICATION => {
+                let Some(sub) = p.get("subscription").and_then(Value::as_str) else { return };
+                let Some(tx) = self.events.get(sub) else { return };
+                let cursor = p.get("cursor").and_then(Value::as_str).map(str::to_owned);
+                if p.get("reset").and_then(Value::as_bool).unwrap_or(false) {
+                    let _ = tx.send((Ok(json!({"kind": "reset", "cursor": cursor})), cursor.clone()));
+                }
+                for ev in p.get("events").and_then(Value::as_array).into_iter().flatten() {
+                    let _ = tx.send((Ok(ev.clone()), cursor.clone()));
+                }
+            }
+            PANE_NOTIFICATION => {
+                let Some(stream) = p.get("stream").and_then(Value::as_str) else { return };
+                if let Some(tx) = self.panes.get(stream) {
+                    if let Some(ev) = decode_pane_output(p) {
+                        let _ = tx.send(ev);
+                    }
+                } else if !self.closed.contains(stream) {
+                    let q = self.orphans.entry(stream.to_owned()).or_default();
+                    if q.len() < ORPHAN_FRAMES {
+                        q.push(p.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The child ended: every sink gets `err` and is dropped.
+    fn end(&mut self, err: &Error) {
+        for (_, tx) in self.events.drain() {
+            let _ = tx.send((Err(err.clone()), None));
+        }
+        for (_, tx) in self.panes.drain() {
+            let _ = tx.send(Err(err.clone()));
+        }
+        self.orphans.clear();
+        self.dead = Some(err.clone());
+    }
+}
+
+/// A `pane/output` notification as a [`PaneEvent`] (as the SDK decodes
+/// it); `None` for a kind this bridge does not know. `error` is
+/// [`Error::Refused`] with the host's message.
+pub fn decode_pane_output(p: &Value) -> Option<Result<PaneEvent>> {
+    let kind = p.get("kind").and_then(Value::as_str)?;
+    let num = |k: &str| p.get(k).and_then(Value::as_u64).and_then(|n| u16::try_from(n).ok());
+    Some(match kind {
+        "snapshot" => p
+            .get("snapshot")
+            .cloned()
+            .ok_or_else(|| Error::Protocol("pane snapshot: missing".into()))
+            .and_then(|s| {
+                serde_json::from_value(s).map_err(|e| Error::Protocol(format!("pane snapshot: {e}")))
+            })
+            .map(PaneEvent::Snapshot),
+        "data" => p
+            .get("b64")
+            .and_then(Value::as_str)
+            .and_then(b64_decode)
+            .map(PaneEvent::Data)
+            .ok_or_else(|| Error::Protocol("bad pane data notification".into())),
+        "resize" => match (num("cols"), num("rows")) {
+            (Some(cols), Some(rows)) => Ok(PaneEvent::Resize { cols, rows }),
+            _ => Err(Error::Protocol("bad pane resize notification".into())),
+        },
+        "exit" => Ok(PaneEvent::Exit),
+        "lagged" => Ok(PaneEvent::Lagged),
+        "error" => Err(Error::Refused(
+            p.get("message")
+                .and_then(Value::as_str)
+                .unwrap_or("pane stream failed")
+                .to_owned(),
+        )),
+        _ => return None,
+    })
+}
+
+/// Standard base64 (padding optional); `None` on a bad character.
+fn b64_decode(s: &str) -> Option<Vec<u8>> {
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let bytes: Vec<u8> = s.bytes().filter(|c| !c.is_ascii_whitespace()).collect();
+    let bytes = bytes.strip_suffix(b"==").or_else(|| bytes.strip_suffix(b"=")).unwrap_or(&bytes);
+    let mut out = Vec::with_capacity(bytes.len() * 3 / 4);
+    for chunk in bytes.chunks(4) {
+        if chunk.len() == 1 {
+            return None;
+        }
+        let mut n = 0u32;
+        for (i, &c) in chunk.iter().enumerate() {
+            n |= val(c)? << (18 - 6 * i);
+        }
+        out.push((n >> 16) as u8);
+        if chunk.len() > 2 {
+            out.push((n >> 8) as u8);
+        }
+        if chunk.len() > 3 {
+            out.push(n as u8);
+        }
+    }
+    Some(out)
+}
+
+/// True after the last event of a pane stream.
+fn pane_is_last(ev: &Result<PaneEvent>) -> bool {
+    !matches!(
+        ev,
+        Ok(PaneEvent::Snapshot(_) | PaneEvent::Data(_) | PaneEvent::Resize { .. })
+    )
+}
 
 /// One child process and its JSON-RPC session.
 struct Child {
-    stdin: tokio::sync::Mutex<Option<tokio::process::ChildStdin>>,
+    stdin: Stdin,
     pending: Pending,
+    sinks: Arc<Mutex<Sinks>>,
+    /// The host pushes events (`jonggrang/events.push`).
+    push: bool,
+    /// The host streams panes (`jonggrang/pane.stream`): a 0.52 host, which
+    /// also answers requests concurrently and takes `notifications/cancelled`.
+    panes: bool,
     next_id: AtomicU64,
     proc: Arc<Mutex<Option<tokio::process::Child>>>,
     /// Why it ended, once it did.
@@ -433,9 +603,11 @@ impl Child {
             }
         });
         let pending: Pending = Arc::new(Mutex::new(Some(HashMap::new())));
+        let sinks: Arc<Mutex<Sinks>> = Arc::default();
         let proc = Arc::new(Mutex::new(Some(proc)));
         let dead: Arc<Mutex<Option<Error>>> = Arc::default();
         let (p2, proc2, dead2, kind) = (pending.clone(), proc.clone(), dead.clone(), cmd.kind);
+        let sinks2 = sinks.clone();
         let reader = tokio::spawn(async move {
             let mut lines = BufReader::new(stdout).lines();
             loop {
@@ -449,8 +621,14 @@ impl Child {
                     continue;
                 }
                 let Ok(msg) = serde_json::from_str::<Value>(line) else { continue };
-                if msg.get("method").is_some() {
-                    continue; // a notification or server request: not used here
+                if let Some(method) = msg.get("method").and_then(Value::as_str) {
+                    // A notification (pushed events, pane output); server
+                    // requests are not used here.
+                    if msg.get("id").is_none() {
+                        let params = msg.get("params").cloned().unwrap_or(Value::Null);
+                        sinks2.lock().unwrap().route(method, &params);
+                    }
+                    continue;
                 }
                 let Some(id) = msg.get("id").and_then(Value::as_u64) else { continue };
                 let result = match msg.get("error") {
@@ -483,14 +661,18 @@ impl Child {
                 }
             };
             *dead2.lock().unwrap() = Some(err.clone());
+            sinks2.lock().unwrap().end(&err);
             let waiting = p2.lock().unwrap().take().unwrap_or_default();
             for (_, tx) in waiting {
                 let _ = tx.send(Err(err.clone()));
             }
         });
         let mut child = Child {
-            stdin: tokio::sync::Mutex::new(stdin),
+            stdin: Arc::new(tokio::sync::Mutex::new(stdin)),
             pending,
+            sinks,
+            push: false,
+            panes: false,
             next_id: AtomicU64::new(1),
             proc,
             dead,
@@ -503,7 +685,7 @@ impl Child {
                 "initialize",
                 json!({
                     "protocolVersion": MCP_VERSIONS[0],
-                    "capabilities": {},
+                    "capabilities": {"experimental": {EVENTS_CAPABILITY: {}}},
                     "clientInfo": {"name": client_name, "version": env!("CARGO_PKG_VERSION")},
                 }),
             ),
@@ -536,6 +718,15 @@ impl Child {
             )));
         }
         child.notify("notifications/initialized", json!({})).await?;
+        let cap = |key: &str, field: &str| {
+            init.pointer("/capabilities/experimental")
+                .and_then(|x| x.get(key))
+                .and_then(|x| x.get(field))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        child.push = cap(EVENTS_CAPABILITY, "push");
+        child.panes = cap(PANE_CAPABILITY, "stream");
         child.init = init;
         Ok(child)
     }
@@ -551,18 +742,11 @@ impl Child {
     }
 
     async fn write(&self, msg: &Value) -> Result<()> {
-        use tokio::io::AsyncWriteExt;
-        let mut line = serde_json::to_vec(msg).map_err(|e| Error::Protocol(e.to_string()))?;
-        line.push(b'\n');
-        let mut g = self.stdin.lock().await;
-        let Some(w) = g.as_mut() else {
-            return Err(self.dead_err());
-        };
-        if w.write_all(&line).await.is_err() || w.flush().await.is_err() {
-            *g = None;
-            return Err(self.dead_err());
+        if write_line(&self.stdin, msg).await {
+            Ok(())
+        } else {
+            Err(self.dead_err())
         }
-        Ok(())
     }
 
     async fn notify(&self, method: &str, params: Value) -> Result<()> {
@@ -582,10 +766,19 @@ impl Child {
                 None => return Err(self.dead_err()),
             }
         }
+        // Dropped before the reply (a cancelled long-poll, a closed view): a
+        // 0.52 host is told to stop (`notifications/cancelled`).
+        let mut inflight = Inflight {
+            id,
+            pending: self.pending.clone(),
+            stdin: self.panes.then(|| self.stdin.clone()),
+            done: false,
+        };
         let sent = self
             .write(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}))
             .await;
         if let Err(e) = sent {
+            inflight.done = true;
             if let Some(m) = self.pending.lock().unwrap().as_mut() {
                 m.remove(&id);
             }
@@ -598,7 +791,9 @@ impl Child {
             .await;
             return Err(self.dead.lock().unwrap().clone().unwrap_or(e));
         }
-        rx.await.unwrap_or_else(|_| Err(self.dead_err()))
+        let r = rx.await;
+        inflight.done = true;
+        r.unwrap_or_else(|_| Err(self.dead_err()))
     }
 
     async fn call_text(&self, tool: &str, args: Value) -> Result<String> {
@@ -612,6 +807,48 @@ impl Child {
         if let Some(mut p) = self.proc.lock().unwrap().take() {
             let _ = p.start_kill();
         }
+    }
+}
+
+/// Writes one JSON-RPC line; false when stdin is gone (the child ended).
+async fn write_line(stdin: &Stdin, msg: &Value) -> bool {
+    use tokio::io::AsyncWriteExt;
+    let Ok(mut line) = serde_json::to_vec(msg) else { return false };
+    line.push(b'\n');
+    let mut g = stdin.lock().await;
+    let Some(w) = g.as_mut() else { return false };
+    if w.write_all(&line).await.is_err() || w.flush().await.is_err() {
+        *g = None;
+        return false;
+    }
+    true
+}
+
+/// A request waiting for its reply; dropping it early forgets the id and,
+/// on a 0.52 host (`stdin` set), sends `notifications/cancelled`.
+struct Inflight {
+    id: u64,
+    pending: Pending,
+    stdin: Option<Stdin>,
+    done: bool,
+}
+
+impl Drop for Inflight {
+    fn drop(&mut self) {
+        if self.done {
+            return;
+        }
+        if let Some(m) = self.pending.lock().unwrap().as_mut() {
+            m.remove(&self.id);
+        }
+        let (Some(stdin), Ok(rt)) = (self.stdin.take(), tokio::runtime::Handle::try_current()) else {
+            return;
+        };
+        let msg = json!({"jsonrpc": "2.0", "method": "notifications/cancelled",
+                         "params": {"requestId": self.id, "reason": "the client stopped waiting"}});
+        rt.spawn(async move {
+            write_line(&stdin, &msg).await;
+        });
     }
 }
 
@@ -657,7 +894,7 @@ fn tool_text(tool: &str, r: &Value) -> Result<String> {
 pub struct StdioTransport {
     cmd: StdioCommand,
     client_name: String,
-    main: Child,
+    main: Arc<Child>,
     events: tokio::sync::OnceCell<Child>,
     grant: Option<Grant>,
 }
@@ -673,7 +910,7 @@ impl StdioTransport {
         }
         #[cfg(not(any(target_os = "ios", target_os = "android")))]
         {
-            let main = Child::spawn(&cmd, client_name).await?;
+            let main = Arc::new(Child::spawn(&cmd, client_name).await?);
             let grant = main
                 .init
                 .get("jonggrang")
@@ -702,6 +939,56 @@ impl StdioTransport {
     pub fn has_long_poll_child(&self) -> bool {
         self.events.initialized()
     }
+
+    /// A 0.52 host: it answers requests concurrently (so `events_wait`
+    /// stays on the one child) and streams panes. Detected from its
+    /// `initialize` reply (`capabilities.experimental["jonggrang/pane"]`),
+    /// the one 0.52 addition there (the protocol version did not change).
+    pub fn concurrent(&self) -> bool {
+        self.main.panes
+    }
+
+
+    /// The host streams panes over this connection (`pane/subscribe`).
+    pub fn streams_panes(&self) -> bool {
+        self.main.panes
+    }
+}
+
+/// `events/subscribe` parameters for a filter (no `output`, no timeout).
+fn subscribe_params(id: &str, f: &SdkEventFilter, cursor: Option<&str>) -> Value {
+    let mut p = json!({ "subscription": id });
+    let o = p.as_object_mut().expect("object");
+    if let Some(c) = cursor {
+        o.insert("cursor".into(), json!(c));
+    }
+    if let Some(x) = &f.project {
+        o.insert("project".into(), json!(x));
+    }
+    if !f.projects.is_empty() {
+        o.insert("projects".into(), json!(f.projects));
+    }
+    if !f.kinds.is_empty() {
+        o.insert("kinds".into(), json!(f.kinds));
+    }
+    if let Some(x) = &f.pane {
+        o.insert("pane".into(), json!(x));
+    }
+    if let Some(x) = &f.session {
+        o.insert("session".into(), json!(x));
+    }
+    p
+}
+
+/// Runs `method` on the child behind `weak` in the background, if it is
+/// still there (an unsubscribe from a drop).
+fn spawn_request(weak: Weak<Child>, method: &'static str, params: Value) {
+    let Ok(rt) = tokio::runtime::Handle::try_current() else { return };
+    rt.spawn(async move {
+        if let Some(c) = weak.upgrade() {
+            let _ = c.request(method, params).await;
+        }
+    });
 }
 
 /// The error on platforms without child processes (iOS, Android).
@@ -712,7 +999,8 @@ pub fn unsupported() -> Error {
 impl Transport for StdioTransport {
     fn call_text<'a>(&'a self, tool: &'a str, args: Value) -> BoxFut<'a, Result<String>> {
         Box::pin(async move {
-            if !is_long_poll(tool) {
+            // A 0.52 host answers concurrently: a long-poll holds no one up.
+            if !is_long_poll(tool) || self.main.panes {
                 return self.main.call_text(tool, args).await;
             }
             #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -782,6 +1070,119 @@ impl Transport for StdioTransport {
 
     fn grant(&self) -> Option<Grant> {
         self.grant.clone()
+    }
+
+    /// The host pushes events over this connection (`events/subscribe`):
+    /// only a 0.52 host, older ones answer serially.
+    fn pushes_events(&self) -> bool {
+        self.main.push && self.main.panes
+    }
+
+    fn event_feed(&self, filter: SdkEventFilter, cursor: Option<String>) -> Option<EventFeed> {
+        // Push only from a 0.52 host (older ones may advertise it but answer
+        // serially); `output` filters are long-poll only.
+        if !self.pushes_events() || filter.output.is_some() {
+            return None;
+        }
+        let rt = tokio::runtime::Handle::try_current().ok()?;
+        let id = format!(
+            "b{}",
+            self.main.next_id.fetch_add(1, Ordering::Relaxed)
+        );
+        let (tx, rx) = mpsc::unbounded_channel();
+        {
+            let mut g = self.main.sinks.lock().unwrap();
+            match &g.dead {
+                Some(e) => {
+                    let _ = tx.send((Err(e.clone()), None));
+                }
+                None => {
+                    g.events.insert(id.clone(), tx.clone());
+                }
+            }
+        }
+        let params = subscribe_params(&id, &filter, cursor.as_deref());
+        let child = self.main.clone();
+        let task = rt.spawn(async move {
+            match child.request("events/subscribe", params).await {
+                Ok(r) => {
+                    if r.get("reset").and_then(Value::as_bool).unwrap_or(false) {
+                        let c = r.get("cursor").and_then(Value::as_str).map(str::to_owned);
+                        let _ = tx.send((Ok(json!({"kind": "reset", "cursor": c})), c));
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send((Err(e), None));
+                }
+            }
+        });
+        let (sinks, weak) = (self.main.sinks.clone(), Arc::downgrade(&self.main));
+        let guard = FeedGuard::new(move || {
+            task.abort();
+            sinks.lock().unwrap().events.remove(&id);
+            spawn_request(weak, "events/unsubscribe", json!({ "subscription": id }));
+        });
+        Some(EventFeed::Push {
+            rx,
+            cursor: Arc::new(Mutex::new(cursor)),
+            _guard: guard,
+        })
+    }
+
+    fn pane_stream(&self, opts: PaneOptions) -> BoxFut<'_, Result<PaneWatch>> {
+        Box::pin(async move {
+            if !self.main.panes {
+                return Err(Error::VersionMismatch(
+                    "this operator server does not stream panes (before 0.52): poll pane_read".into(),
+                ));
+            }
+            let params = serde_json::to_value(&opts).map_err(|e| Error::Invalid(e.to_string()))?;
+            let r = self.main.request("pane/subscribe", params).await?;
+            let Some(id) = r.get("stream").and_then(Value::as_str).map(str::to_owned) else {
+                return Err(Error::Protocol(format!("pane/subscribe: no stream in {r}")));
+            };
+            let (sink, mut frames) = mpsc::unbounded_channel();
+            {
+                let mut g = self.main.sinks.lock().unwrap();
+                if let Some(e) = &g.dead {
+                    let _ = sink.send(Err(e.clone()));
+                } else {
+                    for p in g.orphans.remove(&id).unwrap_or_default() {
+                        if let Some(ev) = decode_pane_output(&p) {
+                            let _ = sink.send(ev);
+                        }
+                    }
+                    g.panes.insert(id.clone(), sink);
+                }
+            }
+            let (sinks, weak) = (self.main.sinks.clone(), Arc::downgrade(&self.main));
+            let ended = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            let ended2 = ended.clone();
+            let guard = FeedGuard::new(move || {
+                let mut g = sinks.lock().unwrap();
+                g.panes.remove(&id);
+                g.orphans.remove(&id);
+                g.closed.insert(id.clone());
+                drop(g);
+                if !ended2.load(Ordering::Relaxed) {
+                    spawn_request(weak, "pane/unsubscribe", json!({ "stream": id }));
+                }
+            });
+            let (tx, rx) = mpsc::channel(256);
+            let task = tokio::spawn(async move {
+                let _guard = guard;
+                while let Some(ev) = frames.recv().await {
+                    let last = pane_is_last(&ev);
+                    if last {
+                        ended.store(true, Ordering::Relaxed);
+                    }
+                    if tx.send(ev).await.is_err() || last {
+                        return;
+                    }
+                }
+            });
+            Ok(PaneWatch::with_task(rx, task))
+        })
     }
 }
 

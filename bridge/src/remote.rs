@@ -43,6 +43,8 @@ pub const PROJECT_TOOLS: &[&str] = &[
     // 0.51
     "pane_read", "pane_send", "pane_keys", "pane_split", "pane_close", "pane_focus", "pane_zoom",
     "split_resize",
+    // 0.52
+    "lease_requests", "lease_release", "lease_keep",
 ];
 
 /// Whether `tool` takes a `project` argument ([`PROJECT_TOOLS`]).
@@ -154,6 +156,12 @@ impl Remote {
         &self.t
     }
 
+    /// Whether the host pushes events ([`crate::Remote::subscribe`] then
+    /// needs no long-poll; 0.48 iroh/lite, 0.52 stdio).
+    pub fn pushes_events(&self) -> bool {
+        self.t.pushes_events()
+    }
+
     /// Reports a connection error to the owning connection; returns it.
     pub(crate) fn report_err(&self, e: Error) -> Error {
         if let (true, Some(tx)) = (is_connection_error(&e), &self.health) {
@@ -237,8 +245,8 @@ impl Remote {
         if let Some(s) = status {
             a = a.status(s);
         }
-        // An empty list comes back as the plain text "no tasks", not `[]`
-        // (API_GAPS.txt item 24); the SDK's decoder rejects it.
+        // Hosts before 0.52 answer an empty list with the plain text "no
+        // tasks" (API_GAPS.txt item 24); 0.52 answers `[]`.
         let text = self.run_text(a).await?;
         if text.trim() == "no tasks" {
             return Ok(Vec::new());

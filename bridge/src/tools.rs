@@ -579,6 +579,29 @@ impl Remote {
         self.run(ReviewListArgs::new()).await
     }
 
+    /// `lease_requests` (0.52): the scoped project's open lease requests,
+    /// oldest first. Older hosts: `unsupported` ([`crate::is_unsupported`]).
+    pub async fn lease_requests(&self) -> Result<jonggrang_sdk::api::LeaseRequests> {
+        self.run(jonggrang_sdk::api::LeaseRequestsArgs::new()).await
+    }
+
+    /// `lease_release` (0.52): releases `task`'s lease on `glob` for its
+    /// holder, with the agent-side rules: files the task touched are
+    /// refused unless `commit` (commits them first; asks a host confirm).
+    pub async fn lease_release(&self, task: &str, glob: &str, commit: bool) -> Result<Value> {
+        let mut a = jonggrang_sdk::api::LeaseReleaseArgs::new(glob, task);
+        if commit {
+            a = a.commit(true);
+        }
+        self.run(a).await
+    }
+
+    /// `lease_keep` (0.52): declines lease request `request_id`; the
+    /// requester is told `reason`.
+    pub async fn lease_keep(&self, request_id: u64, reason: &str) -> Result<Value> {
+        self.run(jonggrang_sdk::api::LeaseKeepArgs::new(reason, request_id)).await
+    }
+
     /// `gate_log` (0.49): the end of `task`'s newest gate log; `max_bytes`
     /// defaults to 64 KiB on the host (at most 512 KiB).
     pub async fn gate_log(&self, task: &str, max_bytes: Option<u64>) -> Result<GateLog> {

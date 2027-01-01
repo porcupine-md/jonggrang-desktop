@@ -86,11 +86,11 @@ pub use screen::{
 };
 pub use stdio::{
     check_session, classify_exit, find_jonggrang, parse_saved_ssh, saved_ssh_machines, shell_quote,
-    ssh_remote_command, stdio_code, SavedSshMachine, SshTarget, StdioCommand, StdioConnector, StdioTransport, SSH_REMOTE_COMMAND, STDIO_CODES,
+    decode_pane_output, ssh_remote_command, stdio_code, PushItem, SavedSshMachine, SshTarget, StdioCommand, StdioConnector, StdioTransport, SSH_REMOTE_COMMAND, STDIO_CODES,
     STDIO_INIT_TIMEOUT,
 };
 pub use transport::{
-    is_long_poll, BoxFut, EventFeed, MockReply, MockTransport, PaneWatch, SdkTransport, Transport,
+    is_long_poll, BoxFut, EventFeed, FeedGuard, MockReply, MockTransport, PaneWatch, SdkTransport, Transport,
     TransportKind, LONG_POLL_TOOLS,
 };
 

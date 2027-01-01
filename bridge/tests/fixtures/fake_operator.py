@@ -20,6 +20,17 @@ arguments (the ssh target), so one script covers every case:
   session's panes in the 0.50 shape (no session fields, extra arguments
   ignored). `pane_read` echoes its arguments as JSON.
 
+- `v052`: a 0.52 host (implies `v051`): when the client offers
+  `capabilities.experimental["jonggrang/events"]` the initialize reply
+  advertises push and `jonggrang/pane` streams; every tools/call runs on a
+  thread (concurrent); `events_wait {timeout}` waits up to `timeout` s
+  (ended early by `notifications/cancelled`); `events/subscribe` answers
+  `{subscription, cursor: "c1"}` (`reset: true` for cursor `stale`) and
+  then pushes one `task.done` event (cursor `c2`); `pane/subscribe {pane}`
+  answers `{stream, pane}` and streams a snapshot, data `hi` and exit
+  (pane `early`: the snapshot comes before the reply); `state` answers
+  `{cancelled, unsubscribed}`; `task_list` answers `[]`.
+
 Tools: `echo` (returns its arguments), `slow` (sleeps `ms`, answered on a
 thread so later requests overtake it), `fail` (isError with a code),
 `die` (exits 3 at once), `pid` (this process id), `argv` (its
@@ -33,12 +44,18 @@ import threading
 import time
 
 args = " ".join(sys.argv[1:])
-V051 = "v051" in args
+V052 = "v052" in args
+V051 = "v051" in args or V052
 V050 = "v050" in args or V051
 V050_TOOLS = ["agent_transcript", "agent_prompt_list", "agent_prompt_cancel",
               "agent_prompt_send_now", "agent_interrupt", "harness_status"]
 QUEUE = []
 lock = threading.Lock()
+CANCELLED = []
+UNSUB = []
+WAITS = {}
+PUSH = False
+NSTREAM = [0]
 
 
 def out(msg):
@@ -79,14 +96,75 @@ for line in sys.stdin:
     except ValueError:
         continue
     method, id_, p = m.get("method"), m.get("id"), m.get("params") or {}
+    if method == "notifications/cancelled":
+        rid = p.get("requestId")
+        CANCELLED.append(rid)
+        ev = WAITS.get(rid)
+        if ev:
+            ev.set()
+        continue
     if id_ is None:
         continue
     if method == "initialize":
         r = {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}},
              "serverInfo": {"name": "fake", "version": "0"}}
+        offered = (p.get("capabilities") or {}).get("experimental") or {}
+        if V052:
+            exp = {"jonggrang/pane": {"stream": True}}
+            if "jonggrang/events" in offered:
+                PUSH = True
+                exp["jonggrang/events"] = {"push": True}
+            r["capabilities"]["experimental"] = exp
         if "nogrant" not in args:
             r["jonggrang"] = {"mode": "control", "session": "s", "projects": []}
         out({"jsonrpc": "2.0", "id": id_, "result": r})
+    elif V052 and method == "events/subscribe" and PUSH:
+        sub = p.get("subscription") or "s1"
+        r = {"subscription": sub, "cursor": "c1"}
+        if p.get("cursor") == "stale":
+            r["reset"] = True
+        out({"jsonrpc": "2.0", "id": id_, "result": r})
+
+        def push(sub=sub, proj=p.get("project")):
+            time.sleep(0.05)
+            out({"jsonrpc": "2.0", "method": "notifications/jonggrang/events",
+                 "params": {"subscription": sub, "cursor": "c2",
+                            "events": [{"kind": "task.done", "project": proj or "/p",
+                                        "seq": 7, "at": 1, "task": "t1"}]}})
+        threading.Thread(target=push, daemon=True).start()
+    elif V052 and method == "events/unsubscribe":
+        UNSUB.append(p.get("subscription"))
+        out({"jsonrpc": "2.0", "id": id_, "result": {}})
+    elif V052 and method == "pane/subscribe":
+        NSTREAM[0] += 1
+        sid, pane = "p%d" % NSTREAM[0], p.get("pane")
+        snap = {"jsonrpc": "2.0", "method": "pane/output",
+                "params": {"stream": sid, "pane": pane, "kind": "snapshot",
+                           "snapshot": {"cols": 80, "rows": 24, "alternate_screen": False,
+                                        "scrollback": "", "screen": "$ "}}}
+        if pane == "early":
+            out(snap)
+        out({"jsonrpc": "2.0", "id": id_, "result": {"stream": sid, "pane": pane}})
+        if pane != "early":
+            out(snap)
+        out({"jsonrpc": "2.0", "method": "pane/output",
+             "params": {"stream": sid, "pane": pane, "kind": "data", "b64": "aGk="}})
+        out({"jsonrpc": "2.0", "method": "pane/output",
+             "params": {"stream": sid, "pane": pane, "kind": "exit", "code": 0}})
+    elif V052 and method == "tools/call" and (p.get("name") in ("events_wait", "state", "task_list")):
+        name, a = p.get("name"), p.get("arguments") or {}
+        if name == "state":
+            text(id_, json.dumps({"cancelled": CANCELLED, "unsubscribed": UNSUB}))
+        elif name == "task_list":
+            text(id_, "[]")
+        else:
+            ev = threading.Event()
+            WAITS[id_] = ev
+
+            def wait(i=id_, ev=ev, t=a.get("timeout", 0)):
+                if not ev.wait(t):
+                    text(i, json.dumps({"cursor": "c%d" % os.getpid(), "events": []}))
+            threading.Thread(target=wait, daemon=True).start()
     elif method == "ping":
         out({"jsonrpc": "2.0", "id": id_, "result": {}})
     elif method == "tools/list":
