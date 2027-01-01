@@ -1,0 +1,454 @@
+// First run / connect (v4 §3.6, design/previews/v4/07-first-run.png): the
+// desktop screen while no project is open. A centred 600-wide "Connect a
+// machine" card: three tiles (Use this computer, the default / SSH / Pair), the
+// live checklist (reachable → jonggrang found → project chosen, picked inline
+// with agent counts → agent logins), each failing step with one line and its
+// fix command (Copy, Run in terminal). Re-check, and checks re-run when the
+// window gets the focus. Footer: Continue without <harness> when the failure is
+// partial, Open app ⏎. Recent machines under the card. The shell mounts it
+// (no sidebar); the full Machines screen stays reachable from settings. The
+// SSH form and pairing are the machines screen's own (SshSetup, Pairing).
+import { cleanup, Clipboard, computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { Button as BaseButton } from "nsh/base";
+import { currentWindow } from "nsh/desktop";
+import type { Machine, Store } from "../../store";
+import { ActionButton, HarnessIcon, Icon, type IconName, Label, LetterAvatar, Mono, V3_RADIUS, type V3Tone } from "../../ui";
+import type { NavItem, ShellApi } from "../types";
+import { SshSetup } from "../machines/AddMachine";
+import { machineConn, machineKind, machineSlug, machineTarget, sortMachines, transportTag } from "../machines/model";
+import { Pairing } from "../machines/Pairing";
+import { ServerIcon } from "../machines/parts";
+import { canOpen, checklist, defaultProject, hostLabel, lastUsed, partialFailures, stepGlyph, teamHarnesses, type CheckInput, type Choice, type HarnessLogin, type Step, type StepState } from "./model";
+
+export interface FirstRunProps {
+  store: Store;
+  shell: ShellApi;
+  /** Open app: default scopes the store to the project and opens it. */
+  onOpen?: (project: string | null, machine: string) => void;
+  /** Runs a fix command in a terminal on that machine. Without it the button is hidden (Copy stays). */
+  runInTerminal?: (command: string, machine: Machine | null) => Promise<void> | void;
+  /** Projects per recent machine, as the shell remembers them (the host lists only the connected one's). */
+  recentProjects?: (machine: string) => string[];
+}
+
+const TILES: { id: Choice; title: string; sub: string; icon: IconName }[] = [
+  { id: "local", title: "Use this computer", sub: "Local socket, no setup", icon: "home" },
+  { id: "ssh", title: "SSH", sub: "user@host", icon: "terminal" },
+  { id: "pair", title: "Pair", sub: "QR, ticket or URI", icon: "grid" },
+];
+
+const STEP_TONE: Record<StepState, V3Tone> = { ok: "green", running: "blue", pending: "faint", warn: "amber", error: "red" };
+
+export function FirstRun(props: FirstRunProps) {
+  const store = props.store;
+  const desktopBuild = () => store.stdioSupported() !== false;
+  const choice = signal<Choice>(desktopBuild() ? "local" : "pair");
+  /** The ssh / paired machine the checks are about (the local one is found by kind). */
+  const picked = signal<Machine | null>(null);
+  /** Show the ssh form again over a chosen ssh machine. */
+  const sshForm = signal(false);
+  const picks = signal<string | null>(null);
+  const skipped = signal<string[]>([]);
+  const copied = signal<string | null>(null);
+  const runError = signal<string | null>(null);
+  const latency = signal<number | null>(null);
+  const hostLoading = signal(false);
+  /** The machine last dialled by this screen, so a failure is not retried in a loop. */
+  let dialled: string | null = null;
+
+  effect(() => {
+    if (!desktopBuild() && choice() !== "pair") choice.set("pair");
+  });
+
+  const localMachine = computed(() => store.machines().find((m) => machineKind(m) === "local") ?? null);
+  const connected = computed(() => store.machines().find((m) => m.name === store.conn().machine) ?? null);
+  const target = computed<Machine | null>(() => {
+    const c = choice();
+    if (c === "local") return localMachine();
+    const want = (m: Machine | null) => (m && (c === "ssh" ? machineKind(m) === "ssh" : machineKind(m) === "iroh" || machineKind(m) === "lite") ? m : null);
+    return want(picked()) ?? want(connected());
+  });
+  const here = () => target() !== null && store.conn().machine === target()!.name;
+  const online = () => here() && store.online();
+
+  const dial = (m: Machine, force = false) => {
+    if (!force && dialled === m.name) return;
+    dialled = m.name;
+    if (store.conn().machine === m.name && (store.online() || store.conn().state === "connecting")) return;
+    const run = store.conn().machine === m.name && !force ? Promise.resolve(store.reconnect()) : store.connectMachine(m);
+    Promise.resolve(run).catch(() => {});
+  };
+
+  // Use this computer: connect as soon as it is chosen (and found).
+  effect(() => {
+    const m = target();
+    if (m && choice() === "local") untracked(() => dial(m));
+  });
+
+  /** host_info, timed: the version for "jonggrang found" and the latency for "Reachable". */
+  const readHost = async () => {
+    if (!online() || !store.supports("host_info")) return;
+    hostLoading.set(true);
+    const t0 = Date.now();
+    try {
+      await store.backend.hostInfo();
+      latency.set(Date.now() - t0);
+    } catch {
+      latency.set(null);
+    } finally {
+      hostLoading.set(false);
+    }
+  };
+  effect(() => {
+    if (online()) untracked(() => void readHost());
+  });
+  /** The project list counts as read once a snapshot finished (or projects arrived). */
+  const projectsRead = () => online() && (store.projects().length > 0 || !store.loading());
+  // Agent counts of every project on the machine.
+  effect(() => {
+    if (online() && store.projects().length > 0) void store.refreshProjectTeams();
+  });
+  /** The project the user picked, else the default (current, else the most recent running one). */
+  const chosen = computed(() => {
+    const list = online() ? store.projects() : [];
+    const p = picks();
+    return p && list.some((x) => x.name === p) ? p : defaultProject(list, store.currentProject());
+  });
+
+  const recheck = () => {
+    runError.set(null);
+    const m = target();
+    if (choice() === "local" && !m) {
+      void store.refreshMachines();
+      return;
+    }
+    if (!m) return;
+    if (online()) {
+      void store.refreshMachines();
+      void store.refreshAll().then(() => store.refreshProjectTeams(true));
+      void readHost();
+    } else dial(m, true);
+  };
+
+  // Checks re-run when the window gets the focus.
+  try {
+    const off = currentWindow().on("focusChange", (e) => {
+      if (e.focused) recheck();
+    });
+    cleanup(off);
+  } catch {
+    // No window (tests, phones): Re-check only.
+  }
+
+  const harnesses = computed(() => {
+    const p = chosen();
+    if (!p) return [] as string[];
+    const team = store.currentProject() === p && store.board() ? store.agents() : (store.projectTeams()[p]?.agents ?? []);
+    return teamHarnesses(team as { harness?: string | null; kind?: string | null }[]);
+  });
+  // The host cannot report sign-ins yet (API gap: agent logins): every harness is "unknown".
+  const logins = computed<HarnessLogin[]>(() => harnesses().map((h) => ({ harness: h, state: "unknown" })));
+
+  const input = computed<CheckInput>(() => ({
+    machine: target(),
+    conn: store.conn(),
+    host: online() ? store.hostInfo() : null,
+    hostLoading: hostLoading() || (online() && store.supports("host_info") && !store.hostInfo() && latency() === null),
+    hostUnsupported: online() && !store.supports("host_info"),
+    latencyMs: latency(),
+    projects: online() && projectsRead() ? store.projects() : null,
+    chosen: chosen(),
+    logins: logins(),
+    skipped: skipped(),
+    localMissing: choice() === "local" && desktopBuild() && !localMachine(),
+  }));
+  const steps = computed(() => checklist(input()));
+  const partial = computed(() => partialFailures(input()));
+  const ready = () => canOpen(steps());
+
+  const open = () => {
+    if (!ready()) return;
+    const m = target();
+    if (!m) return;
+    const p = chosen();
+    if (props.onOpen) return props.onOpen(p, m.name);
+    void store.setProject(p).catch(() => {});
+    const item: NavItem = p ? { kind: "project", name: p, machine: m.name } : { kind: "view", view: "board" };
+    props.shell.open(item, "pin");
+  };
+
+  const copy = (cmd: string) => {
+    void Clipboard.writeText(cmd).then(
+      () => copied.set(cmd),
+      () => copied.set(null),
+    );
+  };
+  const runFix = (cmd: string) => {
+    runError.set(null);
+    Promise.resolve(props.runInTerminal?.(cmd, target())).catch((e) => runError.set(String(e instanceof Error ? e.message : e)));
+  };
+
+  const pickTile = (c: Choice) => {
+    choice.set(c);
+    sshForm.set(false);
+    runError.set(null);
+  };
+  const pickRecent = (m: Machine) => {
+    const k = machineKind(m);
+    choice.set(k === "local" ? "local" : k === "ssh" ? "ssh" : "pair");
+    picked.set(m);
+    sshForm.set(false);
+    dial(m, true);
+  };
+
+  const recent = () => sortMachines(store.machines()).filter((m) => m.store !== "builtin");
+  const showSshForm = () => choice() === "ssh" && (sshForm() || !target());
+  const showPairing = () => choice() === "pair" && !target();
+
+  return (
+    <View
+      testID="screen-firstrun"
+      class="flex-1 bg-background"
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && !e.modifiers.shift) open();
+      }}
+    >
+      <Scroll class="flex-1">
+        <View class="w-full max-w-[600px] flex-col gap-4 self-center px-4 pb-10 pt-16">
+          <View class="flex-col items-center gap-1.5">
+            <Label testID="firstrun-title" size="xl" tone="strong">Connect a machine</Label>
+            <Label testID="firstrun-intro" size="sm" tone="muted">jonggrang runs your agents on a machine. Pick where, and we'll check it step by step.</Label>
+          </View>
+
+          <View testID="firstrun-card" class={`flex-col gap-3 bg-surface p-4 ${V3_RADIUS.card}`}>
+            <View class="flex-row gap-2">
+              <Each of={TILES.filter((t) => t.id === "pair" || desktopBuild())} key={(t) => t.id}>
+                {(t) => <Tile id={t().id} title={t().title} sub={t().sub} icon={t().icon} active={choice() === t().id} onPress={() => pickTile(t().id)} />}
+              </Each>
+            </View>
+
+            <If when={showSshForm()}>
+              <SshSetup
+                store={store}
+                onDone={(m) => {
+                  picked.set(m);
+                  sshForm.set(false);
+                }}
+                onCancel={target() ? () => sshForm.set(false) : undefined}
+              />
+            </If>
+            <If when={showPairing()}>
+              <Pairing
+                store={store}
+                onPaired={(m) => {
+                  picked.set(m);
+                  dial(m, true);
+                }}
+              />
+            </If>
+
+            <If when={!showSshForm() && !showPairing()}>
+              <View class="flex-col">
+                <View class="h-8 flex-row items-center gap-2">
+                  <Label size="xs" tone="muted">CHECKS</Label>
+                  <Label testID="firstrun-checks-host" size="sm" tone="faint" class="flex-1" truncate>
+                    {[hostLabel(target()), online() ? store.hostInfo()?.host : null].filter(Boolean).join(" · ")}
+                  </Label>
+                  <If when={choice() === "ssh" && target()}>
+                    <ActionButton testID="firstrun-ssh-change" label="Other host…" kind="ghost" size="sm" onPress={() => sshForm.set(true)} />
+                  </If>
+                  <ActionButton testID="firstrun-recheck" label="↻ Re-check" kind="ghost" size="sm" onPress={recheck} />
+                </View>
+                <Each of={steps()} key={(s) => s.id}>
+                  {(s) => (
+                    <StepRow
+                      step={s()}
+                      copied={copied() === s().fix}
+                      onCopy={copy}
+                      onRun={props.runInTerminal ? runFix : undefined}
+                      logins={s().id === "logins" && s().state !== "pending" ? logins() : []}
+                      skipped={skipped()}
+                    >
+                      <If when={s().id === "project" && online() && projectsRead() && store.projects().length > 0}>
+                        <View testID="firstrun-projects" class="flex-col gap-0.5 pl-7">
+                          <Each of={store.projects()} key={(p) => p.path || p.name}>
+                            {(p) => <ProjectRow store={store} name={p().name} path={p().path} active={chosen() === p().name} onPress={() => picks.set(p().name)} />}
+                          </Each>
+                        </View>
+                      </If>
+                    </StepRow>
+                  )}
+                </Each>
+                <If when={runError()}>
+                  <Label testID="firstrun-run-error" size="sm" tone="red">{runError()!}</Label>
+                </If>
+              </View>
+            </If>
+
+            <View class="min-h-10 flex-row items-center gap-3 border-t border-hairline pt-3">
+              <Label size="sm" tone="faint" class="flex-1" truncate>Checks re-run when the window gets focus</Label>
+              <Each of={partial()} key={(h) => h}>
+                {(h) => <ActionButton testID={`firstrun-skip-${h()}`} label={`Continue without ${h()}`} kind="ghost" size="md" onPress={() => skipped.set([...skipped(), h()])} />}
+              </Each>
+              <ActionButton testID="firstrun-open" label="Open app" trailing="⏎" kind="primary" size="md" disabled={!ready()} onPress={open} />
+            </View>
+          </View>
+
+          <If when={recent().length > 0}>
+            <View testID="firstrun-recent" class="flex-col gap-1.5">
+              <Label size="xs" tone="muted">RECENT</Label>
+              <Each of={recent()} key={(m) => m.name}>
+                {(m) => <RecentRow store={store} machine={m()} projects={props.recentProjects?.(m().name) ?? []} onPress={() => pickRecent(m())} />}
+              </Each>
+            </View>
+          </If>
+        </View>
+      </Scroll>
+    </View>
+  );
+}
+
+/** A choice tile: icon + title over a muted subtitle; the chosen one is outlined blue. */
+function Tile(props: { id: Choice; title: string; sub: string; icon: IconName; active: boolean; onPress: () => void }) {
+  return (
+    <BaseButton
+      testID={`firstrun-tile-${props.id}`}
+      accessibilityLabel={props.title}
+      selected={props.active}
+      onPress={props.onPress}
+      class={`flex-1 flex-col gap-1 px-3 py-2.5 ${V3_RADIUS.row} ${props.active ? "border border-tone-blue bg-tone-blue/10" : "border border-transparent bg-raised hover:bg-raised/80"}`}
+    >
+      <View class="flex-row items-center gap-2">
+        <Icon name={props.icon} size={14} tone={props.active ? "blue" : "muted"} />
+        <Label tone="strong" medium>{props.title}</Label>
+      </View>
+      <Label size="sm" tone="muted">{props.sub}</Label>
+    </BaseButton>
+  );
+}
+
+/** The glyph of a step: ✓ / spinner / ◯ / ⚠ / ✗, coloured. */
+function StepGlyph(props: { state: StepState; testID?: string }) {
+  return (
+    <View testID={props.testID} accessibilityLabel={props.state} class="h-5 w-5 items-center justify-center">
+      <If
+        when={props.state === "running"}
+        else={<Text class={`font-sans text-[13px] leading-[16px] ${toneClass(STEP_TONE[props.state])}`}>{stepGlyph(props.state)}</Text>}
+      >
+        <View
+          testID={props.testID ? `${props.testID}-spinner` : undefined}
+          class="h-[12px] w-[12px] rounded-full border-[1.5px] border-tone-blue/25 border-t-tone-blue"
+          style={{ animationName: "spin", animationDuration: 900, animationIterationCount: "infinite", animationTimingFunction: "linear", animationFrameRate: 30 }}
+        />
+      </If>
+    </View>
+  );
+}
+
+const toneClass = (t: V3Tone) =>
+  ({ green: "text-tone-green", blue: "text-tone-blue", faint: "text-faint", amber: "text-tone-amber", red: "text-tone-red" } as Record<string, string>)[t] ?? "text-foreground";
+
+/** One check: glyph, title, detail; then its line, the fix box and any inline content. */
+function StepRow(props: {
+  step: Step;
+  copied: boolean;
+  onCopy: (cmd: string) => void;
+  onRun?: (cmd: string) => void;
+  logins: HarnessLogin[];
+  skipped: string[];
+  children?: import("nsh").JSX.Element;
+}) {
+  const s = () => props.step;
+  const id = () => `firstrun-step-${s().id}`;
+  return (
+    <View testID={id()} class="flex-col gap-1.5 border-b border-hairline py-2">
+      <View class="min-h-6 flex-row items-center gap-2">
+        <StepGlyph testID={`${id()}-glyph`} state={s().state} />
+        <Label tone={s().state === "pending" ? "muted" : "strong"} medium class="flex-1" truncate>{s().title}</Label>
+        <Each of={props.logins} key={(l) => l.harness}>
+          {(l) => (
+            <View testID={`firstrun-login-${l().harness}`} class={`flex-row items-center gap-1 ${props.skipped.includes(l().harness) ? "opacity-50" : ""}`}>
+              <HarnessIcon harness={l().harness} size={16} />
+              <Label size="sm" tone={l().state === "ok" ? "green" : l().state === "unknown" ? "muted" : "amber"}>
+                {`${l().harness} ${l().state === "ok" ? "signed in" : l().state === "unknown" ? "sign-in unknown" : l().state === "missing" ? "not installed" : "not logged in"}`}
+              </Label>
+            </View>
+          )}
+        </Each>
+        <If when={s().detail}>
+          <Label testID={`${id()}-detail`} size="sm" tone="muted" truncate>{s().detail!}</Label>
+        </If>
+      </View>
+      <If when={s().line}>
+        <Label testID={`${id()}-line`} size="sm" tone="muted" class="pl-7">{s().line!}</Label>
+      </If>
+      <If when={s().fix}>
+        <View testID={`${id()}-fix`} class={`ml-7 min-h-9 flex-row items-center gap-2 bg-background px-3 py-1.5 ${V3_RADIUS.row}`}>
+          <Mono testID={`${id()}-fix-cmd`} size="sm" tone="text" class="flex-1" truncate>
+            {`$ ${s().fix}${s().fixNote ? `    ${s().fixNote}` : ""}`}
+          </Mono>
+          <ActionButton testID={`${id()}-copy`} label={props.copied ? "Copied" : "Copy"} kind="neutral" size="sm" onPress={() => props.onCopy(s().fix!)} />
+          <If when={props.onRun}>
+            <ActionButton testID={`${id()}-run`} label="Run in terminal" kind="neutral" size="sm" onPress={() => props.onRun?.(s().fix!)} />
+          </If>
+        </View>
+      </If>
+      {props.children}
+    </View>
+  );
+}
+
+/** A project on the machine, picked inline: avatar, name, path, agent count, ✓ when chosen. */
+function ProjectRow(props: { store: Store; name: string; path: string; active: boolean; onPress: () => void }) {
+  const count = () => props.store.projectAgentCount(props.name);
+  const countText = () => {
+    const n = count();
+    return n === null ? "" : n === 0 ? "no agents" : n === 1 ? "1 agent" : `${n} agents`;
+  };
+  return (
+    <BaseButton
+      testID={`firstrun-project-${props.name}`}
+      accessibilityLabel={`Choose ${props.name}`}
+      selected={props.active}
+      onPress={props.onPress}
+      class={`h-8 flex-row items-center gap-2 px-2 ${V3_RADIUS.row} ${props.active ? "bg-raised" : "hover:bg-raised"}`}
+    >
+      <LetterAvatar name={props.name} size={20} />
+      <Label tone="strong" medium>{props.name}</Label>
+      <Label size="sm" tone="faint" class="flex-1" truncate>{props.path}</Label>
+      <Label testID={`firstrun-project-${props.name}-count`} size="sm" tone="faint">{countText()}</Label>
+      <If when={props.active}>
+        <Text testID={`firstrun-project-${props.name}-chosen`} class="font-sans text-[13px] leading-[16px] text-tone-blue">✓</Text>
+      </If>
+    </BaseButton>
+  );
+}
+
+/** A saved machine under the card: name, transport and projects, online/offline dot, last used. */
+function RecentRow(props: { store: Store; machine: Machine; projects: string[]; onPress: () => void }) {
+  const m = () => props.machine;
+  const status = () => machineConn(props.store.conn(), m().name);
+  const online = () => status() === "online";
+  const projects = () => (props.store.conn().machine === m().name && props.store.online() ? props.store.projects().map((p) => p.name) : props.projects);
+  const meta = () =>
+    [transportTag(m()).toLowerCase() === "tunnel" ? "iroh" : machineKind(m()), machineTarget(m()), projects().length > 0 ? projects().slice(0, 3).join(", ") : null].filter(Boolean).join(" · ");
+  const used = () => lastUsed(m().added);
+  return (
+    <BaseButton
+      testID={`firstrun-recent-${machineSlug(m().name)}`}
+      accessibilityLabel={`Connect ${m().name}`}
+      onPress={props.onPress}
+      class={`h-10 flex-row items-center gap-3 bg-surface px-3 hover:bg-raised ${V3_RADIUS.row}`}
+    >
+      <ServerIcon />
+      <Label tone="strong" medium>{m().name}</Label>
+      <Label size="sm" tone="faint" class="flex-1" truncate>{meta()}</Label>
+      <View class={`h-[7px] w-[7px] rounded-full ${online() ? "bg-tone-green" : status() === "connecting" ? "bg-tone-blue" : "bg-faint"}`} />
+      <Label testID={`firstrun-recent-${machineSlug(m().name)}-state`} size="sm" tone="muted">{status()}</Label>
+      <If when={used()}>
+        <Label size="sm" tone="faint">{`added ${used()}`}</Label>
+      </If>
+      <Icon name="chevron" tone="faint" size={14} />
+    </BaseButton>
+  );
+}

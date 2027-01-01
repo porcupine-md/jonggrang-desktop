@@ -1,0 +1,222 @@
+// First run / connect (v4 §3.6): the live checklist as pure data. Each step is
+// ok / running / pending / warn / error with one line and, when something is
+// wrong, the fix command to run. No UI here, so every state is easy to test.
+import type { ConnState, HostInfo, Machine, Project } from "../../store";
+import { INSTALL_COMMAND, stdioError } from "../../ui";
+
+export type Choice = "local" | "ssh" | "pair";
+export type StepState = "ok" | "running" | "pending" | "warn" | "error";
+export type StepId = "reachable" | "jonggrang" | "project" | "logins";
+
+/** A harness's sign-in as far as anything can tell. The host cannot report it yet (API gap): "unknown". */
+export type LoginState = "ok" | "logged_out" | "missing" | "unknown";
+
+export interface HarnessLogin {
+  harness: string;
+  state: LoginState;
+}
+
+export interface Step {
+  id: StepId;
+  title: string;
+  state: StepState;
+  /** Right-hand detail (`local socket · 2 ms`, the version, the chosen project). */
+  detail: string | null;
+  /** One line on what a warning or failure means. */
+  line: string | null;
+  /** The command that fixes it, for the mono box (Copy / Run in terminal). */
+  fix: string | null;
+  /** A comment after the command (`# then type /login`). */
+  fixNote?: string | null;
+}
+
+export interface CheckInput {
+  /** The machine the checks are about (null: none chosen or saved yet). */
+  machine: Machine | null;
+  conn: ConnState;
+  /** host_info of the connected machine, if read. */
+  host: HostInfo | null;
+  /** True while host_info is being read (or it is not asked for yet). */
+  hostLoading: boolean;
+  /** The host has no host_info (0.47): jonggrang is there, its version unknown. */
+  hostUnsupported: boolean;
+  /** Round trip of the last host_info read (ms). */
+  latencyMs: number | null;
+  /** Projects on the machine, once listed (null: not listed yet). */
+  projects: Project[] | null;
+  chosen: string | null;
+  /** Harnesses the chosen project's team uses, and what is known of their logins. */
+  logins: HarnessLogin[];
+  /** Harnesses the user chose to go on without. */
+  skipped: string[];
+  /** "Use this computer" but no jonggrang was found on this computer. */
+  localMissing?: boolean;
+}
+
+/** The ssh target, or "this computer". */
+export function hostLabel(m: Machine | null): string {
+  if (!m) return "this computer";
+  const k = m.kind ?? m.transport;
+  return k === "ssh" ? (m.target ?? m.ticket ?? m.name) : k === "local" ? "this computer" : m.name;
+}
+
+const TRANSPORT: Record<string, string> = { local: "local socket", ssh: "ssh", iroh: "tunnel", lite: "LAN", mock: "demo" };
+
+/** `local socket · 2 ms`. */
+export function reachDetail(m: Machine | null, conn: ConnState, latencyMs: number | null): string {
+  const t = conn.transport && conn.transport !== "mock" ? conn.transport : (m?.kind ?? m?.transport ?? "");
+  return [TRANSPORT[t] ?? t, latencyMs != null ? `${Math.max(0, Math.round(latencyMs))} ms` : null].filter(Boolean).join(" · ");
+}
+
+/** The command that signs a harness in (run it, then follow its prompt). */
+export function loginFix(harness: string): { fix: string; note: string | null } {
+  const h = harness.toLowerCase();
+  if (h === "pi") return { fix: "pi", note: "# then type /login" };
+  if (h === "claude") return { fix: "claude", note: "# then type /login" };
+  if (h === "codex") return { fix: "codex login", note: null };
+  return { fix: h, note: "# then sign in" };
+}
+
+/** The harnesses of a team (agent `harness` or `kind`), once each, in first-seen order. */
+export function teamHarnesses(agents: { harness?: string | null; kind?: string | null }[]): string[] {
+  const out: string[] = [];
+  for (const a of agents) {
+    const h = (a.harness ?? a.kind ?? "").trim().toLowerCase();
+    if (h && !out.includes(h)) out.push(h);
+  }
+  return out;
+}
+
+/** The project picked by default: the current one, else the most recently used running one, else the first. */
+export function defaultProject(projects: Project[], current: string | null): string | null {
+  if (current && projects.some((p) => p.name === current)) return current;
+  const sorted = [...projects].sort((a, b) => Number(b.running) - Number(a.running) || (b.last_used ?? 0) - (a.last_used ?? 0));
+  return sorted[0]?.name ?? null;
+}
+
+/** The four checks, in order. A step after a failed or unfinished one is pending (◯). */
+export function checklist(i: CheckInput): Step[] {
+  const host = hostLabel(i.machine);
+  const ssh = (i.machine?.kind ?? i.machine?.transport) === "ssh";
+  const mine = i.machine !== null && i.conn.machine === i.machine.name;
+  const state = mine ? i.conn.state : "idle";
+  const online = state === "online";
+  const connecting = mine && (state === "connecting" || (state === "idle" && i.conn.reason == null));
+  const problem = mine && !online && !connecting && i.conn.reason ? stdioError(i.conn.reason, host) : null;
+  // jonggrang itself is the problem (not the path to the machine): the machine was reached.
+  const jgProblem = problem && (problem.code === "jonggrang_missing" || problem.code === "jonggrang_old" || problem.code === "exited");
+  const stopped = mine && state === "stopped";
+
+  const pending = (id: StepId, title: string): Step => ({ id, title, state: "pending", detail: null, line: null, fix: null });
+
+  // 1. reachable
+  let reach: Step;
+  if (i.localMissing && !i.machine) {
+    const reachOk: Step = { id: "reachable", title: "Reachable", state: "ok", detail: "this computer", line: null, fix: null };
+    const missing: Step = { id: "jonggrang", title: "jonggrang found", state: "error", detail: null, line: "jonggrang is not installed on this computer (not on PATH, nor ~/.local/bin). Install it, then Re-check.", fix: INSTALL_COMMAND };
+    return [reachOk, missing, pending("project", "Project chosen"), pending("logins", "Agent logins")];
+  }
+  if (!i.machine) reach = { ...pending("reachable", "Reachable"), line: "Pick a machine above." };
+  else if (online || jgProblem || stopped) reach = { id: "reachable", title: "Reachable", state: "ok", detail: reachDetail(i.machine, i.conn, online ? i.latencyMs : null), line: null, fix: null };
+  else if (connecting) reach = { id: "reachable", title: "Reachable", state: "running", detail: ssh ? `ssh ${host}` : null, line: null, fix: null };
+  else if (problem) {
+    const fix =
+      problem.code === "ssh_missing" ? null : problem.code === "ssh_auth" ? `ssh-copy-id ${host}` : problem.code === "ssh_host_key" || problem.code === "unreachable" ? `ssh ${host} true` : null;
+    reach = { id: "reachable", title: "Reachable", state: problem.code === "unreachable" ? "warn" : "error", detail: null, line: `${problem.title}. ${problem.hint}`, fix };
+  } else if (mine && state !== "idle") {
+    reach = { id: "reachable", title: "Reachable", state: "error", detail: null, line: i.conn.reason ?? state.replace(/_/g, " "), fix: null };
+  } else reach = pending("reachable", "Reachable");
+
+  // 2. jonggrang found
+  let jg: Step;
+  if (reach.state !== "ok") jg = pending("jonggrang", "jonggrang found");
+  else if (jgProblem) {
+    jg = {
+      id: "jonggrang",
+      title: "jonggrang found",
+      state: "error",
+      detail: null,
+      line: `${problem!.title}. ${problem!.hint}`,
+      fix: problem!.code === "exited" && ssh ? `jonggrang attach --remote ${host}` : INSTALL_COMMAND,
+    };
+  } else if (stopped) {
+    jg = { id: "jonggrang", title: "jonggrang found", state: "error", detail: null, line: "jonggrang is installed but not running there.", fix: ssh ? `jonggrang attach --remote ${host}` : "jonggrang up" };
+  } else if (i.host) jg = { id: "jonggrang", title: "jonggrang found", state: "ok", detail: i.host.version, line: null, fix: null };
+  else if (i.hostUnsupported) jg = { id: "jonggrang", title: "jonggrang found", state: "ok", detail: "version not reported (older host)", line: null, fix: null };
+  else jg = { id: "jonggrang", title: "jonggrang found", state: i.hostLoading ? "running" : "ok", detail: null, line: null, fix: null };
+
+  // 3. project chosen
+  let project: Step;
+  if (jg.state !== "ok") project = pending("project", "Project chosen");
+  else if (i.projects === null) project = { id: "project", title: "Project chosen", state: "running", detail: null, line: null, fix: null };
+  else if (i.projects.length === 0)
+    project = { id: "project", title: "Project chosen", state: "warn", detail: null, line: `No projects on ${host} yet. Start a team in a repository there:`, fix: "cd <your repo> && jonggrang up" };
+  else if (i.chosen && i.projects.some((p) => p.name === i.chosen)) project = { id: "project", title: "Project chosen", state: "ok", detail: i.chosen, line: null, fix: null };
+  else project = { id: "project", title: "Project chosen", state: "pending", detail: null, line: "Pick a project below.", fix: null };
+
+  // 4. agent logins (the host cannot report them yet: unknown is not a failure)
+  let logins: Step;
+  const live = i.logins.filter((l) => !i.skipped.includes(l.harness));
+  const bad = live.filter((l) => l.state === "logged_out" || l.state === "missing");
+  if (project.state !== "ok") logins = pending("logins", "Agent logins");
+  else if (i.logins.length === 0) logins = { id: "logins", title: "Agent logins", state: "ok", detail: "no agents yet", line: null, fix: null };
+  else if (bad.length > 0) {
+    const b = bad[0];
+    const f = loginFix(b.harness);
+    const others = live.filter((l) => l.state === "ok").map((l) => l.harness);
+    const what = b.state === "missing" ? `${b.harness} is not installed on ${host}` : `${b.harness} agents can't start until ${b.harness} is logged in on ${host}`;
+    logins = {
+      id: "logins",
+      title: "Agent logins",
+      state: others.length > 0 ? "warn" : "error",
+      detail: null,
+      line: `${what}.${others.length > 0 ? ` ${others.map(cap).join(", ")} agents work now.` : ""}`,
+      fix: b.state === "missing" ? null : f.fix,
+      fixNote: b.state === "missing" ? null : f.note,
+    };
+  } else if (live.some((l) => l.state === "unknown")) {
+    const u = live.find((l) => l.state === "unknown")!;
+    const f = loginFix(u.harness);
+    logins = {
+      id: "logins",
+      title: "Agent logins",
+      state: "ok",
+      detail: null,
+      line: `${host === "this computer" ? "This computer" : host} can't report sign-ins yet. If an agent won't start, sign in there:`,
+      fix: f.fix,
+      fixNote: f.note,
+    };
+  } else logins = { id: "logins", title: "Agent logins", state: "ok", detail: null, line: null, fix: null };
+
+  return [reach, jg, project, logins];
+}
+
+const cap = (s: string) => (s ? s[0].toUpperCase() + s.slice(1) : s);
+
+/** The harnesses that failed while another works: each gets "Continue without <harness>". */
+export function partialFailures(i: CheckInput): string[] {
+  const live = i.logins.filter((l) => !i.skipped.includes(l.harness));
+  const ok = live.some((l) => l.state === "ok" || l.state === "unknown");
+  return ok ? live.filter((l) => l.state === "logged_out" || l.state === "missing").map((l) => l.harness) : [];
+}
+
+/** Open app is enabled once the first three checks pass and no harness that is not skipped is hard-failing alone. */
+export function canOpen(steps: Step[]): boolean {
+  return steps.slice(0, 3).every((s) => s.state === "ok") && steps[3].state !== "error" && steps[3].state !== "pending";
+}
+
+/** The glyph of a step (with its colour it is never colour alone). */
+export function stepGlyph(s: StepState): string {
+  return { ok: "✓", running: "◌", pending: "◯", warn: "⚠", error: "✗" }[s];
+}
+
+/** "2h ago", "yesterday", "3d ago" from unix seconds; null when unknown. */
+export function lastUsed(secs: number | null | undefined, now = Date.now()): string | null {
+  if (!secs) return null;
+  const d = Math.max(0, now / 1000 - secs);
+  if (d < 90) return "just now";
+  if (d < 3600) return `${Math.round(d / 60)}m ago`;
+  if (d < 86400) return `${Math.round(d / 3600)}h ago`;
+  if (d < 2 * 86400) return "yesterday";
+  return `${Math.round(d / 86400)}d ago`;
+}
