@@ -151,6 +151,34 @@ export function digitAnswer(it: AttentionItem | null | undefined, d: string): st
   return n.kind === "yes_no" && i >= 0 && i < n.options.length ? n.options[i].key : null;
 }
 
+// ---------------------------------------------------------------- answer target
+
+/** The identity of a prompt box: what it asks and offers (not its cursor or redraws). Null: no prompt. */
+export function promptId(n: NeedsInput | null | undefined): string | null {
+  if (!n) return null;
+  return [n.kind, n.title, n.question, n.command ?? "", n.prompt ?? "", ...n.options.map((o) => `${o.key}=${o.label}`)].join("\u241f");
+}
+
+/** What an answer button carries: the agent it was drawn for and that agent's prompt then. */
+export interface AnswerTarget {
+  agent: string;
+  prompt: string;
+}
+
+export const answerTarget = (it: AttentionItem | null | undefined): AnswerTarget | null => {
+  const p = promptId(it?.needsInput);
+  return it?.agent && p ? { agent: it.agent, prompt: p } : null;
+};
+
+/** Whether an answer may go out: null when `live` (the agent's prompt now) is still the one the
+ * button was drawn for, else the short notice to show instead. It is never sent elsewhere. */
+export function answerRefusal(target: AnswerTarget | null, live: NeedsInput | null | undefined): string | null {
+  if (!target) return "That prompt is gone: nothing was sent.";
+  const now = promptId(live);
+  if (now === target.prompt) return null;
+  return now ? `${target.agent} is asking something else now: nothing was sent. Check the new prompt.` : `${target.agent}'s prompt is gone: nothing was sent.`;
+}
+
 // ---------------------------------------------------------------- gate log
 
 export interface GateFailure {

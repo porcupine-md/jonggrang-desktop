@@ -125,10 +125,13 @@ export function shortPath(path: string | null | undefined): string | null {
 
 // ---------------------------------------------------------------- agent rows
 
-/** Sidebar order: needs you and failed first, then by name, so rows do not jump as agents go working / done / idle. */
+/** Where a role sits in the sidebar: the lead, then workers (and any other role), reviewers last. */
+const roleRank = (role: string | null) => (role === "lead" ? 0 : role === "reviewer" ? 2 : 1);
+
+/** Sidebar order (v6 F5): the lead, then workers by name, reviewers last. Stable: an agent's state
+ * is its badge, never a sort key, so a row never moves between a look and a click. */
 export function sortAgentViews(views: AgentView[]): AgentView[] {
-  const rank = (v: AgentView) => (v.state === "needs-you" || v.state === "failed" ? 0 : 1);
-  return [...views].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  return [...views].sort((a, b) => roleRank(a.role) - roleRank(b.role) || a.name.localeCompare(b.name, undefined, { numeric: true }) || a.id.localeCompare(b.id));
 }
 
 /** The §2 label of a state (accessibility, tests). */

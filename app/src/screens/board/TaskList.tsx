@@ -5,6 +5,7 @@ import { keymap, Scroll, signal, untracked, View } from "nsh";
 import type { BoardStatus } from "../../settings";
 import type { Store, TaskSummary } from "../../store";
 import { type ConfirmSpec, HarnessIcon, Icon, Label, Menu, TaskStatusIcon } from "../../ui";
+import { heldList, listHover } from "../../ui/holdOrder";
 import { ago } from "../machines/rows";
 import * as A from "./actions";
 import { footMeta, gateOf, openDeps, stepRow, type Card } from "./kanbanModel";
@@ -63,7 +64,12 @@ export function TaskList(props: TaskListProps) {
 
   const assigneeAgent = (t: TaskSummary) => (t.assignee ? store.agents().find((a) => a.name === t.assignee || a.id === t.assignee) : undefined);
 
-  const row = (c: () => Card) => {
+  // v6 F5: while the pointer is over the list, rows keep their places; a row that left stays
+  // faded there (no presses) and collapses once the pointer leaves.
+  const listHov = listHover();
+  const held = heldList(props.rows, (c) => c.task.id, listHov.over);
+
+  const row = (c: () => Card, left: () => boolean = () => false) => {
     const id = () => c().task.id;
     const hover = signal(false);
     const menuOpen = signal(false);
@@ -89,16 +95,19 @@ export function TaskList(props: TaskListProps) {
     };
     return (
       <View
-        testID={`board-row-${id()}`}
+        testID={`board-row-${id()}${left() ? "-gone" : ""}`}
         role="button"
         accessibilityLabel={`${id()} ${c().task.title}`}
+        accessibilityState={{ disabled: left() }}
         onPress={() => {
+          if (left()) return;
           cursor.set(id());
           props.openTask(id());
         }}
+        style={left() ? { pointerEvents: "none" } : undefined}
         onMouseEnter={() => hover.set(true)}
         onMouseLeave={() => hover.set(false)}
-        class={`h-9 flex-row items-center gap-2 rounded-[6px] border px-2.5 hover:bg-raised ${border()} ${picked()[id()] ? "bg-primary/10" : ""}`}
+        class={`h-9 flex-row items-center gap-2 rounded-[6px] border px-2.5 hover:bg-raised ${left() ? "opacity-40" : ""} ${border()} ${picked()[id()] ? "bg-primary/10" : ""}`}
       >
         <If when={picked()[id()]} else={<TaskStatusIcon testID={`board-row-${id()}-mark`} status={taskStatus(c().task, props.tasks())} />}>
           <Icon testID={`board-row-${id()}-picked`} name="square-check" size={14} tone="blue" />
@@ -176,8 +185,8 @@ export function TaskList(props: TaskListProps) {
           </View>
         </View>
       </If>
-      <Scroll class="flex-1" contentClass="flex-col gap-0.5 px-4 pb-4 pt-3">
-        <Each of={props.rows()} key={(c) => c.task.id}>{(c) => row(c)}</Each>
+      <Scroll testID="board-list-rows" class="flex-1" contentClass="flex-col gap-0.5 px-4 pb-4 pt-3" {...listHov.hoverProps}>
+        <Each of={held()} key={(h) => h.key}>{(h) => row(() => h().item, () => h().gone)}</Each>
         <If when={props.rows().length === 0}>{emptyLine}</If>
         <If when={props.older() > 0 || (props.showOlder() && props.status() === "all")}>
           <View

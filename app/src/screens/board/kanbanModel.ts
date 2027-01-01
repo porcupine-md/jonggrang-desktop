@@ -80,10 +80,13 @@ export function gateOf(t: TaskSummary): Gate | null {
 /** The card's state (v4 §2 priority): needs-you > failed > blocked > working > idle > done. */
 export function cardState(t: TaskSummary, assignee: AgentView | null): AgentState {
   const mine = assignee && (!assignee.task || assignee.task.id === t.id);
+  // A Done card never shows its assignee's needs-you (the agent is asked about later work). A card in
+  // approval still does: its review can be waiting on the user's lane.
+  if (t.status === "done") return "done";
   if (mine && assignee!.state === "needs-you") return "needs-you";
   if (t.status === "review") return "failed";
   if (t.status === "blocked" || t.status === "waiting") return "blocked";
-  if (t.status === "done" || t.status === "approval") return "done";
+  if (t.status === "approval") return "done";
   if (mine && assignee!.state === "failed") return "failed";
   if (t.status === "running" || t.status === "claimed") return "working";
   return "idle";

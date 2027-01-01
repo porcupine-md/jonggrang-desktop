@@ -8,10 +8,13 @@ import { Input } from "nsh/base";
 import type { AttentionItem, GateLog, Store } from "../../store";
 import { isPlainQuestion } from "../../store/agentModel";
 import { ActionButton, Banner, HarnessIcon, Icon, KeyChip, Label, Pill, type IconName } from "../../ui";
+import { heldList, listHover, type Held } from "../../ui/holdOrder";
 import type { ScreenProps, ShellApi } from "../types";
 import {
   SECTION_LABEL,
   SEGMENTS,
+  answerRefusal,
+  answerTarget,
   countsOf,
   digitAnswer,
   failureMessage,
@@ -24,6 +27,7 @@ import {
   moveFocus,
   nextNeedsYou,
   promptButtons,
+  promptId,
   pruneDismissed,
   quickReplies,
   segmentCount,
@@ -67,9 +71,26 @@ interface Ctx {
   store: Store;
   shell: ShellApi;
   fail: (e: unknown) => void;
+  /** A short notice (an answer refused because its prompt is gone). */
+  notice: (text: string) => void;
 }
 
 const run = (c: Ctx, p: Promise<unknown>) => void p.catch(c.fail);
+
+/**
+ * Answers the prompt of the card `it` (v6 F5): the card's agent and prompt go with the answer,
+ * and it is sent only while that agent still shows that prompt. Otherwise a short notice; the
+ * answer never goes to another agent or to a newer prompt.
+ */
+function answerCard(c: Ctx, it: AttentionItem, send: (agent: string) => Promise<unknown>): void {
+  const target = answerTarget(it);
+  const refused = answerRefusal(target, target ? c.store.agentView(target.agent)?.needsInput : null);
+  if (refused) {
+    c.notice(refused);
+    return;
+  }
+  run(c, send(target!.agent));
+}
 
 function openItem(c: Ctx, it: AttentionItem): void {
   if ((it.kind === "review" || it.kind === "failed") && it.task) {
@@ -165,7 +186,7 @@ function PermissionBody(props: { c: Ctx; it: AttentionItem }) {
                 label={b().label}
                 hint={b().hint}
                 kind={b().kind}
-                onPress={() => run(props.c, props.c.store.approve(props.it.agent!, b().key))}
+                onPress={() => answerCard(props.c, props.it, (a) => props.c.store.approve(a, b().key))}
               />
             )}
           </Each>
@@ -177,7 +198,7 @@ function PermissionBody(props: { c: Ctx; it: AttentionItem }) {
                 label={b().label}
                 hint={b().hint}
                 kind={b().kind}
-                onPress={() => run(props.c, props.c.store.approve(props.it.agent!, b().key))}
+                onPress={() => answerCard(props.c, props.it, (a) => props.c.store.approve(a, b().key))}
               />
             )}
           </Each>
@@ -194,9 +215,12 @@ function QuestionBody(props: { c: Ctx; it: AttentionItem }) {
   const send = () => {
     const t = text().trim();
     if (!t || !props.it.agent) return;
-    text.set("");
+    const plain = isPlainQuestion(n());
     // A plain question: agent_prompt `answer` (clears it at once); a box: typed into the pane.
-    run(props.c, isPlainQuestion(n()) ? props.c.store.answer(props.it.agent, t) : props.c.store.typeToPane(props.it.agent, t, true));
+    answerCard(props.c, props.it, (a) => {
+      text.set("");
+      return plain ? props.c.store.answer(a, t) : props.c.store.typeToPane(a, t, true);
+    });
   };
   return (
     <View class="flex-col gap-2">
@@ -214,11 +238,11 @@ function QuestionBody(props: { c: Ctx; it: AttentionItem }) {
             onBlur={() => typing.set(false)}
           />
           <Each of={quickReplies(n())} key={(o) => o.key}>
-            {(o) => <KeyButton testID={`${tid()}-chip-${o().key}`} label={o().label} onPress={() => run(props.c, props.c.store.approve(props.it.agent!, o().key))} />}
+            {(o) => <KeyButton testID={`${tid()}-chip-${o().key}`} label={o().label} onPress={() => answerCard(props.c, props.it, (a) => props.c.store.approve(a, o().key))} />}
           </Each>
           <If when={n().kind === "yes_no"}>
             <Each of={promptButtons(n())} key={(b) => b.key}>
-              {(b) => <KeyButton testID={`${tid()}-key-${b().hint}`} label={b().label} hint={b().hint} kind={b().kind} onPress={() => run(props.c, props.c.store.approve(props.it.agent!, b().key))} />}
+              {(b) => <KeyButton testID={`${tid()}-key-${b().hint}`} label={b().label} hint={b().hint} kind={b().kind} onPress={() => answerCard(props.c, props.it, (a) => props.c.store.approve(a, b().key))} />}
             </Each>
           </If>
         </View>
@@ -346,7 +370,7 @@ function FailedBody(props: { c: Ctx; it: AttentionItem; failure: () => GateFailu
 
 // ---------------------------------------------------------------- cards
 
-function ItemCard(props: { c: Ctx; it: AttentionItem; focused: boolean; now: number; onFocus: () => void }) {
+function ItemCard(props: { c: Ctx; it: AttentionItem; focused: boolean; now: number; onFocus: () => void; gone?: boolean }) {
   const it = () => props.it;
   const store = props.c.store;
   const harness = () => (it().agent ? (store.agentView(it().agent!)?.harness ?? null) : null);
@@ -360,9 +384,12 @@ function ItemCard(props: { c: Ctx; it: AttentionItem; focused: boolean; now: num
     <View
       testID={itemTestId(it())}
       accessibilityLabel={`${it().agent ?? ""} ${it().verb}`}
-      accessibilityState={{ selected: props.focused }}
-      onPress={props.onFocus}
-      class={`flex-col gap-2.5 rounded-[10px] border-[1.5px] bg-surface px-3.5 py-3 ${border()}`}
+      accessibilityState={{ selected: props.focused, disabled: !!props.gone }}
+      onPress={() => {
+        if (!props.gone) props.onFocus();
+      }}
+      style={props.gone ? { pointerEvents: "none" } : undefined}
+      class={`flex-col gap-2.5 rounded-[10px] border-[1.5px] bg-surface px-3.5 py-3 ${props.gone ? "opacity-40" : ""} ${border()}`}
     >
       <View class="min-h-6 flex-row items-center gap-2">
         <HarnessIcon harness={harness()} name={it().agent ?? "?"} size={16} />
@@ -397,7 +424,7 @@ function ItemCard(props: { c: Ctx; it: AttentionItem; focused: boolean; now: num
   );
 }
 
-function DoneRow(props: { c: Ctx; it: AttentionItem; focused: boolean; now: number; onFocus: () => void }) {
+function DoneRow(props: { c: Ctx; it: AttentionItem; focused: boolean; now: number; onFocus: () => void; gone?: boolean }) {
   const it = () => props.it;
   const harness = () => (it().agent ? (props.c.store.agentView(it().agent!)?.harness ?? null) : null);
   return (
@@ -405,12 +432,14 @@ function DoneRow(props: { c: Ctx; it: AttentionItem; focused: boolean; now: numb
       testID={itemTestId(it())}
       role="button"
       accessibilityLabel={`${it().agent ?? ""} finished ${it().task?.id ?? ""}`}
-      accessibilityState={{ selected: props.focused }}
+      accessibilityState={{ selected: props.focused, disabled: !!props.gone }}
       onPress={() => {
+        if (props.gone) return;
         props.onFocus();
         openItem(props.c, it());
       }}
-      class={`h-10 flex-row items-center gap-2.5 rounded-[8px] border-[1.5px] bg-surface px-3.5 ${props.focused ? "border-tone-blue" : "border-transparent"}`}
+      style={props.gone ? { pointerEvents: "none" } : undefined}
+      class={`h-10 flex-row items-center gap-2.5 rounded-[8px] border-[1.5px] bg-surface px-3.5 ${props.gone ? "opacity-40" : ""} ${props.focused ? "border-tone-blue" : "border-transparent"}`}
     >
       <Icon testID={`${itemTestId(it())}-check`} name="circle-check" size={16} tone="green" />
       <If when={it().task}>
@@ -478,10 +507,18 @@ export function InboxScreen(props: ScreenProps) {
   const picked = signal<string | null>(null);
   const dismissed = signal<string[]>([]);
   const error = signal<string | null>(null);
+  const notice = signal<string | null>(null);
+  let noticeTimer: ReturnType<typeof setTimeout> | undefined;
+  const showNotice = (text: string) => {
+    notice.set(text);
+    clearTimeout(noticeTimer);
+    noticeTimer = setTimeout(() => notice.set(null), 6000);
+  };
+  cleanup(() => clearTimeout(noticeTimer));
   const now = signal(Date.now());
   const timer = setInterval(() => now.set(Date.now()), 30000);
   cleanup(() => clearInterval(timer));
-  const c: Ctx = { store, shell: props.shell, fail: (e) => error.set(e instanceof Error ? e.message : String(e)) };
+  const c: Ctx = { store, shell: props.shell, fail: (e) => error.set(e instanceof Error ? e.message : String(e)), notice: showNotice };
 
   // An item that left (its cause ended) is forgotten: if it comes back, it shows again.
   effect(() => {
@@ -497,9 +534,17 @@ export function InboxScreen(props: ScreenProps) {
   const ids = () => shown().map((x) => x.id);
   const focused = () => focusedId(ids(), picked());
   const focusedItem = () => shown().find((x) => x.id === focused()) ?? null;
+  // v6 F5: while the pointer is over the list, cards keep their places; one that left stays
+  // faded where it was and new ones join at the end of their section. A prompt is its own row
+  // (its id and box), so a new prompt from the same agent never takes the place of the old one.
+  const hover = listHover();
+  const rowKey = (x: AttentionItem) => `${x.id}#${promptId(x.needsInput) ?? ""}`;
+  const held = heldList(shown, rowKey, hover.over);
+  // A held row whose item left: its own test ids (`…-gone`), never those of the live card.
+  const shownItem = (h: Held<AttentionItem>): AttentionItem => (h.gone ? { ...h.item, id: `${h.item.id}:gone` } : h.item);
   const sections = () =>
     (["needs-you", "reviews", "failed", "done"] as const)
-      .map((s) => ({ section: s, items: shown().filter((x) => x.section === s) }))
+      .map((s) => ({ section: s, items: held().filter((x) => x.item.section === s) }))
       .filter((g) => g.items.length > 0);
 
   const dismiss = (it: AttentionItem) => {
@@ -527,11 +572,11 @@ export function InboxScreen(props: ScreenProps) {
         return;
       case "answer": {
         const key = digitAnswer(it, a.digit);
-        if (it?.agent && key && store.canAct()) run(c, store.approve(it.agent, key));
+        if (it?.agent && key && store.canAct()) answerCard(c, it, (agent) => store.approve(agent, key));
         return;
       }
       case "deny":
-        if (it?.agent && it.kind === "permission" && store.canAct()) run(c, store.approve(it.agent, "Escape"));
+        if (it?.agent && it.kind === "permission" && store.canAct()) answerCard(c, it, (agent) => store.approve(agent, "Escape"));
         return;
       case "retry":
         if (it?.kind === "failed" && it.task?.status === "review" && store.canAct()) run(c, store.taskRetry(it.task.id));
@@ -570,6 +615,11 @@ export function InboxScreen(props: ScreenProps) {
           <Banner testID="inbox-error" tone="red" title="Action failed" message={error()!} />
         </View>
       </If>
+      <If when={notice()}>
+        <View class="px-5 pt-3">
+          <Banner testID="inbox-notice" tone="amber" title="Not sent" message={notice()!} onPress={() => notice.set(null)} />
+        </View>
+      </If>
       <If
         when={shown().length > 0}
         else={
@@ -579,7 +629,7 @@ export function InboxScreen(props: ScreenProps) {
           </View>
         }
       >
-        <Scroll testID="inbox-list" class="flex-1">
+        <Scroll testID="inbox-list" class="flex-1" {...hover.hoverProps}>
           <View class="w-full max-w-[1200px] flex-col gap-2.5 self-center px-5 pb-8 pt-4">
             <Each of={sections()} key={(g) => g.section}>
               {(g) => (
@@ -588,13 +638,13 @@ export function InboxScreen(props: ScreenProps) {
                     <Label size="xs" tone={g().section === "needs-you" ? "amber" : g().section === "failed" ? "red" : "muted"} medium>{SECTION_LABEL[g().section]}</Label>
                     <Label testID={`inbox-section-${g().section}-count`} size="xs" tone="faint">{String(g().items.length)}</Label>
                   </View>
-                  <Each of={g().items} key={(x) => x.id}>
+                  <Each of={g().items} key={(x) => x.key}>
                     {(x) => (
                       <If
-                        when={x().section === "done"}
-                        else={<ItemCard c={c} it={x()} focused={focused() === x().id} now={now()} onFocus={() => picked.set(x().id)} />}
+                        when={x().item.section === "done"}
+                        else={<ItemCard c={c} it={shownItem(x())} gone={x().gone} focused={!x().gone && focused() === x().item.id} now={now()} onFocus={() => picked.set(x().item.id)} />}
                       >
-                        <DoneRow c={c} it={x()} focused={focused() === x().id} now={now()} onFocus={() => picked.set(x().id)} />
+                        <DoneRow c={c} it={shownItem(x())} gone={x().gone} focused={!x().gone && focused() === x().item.id} now={now()} onFocus={() => picked.set(x().item.id)} />
                       </If>
                     )}
                   </Each>

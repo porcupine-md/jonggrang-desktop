@@ -15,8 +15,12 @@ import {
   moveFocus,
   nextNeedsYou,
   promptButtons,
+  promptId,
   pruneDismissed,
+  answerRefusal,
+  answerTarget,
 } from "./attention";
+import { holdOrder } from "../../ui/holdOrder";
 
 const ENTRY = "./inbox.entry.tsx";
 const DESKTOP = { width: 1440, height: 900, platform: "linux" } as const;
@@ -127,6 +131,68 @@ test("items leave on their own when the cause ends; done rows open and mark seen
   await app.waitUntil(() => opened(app).includes("agent:::worker-6"));
   await app.waitUntil(() => calls(app).includes('markSeen[{"pane":"w1:p7"}]'));
   await app.waitUntil(() => !app.shows(DONE));
+});
+
+// v6 F5: the list holds still under the pointer; an answer goes to the card it was clicked on.
+test("held list: under the pointer a card that left stays faded in place; it collapses once the pointer leaves", async () => {
+  const app = await ready();
+  await app.press("id:hook-answer-w1-later");
+  await app.hover(W2);
+  await app.waitFor(`${W1.replace("worker-1", "worker-1-gone")}`, { timeout: 8000 });
+  const gone = "id:inbox-item-permission-worker-1-gone";
+  expect(app.shows(W1)).toBe(false);
+  expect(app.viewStyle(gone)!.effectiveOpacity).toBeLessThan(1);
+  // Its buttons send nothing (it takes no presses; were one to land, the prompt is gone).
+  await app.press(`${gone}-key-1`).catch(() => undefined);
+  expect(calls(app)).not.toContain("paneKeys");
+  // The pointer leaves: the real order, the card gone.
+  await app.hover("id:inbox-header");
+  await app.waitUntil(() => !app.shows(gone), { timeout: 5000 });
+});
+
+test("held list: a new prompt from the same agent joins at the end, not in the old card's place", async () => {
+  const app = await ready();
+  const order = () => app.texts("id:inbox-section-needs-you").join("|");
+  await app.press("id:hook-w1-new-prompt-later");
+  await app.hover(W2);
+  await app.waitUntil(() => order().includes("cargo clean --release"), { timeout: 8000 });
+  const gone = "id:inbox-item-permission-worker-1-gone";
+  expect(app.shows(gone)).toBe(true);
+  expect(order().indexOf("rm -rf target/")).toBeLessThan(order().indexOf("cargo clean --release"));
+  // The new card answers the new prompt, on worker-1's pane.
+  await app.press(`${W1}-key-1`);
+  await app.waitUntil(() => calls(app).includes('paneKeys["w1:p2",["1"]]'));
+  await app.hover("id:inbox-header");
+  await app.waitUntil(() => !app.shows(gone), { timeout: 5000 });
+});
+
+test("answer target: an answer carries its agent and prompt and is refused once that prompt changed", () => {
+  const n = (question: string, command = "ls") =>
+    ({ kind: "permission", title: "Bash", question, command, options: [{ key: "1", label: "Yes" }], raw_box: "" }) as AttentionItem["needsInput"];
+  const it = (agent: string, q: string) => ({ id: `permission:${agent}`, agent, kind: "permission", needsInput: n(q) }) as AttentionItem;
+  const t = answerTarget(it("worker-1", "Run ls?"))!;
+  expect(t.agent).toBe("worker-1");
+  expect(answerRefusal(t, n("Run ls?"))).toBe(null);
+  // Same box, redrawn with another cursor row: still the same prompt.
+  expect(answerRefusal(t, { ...n("Run ls?")!, raw_box: "❯ 1. Yes", options: [{ key: "1", label: "Yes", selected: true }] })).toBe(null);
+  expect(answerRefusal(t, n("Run rm?", "rm -rf x"))).toContain("worker-1 is asking something else now");
+  expect(answerRefusal(t, null)).toContain("worker-1's prompt is gone");
+  expect(answerRefusal(null, n("Run ls?"))).toContain("nothing was sent");
+  expect(answerTarget({ ...it("worker-1", "x"), needsInput: null })).toBe(null);
+  expect(promptId(n("a"))).not.toBe(promptId(n("b")));
+});
+
+test("holdOrder: frozen keeps places, marks gone rows, appends new ones; unfrozen takes the real order", () => {
+  const k = (x: { id: string }) => x.id;
+  const a = { id: "a", v: 1 };
+  const b = { id: "b", v: 1 };
+  const c = { id: "c", v: 1 };
+  const shown = holdOrder([], [a, b, c], k, false);
+  expect(shown.map((h) => h.key)).toEqual(["a", "b", "c"]);
+  const held = holdOrder(shown, [{ id: "c", v: 2 }, { id: "d", v: 1 }, a], k, true);
+  expect(held.map((h) => `${h.key}${h.gone ? "-" : ""}`)).toEqual(["a", "b-", "c", "d"]);
+  expect(held[2].item.v).toBe(2);
+  expect(holdOrder(held, [c, a], k, false).map((h) => h.key)).toEqual(["c", "a"]);
 });
 
 test("Mark all read marks the done rows seen", async () => {

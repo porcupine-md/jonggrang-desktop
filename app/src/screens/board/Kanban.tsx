@@ -8,6 +8,7 @@ import type { AgentView, Store } from "../../store";
 import { composerFocusRequest, shortcutLabel } from "../../shell/menu";
 import { boardStatusFor, type BoardStatus, boardViewFor, type BoardView, loadBoardViews, setBoardStatus, setBoardView } from "../../settings";
 import { ActionButton, ConfirmDialog, type ConfirmSpec, HarnessIcon, Icon, type IconName, KeyChip, Label, Menu, Pill } from "../../ui";
+import { heldList, listHover } from "../../ui/holdOrder";
 import { Composer } from "../agent/Composer";
 import { RecipientChip, RecipientMenu, recipientsOf } from "../agent/Recipient";
 import type { ScreenProps } from "../types";
@@ -224,7 +225,10 @@ export function KanbanBoard(props: KanbanProps) {
 
   // ------------------------------------------------------------ cards
 
-  const card = (c: () => Card) => {
+  // v6 F5: while the pointer is over the board, cards keep their places in each column; a card
+  // that left a column stays faded there (no presses) and collapses once the pointer leaves.
+  const boardHover = listHover();
+  const card = (c: () => Card, gone: () => boolean = () => false) => {
     const id = () => c().task.id;
     const hover = signal(false);
     const menuOpen = signal(false);
@@ -244,13 +248,17 @@ export function KanbanBoard(props: KanbanProps) {
     ];
     return (
       <View
-        testID={`board-card-${id()}`}
+        testID={`board-card-${id()}${gone() ? "-gone" : ""}`}
         role="button"
         accessibilityLabel={`${id()} ${c().task.title}`}
-        onPress={() => openTask(id())}
+        accessibilityState={{ disabled: gone() }}
+        onPress={() => {
+          if (!gone()) openTask(id());
+        }}
         onMouseEnter={() => hover.set(true)}
         onMouseLeave={() => hover.set(false)}
-        class={`flex-col gap-1.5 rounded-[8px] border bg-surface px-3 py-2.5 hover:bg-raised ${border()}`}
+        style={gone() ? { pointerEvents: "none" } : undefined}
+        class={`flex-col gap-1.5 rounded-[8px] border bg-surface px-3 py-2.5 hover:bg-raised ${gone() ? "opacity-40" : ""} ${border()}`}
       >
         <View class="flex-row items-center gap-2">
           <Code tone="faint" class="flex-1" truncate>{id()}</Code>
@@ -523,9 +531,11 @@ export function KanbanBoard(props: KanbanProps) {
 
   // 218pt columns: five of them with gap-3 and px-4 fit the 1176pt board of a 1440pt window.
   const columnsRow = (empty: boolean) => (
-    <Scroll testID="board-columns" horizontal class={empty ? "" : "flex-1"} contentClass="flex-row gap-3 px-4 pt-3">
+    <Scroll testID="board-columns" horizontal class={empty ? "" : "flex-1"} contentClass="flex-row gap-3 px-4 pt-3" {...boardHover.hoverProps}>
       <Each of={columns()} key={(c) => c.spec.id}>
-        {(col) => (
+        {(col) => {
+          const held = heldList(() => sortCards(col().cards, sortBy()[col().spec.id] ?? "board"), (c) => c.task.id, boardHover.over);
+          return (
           <View testID={`board-col-${col().spec.id}`} class="w-[218px] shrink-0 flex-col gap-2">
             <View class="h-6 flex-row items-center gap-2 px-1">
               <View class={`h-[7px] w-[7px] rounded-full ${col().spec.dot}`} />
@@ -553,7 +563,7 @@ export function KanbanBoard(props: KanbanProps) {
                 <If when={col().spec.id === "review" && col().cards.length > 0}>
                   <Label size="xs" tone="faint" class="px-1">{REVIEW_NOTE}</Label>
                 </If>
-                <Each of={sortCards(col().cards, sortBy()[col().spec.id] ?? "board")} key={(c) => c.task.id}>{(c) => card(c)}</Each>
+                <Each of={held()} key={(h) => h.key}>{(h) => card(() => h().item, () => h().gone)}</Each>
                 <If when={col().cards.length === 0 && !(col().spec.id === "queued" && store.canAct())}>
                   <Label size="sm" tone="faint" class="px-1">{filtered() ? "No matching tasks" : col().spec.empty}</Label>
                 </If>
@@ -571,7 +581,8 @@ export function KanbanBoard(props: KanbanProps) {
               </Scroll>
             </If>
           </View>
-        )}
+          );
+        }}
       </Each>
     </Scroll>
   );

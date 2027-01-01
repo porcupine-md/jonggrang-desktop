@@ -529,8 +529,12 @@ test("desktop sidebar: idle agent rows stay readable (not faded with opacity)", 
 });
 
 test("sidebar helpers: agent order, path, activity tone", () => {
-  const v = (name: string, state: AgentView["state"]) => ({ name, state }) as AgentView;
-  expect(sortAgentViews([v("b", "working"), v("a", "idle"), v("c", "failed"), v("d", "needs-you")]).map((x) => x.name)).toEqual(["c", "d", "a", "b"]);
+  const v = (name: string, state: AgentView["state"], role: string | null = "worker") => ({ id: name, name, state, role }) as AgentView;
+  // Stable (v6 F5): lead, workers by name (worker-2 before worker-10), reviewers last; state never moves a row.
+  const team = [v("worker-10", "needs-you"), v("rev", "failed", "reviewer"), v("worker-2", "idle"), v("lead", "working", "lead"), v("worker-1", "failed")];
+  expect(sortAgentViews(team).map((x) => x.name)).toEqual(["lead", "worker-1", "worker-2", "worker-10", "rev"]);
+  const flipped = team.map((x) => ({ ...x, state: x.state === "idle" ? "needs-you" : "idle" }) as AgentView);
+  expect(sortAgentViews(flipped).map((x) => x.name)).toEqual(["lead", "worker-1", "worker-2", "worker-10", "rev"]);
   expect(shortPath("/home/me/code/app")).toBe("~/code/app");
   expect(shortPath("/Users/me")).toBe("~");
   expect(shortPath("/srv/app")).toBe("/srv/app");

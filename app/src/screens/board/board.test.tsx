@@ -257,6 +257,8 @@ test("kanban model: columns, gate, card state, foot, deps, header", () => {
   expect(cardState(all[2], view("w2", "needs-you", all[2]))).toBe("needs-you");
   expect(cardState(all[2], view("w2", "idle", all[2]))).toBe("failed");
   expect(cardState(all[4], null)).toBe("blocked");
+  // A done task never takes its assignee's needs-you (asked about later work).
+  expect(cardState({ ...all[2], status: "done" }, view("w2", "needs-you", { ...all[2], status: "done" }))).toBe("done");
   expect(cardState(all[1], view("w1", "idle", all[1]))).toBe("working");
   // The assignee's needs-you on another task does not mark this card.
   expect(cardState(all[1], view("w1", "needs-you", all[2]))).toBe("working");
@@ -762,4 +764,29 @@ test("list mode: the empty board and the loading skeleton", async () => {
   await loading.waitFor("id:board-row-login-form");
   expect(loading.shows("id:board-loading")).toBe(false);
   expect(loading.texts("id:board-status-done-count").join("")).toBe("2");
+});
+
+// v6 F5: cards and rows don't move under the pointer.
+const HOLD = "./board.hold.entry.tsx";
+
+test("held kanban: a card that leaves while the pointer is over the board stays faded in place until it leaves", async () => {
+  const app = await open(HOLD, DESKTOP);
+  await app.waitFor("id:board-card-search");
+  await app.hover("id:board-card-search");
+  await app.waitFor("id:board-card-search-gone", { timeout: 8000 });
+  expect(app.shows("id:board-card-search")).toBe(false);
+  expect(app.viewStyle("id:board-card-search-gone")!.effectiveOpacity).toBeLessThan(1);
+  await app.hover("id:board-filter");
+  await app.waitUntil(() => !app.shows("id:board-card-search-gone"), { timeout: 5000 });
+});
+
+test("held list: a row that leaves while the pointer is over the list stays faded in place until it leaves", async () => {
+  const app = await open(HOLD, asList());
+  await app.waitFor("id:board-row-search");
+  await app.hover("id:board-row-search");
+  await app.waitFor("id:board-row-search-gone", { timeout: 8000 });
+  expect(app.viewStyle("id:board-row-search-gone")!.effectiveOpacity).toBeLessThan(1);
+  await app.hover("id:board-filter");
+  await app.waitUntil(() => !app.shows("id:board-row-search-gone"), { timeout: 5000 });
+  expect(app.shows("id:board-row-search")).toBe(false);
 });

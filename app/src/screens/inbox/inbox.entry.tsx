@@ -40,6 +40,11 @@ const hooks: Record<string, () => void> = {
     backend.setPaneText("w1:p2", V4_SCREENS.working);
     backend.appendPane("w1:p2", "● Cleared.\n");
   },
+  // Later (the test moves the pointer over the list meanwhile): worker-1 answers its box.
+  "hook-answer-w1-later": () => void setTimeout(() => hooks["hook-answer-w1"](), 300),
+  // Later: worker-1's box is answered and it asks another permission (a new prompt, same agent).
+  "hook-w1-new-prompt-later": () =>
+    void setTimeout(() => backend.setPaneText("w1:p2", V4_SCREENS.permission.replaceAll("rm -rf target/ node_modules/.cache", "cargo clean --release")), 300),
   // billing leaves review (retried elsewhere).
   "hook-billing-queued": () => backend.setTaskStatus("billing", "queued", "task", "retried"),
 };
