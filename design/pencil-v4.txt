@@ -1,0 +1,24 @@
+Pencil v4: desktop agent workspace + kanban (task v4-design)
+============================================================
+Document: /Users/el/.pencil/documents/d46ad64a-d136-4cdf-a26c-3612cb37cd82/jonggrang.pen
+Page dHsB1 "13 v4 Desktop". Frames 1440x900, theme {mode:"dark"}, fill $v3-bg. Uses the v3 variables
+(design/pencil-v3.txt) plus new: v4-violet/-bg (blocked), v4-green-bg (done), v4-blue-bg (working,
+queued badge, @file chip), v4-overlay, v4-field (composer and input fill).
+
+xAqQX   v4 Agent Workspace (x 0, y 0)        -> previews/v4/01-agent-workspace.png
+QTLNx   v4 Agent Terminal  (x 1520, y 0)     -> previews/v4/02-agent-terminal.png
+M15sMB  v4 Agent Split     (x 3040, y 0)     -> previews/v4/03-agent-split.png
+sdkA1   v4 Board Kanban    (x 0, y 1000)     -> previews/v4/04-board-kanban.png
+V5uOlI  v4 Task Drawer     (x 1520, y 1000)  -> previews/v4/05-task-drawer.png
+
+NOT DRAWN YET (context ran out): Attention inbox, First run / connect, empty Board, Cmd+K palette and
+shortcut sheet. The spec (design/v4-SPEC.md) describes them; draw them at y 2000.
+
+How these frames were built
+- Plain frames, not components (the v3 components are 300-wide rows; v4 rows are two lines).
+- Helper JS kept as strings in the execute globals LIB..LIB8 (functions don't survive between calls;
+  strings do): `eval(LIB+LIB2+...)` at the top of a call. They die with the pen.dev session; rebuild from
+  this list if needed: G.t/fr/ic/pill/btn/kbd/harness/avatar/statusMark, SB(screen,sel) sidebar,
+  HDR agent header, COMPOSER, MSG.divider/user/text/tool/agent, APPROVAL, SEC/CHECKS/FILEROW rail,
+  TERM/PANE terminal, CARD kanban card.
+- Previews are TakeScreenshot "detail" blobs (Export writes on the Mac).
