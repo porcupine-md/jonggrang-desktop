@@ -222,6 +222,40 @@ test("drawer: approve with ⌘⏎", async () => {
   expect(app.shows("id:drawer-approve")).toBe(false);
 });
 
+test("drawer: ⌘⏎ in the comment editor saves the comment and does not approve", async () => {
+  const app = await open(ENTRY, DESKTOP);
+  await app.press("id:open-review");
+  await app.waitFor("id:diff-line-src-api-auth-rs-41");
+  await app.hover("id:diff-line-src-api-auth-rs-41");
+  await app.press("id:diff-comment-src-api-auth-rs-41");
+  await app.type("id:drawer-comment-input", "Keep 2.0");
+  await app.keyboard.press("mod+enter");
+  await app.waitUntil(() => app.texts("id:drawer-pending").includes("1 pending comment"));
+  expect(app.shows("id:drawer-comment-editor")).toBe(false);
+  await new Promise((r) => setTimeout(r, 100));
+  expect(app.texts("id:calls").join("\n")).not.toContain("reviewApprove");
+  expect(app.texts("id:drawer-state")).toContain("Review · product lane");
+});
+
+test("drawer: approve with pending comments sends them to the assignee first", async () => {
+  const app = await open(ENTRY, DESKTOP);
+  await app.press("id:open-review");
+  await app.waitFor("id:diff-line-src-api-auth-rs-41");
+  await app.hover("id:diff-line-src-api-auth-rs-41");
+  await app.press("id:diff-comment-src-api-auth-rs-41");
+  await app.type("id:drawer-comment-input", "Keep 2.0");
+  await app.press("id:drawer-comment-save");
+  // The button says what happens to the pending comments.
+  expect(app.texts("id:drawer-approve").join(" ")).toContain("Send 1 & approve");
+  await app.press("id:drawer-approve");
+  await app.waitUntil(() => app.texts("id:calls").join("\n").includes("reviewApprove"));
+  const calls = app.texts("id:calls").join("\n").split("\n");
+  const sent = calls.findIndex((c) => c.startsWith("agentPrompt") && c.includes("src/api/auth.rs:41: Keep 2.0"));
+  const approved = calls.findIndex((c) => c.startsWith("reviewApprove"));
+  expect(sent).toBeGreaterThanOrEqual(0);
+  expect(sent).toBeLessThan(approved);
+});
+
 test("drawer: failed gate: log with failures highlighted, R retries", async () => {
   const app = await open(ENTRY, DESKTOP);
   await app.press("id:open-failed");

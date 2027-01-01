@@ -244,7 +244,12 @@ export function TaskDrawer(props: TaskDrawerProps) {
     if (!canReview()) return;
     const id = props.id;
     const cs = comments();
+    const a = assignee();
+    // Pending comments are feedback for the assignee: send them first (the task
+    // is done after approval, so nothing else would reach its agent). With no
+    // assignee the button says it discards them (approveLabel).
     void run("approve", async () => {
+      if (cs.length && a) await store.prompt(a, commentsPrompt(id, cs));
       await store.reviewApprove(id, cs.length ? rejectReason(cs) : undefined);
       clearComments(id);
     });
@@ -308,7 +313,16 @@ export function TaskDrawer(props: TaskDrawerProps) {
     if (editing()) editing.set(null);
     else props.onClose();
   });
-  keymap.bind("mod+enter", () => approve());
+  // ⌘⏎ in the comment editor saves the comment; it never approves mid-draft.
+  // "always": the editor's Input has the focus while a draft is open.
+  keymap.bind(
+    "mod+enter",
+    () => {
+      if (editing()) saveComment();
+      else approve();
+    },
+    { when: "always" },
+  );
   keymap.bind("mod+shift+r", () => reject());
   keymap.bind("r", () => retry(), { when: "notEditing" });
   keymap.bind(
@@ -648,6 +662,8 @@ export function TaskDrawer(props: TaskDrawerProps) {
 
   // ---------------------------------------------------------------- footer
   const n = () => comments().length;
+  const approveLabel = () =>
+    !n() ? "Approve" : assignee() ? `Send ${n()} & approve` : `Approve and discard ${n()} comment${n() === 1 ? "" : "s"}`;
   const footer = (
     <View testID="drawer-footer" class="h-14 flex-row items-center gap-2 border-t border-hairline px-5">
       <If when={n()} else={<Label size="sm" tone="faint" class="flex-1">Hover a changed line to comment</Label>}>
@@ -659,7 +675,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
       </If>
       <If when={state().review}>
         <ActionButton testID="drawer-reject" label="Reject with comments" trailing="⇧⌘R" kind="danger" disabled={!n()} busy={busy() === "reject"} onPress={() => reject()} />
-        <ActionButton testID="drawer-approve" label="Approve" trailing="⌘⏎" kind="primary" busy={busy() === "approve"} onPress={() => approve()} />
+        <ActionButton testID="drawer-approve" label={approveLabel()} trailing="⌘⏎" kind="primary" busy={busy() === "approve"} onPress={() => approve()} />
       </If>
     </View>
   );
