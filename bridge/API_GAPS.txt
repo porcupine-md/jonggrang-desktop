@@ -1,7 +1,8 @@
 jg-bridge: gaps in jonggrang-sdk / the operator API for a fully native UI
 ==========================================================================
 
-Status against jonggrang-sdk 0.48.0 (git rev 4a5dd289). Each entry: the
+Status against jonggrang-sdk 0.49.0 (git rev e9ebc36b; items 1-30 were
+checked against 0.48.0). Each entry: the
 gap, then CLOSED (by which 0.48 API, and the bridge call) or OPEN (what the
 bridge does meanwhile, what would close it). Hosts still on 0.47 get the
 old behaviour: the bridge degrades per feature (`is_unsupported`, the
@@ -100,8 +101,8 @@ NSH (not jonggrang)
 23. No QR scanner widget in NSH 0.12. OPEN (NSH side).
 
 REAL HOST
-24. task_list answers an empty list with "no tasks". OPEN until checked
-    on a 0.48 host: Remote::task_list still maps the text to [].
+24. task_list answers an empty list with "no tasks". OPEN, still so on a
+    0.49 host: Remote::task_list maps the text to []. Closing it: `[]`.
 25. Serial operator stream. CLOSED for 0.48 hosts by push (no long-poll
     on the main stream). 0.47 hosts: events_wait still goes to a second,
     lazily opened stream.
@@ -135,3 +136,49 @@ STDIO (ssh / local, `jonggrang mcp --operator`)
     Closing it: a `jonggrang machine install <target>` (or an `--install`
     flag on `mcp --operator` over ssh), or an SDK function that copies and
     checks the binary over an ssh target.
+
+V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
+31. No agent_transcript: structured turns from the harness session log
+    (Claude Code JSONL, pi/Codex sessions). OPEN. Bridge:
+    parse_transcript(scrollback, harness) turns pane_read text into items
+    (user, assistant, tool with ⎿ result lines and +/- / exit counts,
+    activity summaries, status), Item::Raw where a block does not parse.
+    pi draws user prompts only with a background colour, so in plain text
+    they read as assistant text. Closing it: `agent_transcript {agent,
+    since?}` returning the harness's turns as JSON.
+32. No needs-input state (agent waits for the user, with the prompt and
+    options). OPEN. Bridge: detect_needs_input(screen, harness) reads
+    pane_read {screen: true} for the Claude Code permission box, numbered
+    choices, (y/n) and a trailing question when idle; the app calls it
+    after pane.output goes quiet. Host confirms still come from
+    pending_confirms / host.confirm_*. Closing it: an agent field
+    (`needs_input: {kind, text, options}`) in team_status / pane_list and
+    an event when it changes.
+33. No prompt queue (hold a prompt until the agent is idle; list, edit,
+    cancel). OPEN. The app keeps the queue in memory per agent and sends
+    it with agent_prompt when the agent goes idle (lost when the app
+    quits). Closing it: prompt_queue_{add,list,cancel} on the host.
+34. No harness sign-in status (agent logins): no host API reports
+    whether claude / codex / pi etc. are installed or signed in on the
+    host, and the operator API cannot run `<harness> --version` (or
+    `<harness> auth status`) there. OPEN. App: the first-run checklist
+    (app/src/screens/firstrun/model.ts) lists the team's harnesses as
+    "sign-in unknown", counts that as ok, and shows the login command as a
+    hint. Closing it: a host_info field (or a `harness_status` call) giving
+    per-harness {installed, version, logged_in}.
+35. No lease-request calls: the operator API cannot list open lease
+    requests or release / keep a lease (agents have lease_request /
+    lease_release, the operator has nothing). OPEN. The app shows the
+    leases from ledger deltas only. Closing it: `lease_requests` and
+    `lease_release {task, glob}` / `lease_keep` operator tools.
+36. task_get has no gate output and no commit field. PARTLY CLOSED: 0.49
+    gate_log {task, max_bytes} (Remote::gate_log -> GateLog {task, path,
+    bytes, truncated, text}) gives the end of the newest gate log; a task
+    whose gate ran elsewhere (or never) answers "no gate log for task …"
+    as an error. The commit is only in review_list's approvals (`commit`)
+    and in the board-update text; a done task's task_get `note` may hold
+    it but is not defined to. Closing it: `commit` and `gate: {passed,
+    at, summary}` on task_get.
+37. Host confirms can only be answered on the host (candi), by design.
+    The app shows pending_confirms / host.confirm_* as waiting, with no
+    buttons. OPEN (by design; listed so the UI does not look for a call).

@@ -18,6 +18,9 @@
 //! - 0.48 tools ([`Remote::pane_stream`], [`Remote::layout_get`],
 //!   files/git, [`Remote::host_info`] …): hosts before 0.48 refuse them
 //!   ([`is_unsupported`]); hide the feature then.
+//! - [`detect_needs_input`] / [`parse_transcript`]: pure parsers over a
+//!   pane's text for the needs-input state and the Conversation view, until
+//!   the operator API has them.
 //! - [`Remote::pending_confirms`]: host confirms already waiting when the
 //!   client connects (from `events_history`), to seed the live
 //!   `host.confirm_*` events.
@@ -50,6 +53,7 @@ mod confirms;
 mod conn;
 mod events;
 mod remote;
+mod screen;
 mod stdio;
 mod tools;
 mod transport;
@@ -66,10 +70,13 @@ pub use events::{
 pub use tools::{
     is_unsupported, is_valid_key, program_status, FileEntry, FileList, GitBranch, GitBranches,
     GitChange, GitCommit, GitDiff, GitDiffFile, GitHunk, GitLog, GitStatus, GrepMatch, GrepResult,
-    HostInfo, PaneRead, KEY_MODIFIERS, KEY_NAMES,
+    GateLog, HostInfo, PaneRead, KEY_ALIASES, KEY_MODIFIERS, KEY_MODIFIER_ALIASES, KEY_NAMES,
 };
 pub use confirms::{pending_confirms, PendingConfirm, CONFIRM_HISTORY, CONFIRM_KINDS};
 pub use remote::{Remote, Snapshot};
+pub use screen::{
+    detect_needs_input, parse_transcript, Harness, InputOption, Item, NeedsInput, NeedsInputKind,
+};
 pub use stdio::{
     check_session, classify_exit, find_jonggrang, parse_saved_ssh, saved_ssh_machines, shell_quote,
     ssh_remote_command, stdio_code, SavedSshMachine, SshTarget, StdioCommand, StdioConnector, StdioTransport, SSH_REMOTE_COMMAND, STDIO_CODES,

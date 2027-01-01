@@ -80,17 +80,68 @@ Candi session, like `jonggrang attach --remote <target> -s S`:
 `jonggrang-sdk` comes from git, pinned to a public rev:
 
 ```toml
-jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "625211c56950bf5e39168df143ed86881796b58f" } # v0.47.0
+jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "e9ebc36be7431e2ff7448c16bbaf8022d20ff2f1" } # v0.49.0
 ```
 
-The same rev is used by `spikes/mobile-sdk/Cargo.toml`. To bump it, change
-`rev` in both, then refresh the lockfiles:
+`spikes/mobile-sdk/Cargo.toml` should use the same rev (it still names the
+0.48 rev `4a5dd289` until a task that leases it bumps it). To bump it,
+change `rev` in both, then refresh the lockfiles:
 
 ```sh
 cargo update -p jonggrang-sdk --manifest-path bridge/Cargo.toml
 (cd app/ext/jonggrang-native && cargo update -p jonggrang-sdk)
 (cd spikes/mobile-sdk && cargo update -p jonggrang-sdk)
 ```
+
+## Operator tools (0.49: 85)
+
+`jonggrang mcp --operator` on a 0.49 host lists 85 tools. New since 0.48:
+`peer_log`, `link_list` and `link_send` (peer addresses only), and an
+optional `project` on `peer_list`. The bridge wraps `gate_log`
+(`Remote::gate_log`, new to the bridge in 0.49). Every other tool works
+through `Remote::call(name, args)` over any transport; these have no
+typed wrapper yet:
+
+`project_open`, `project_clone`, `project_new`, `team_up`, `team_down`,
+`session_move`, `task_revert`, `task_import`, `team_get`, `team_set`,
+`board_hide`, `board_show`, `compact`, `branch`, `workspace_close`,
+`tab_create`, `pane_split`, `pane_close`, `notify`, `notifications`,
+`peer_list`, `peer_log`, `link_list`, `link_send`, `peer_status`,
+`tunnel_status`, `tunnel_devices`, `autostart_status`, `disk_status`,
+`settings_get` (`report`, `pane_zoom`, `pane_focus`, `tab_focus`,
+`workspace_focus` and `layout_apply` are wrapped in the native module).
+
+The v4 desktop (design/v4-SPEC.md §5) uses: `agent_prompt`, `pane_send`,
+`pane_keys` (`is_valid_key` takes the host's aliases and any case, so
+`Escape` and `1`/`2`/`3` pass), `pane_read {screen}`, `review_list` /
+`review_approve` / `review_reject {reason}`, `task_retry`, `task_cancel`,
+`task_get` (deps, accept; gate output via `gate_log`), `diff` /
+`git_diff` (paged), `git_status`, `memory_search`, `pending_confirms`,
+`mark_seen`. What the API lacks is API_GAPS.txt items 31-37.
+
+## Terminal parsers (`screen.rs`)
+
+Until the host has `agent_transcript` and a needs-input state, two pure
+functions read a pane's plain text (exported by the native module as
+`detectNeedsInput` / `parseTranscript`, JSON out):
+
+- `detect_needs_input(screen, harness) -> Option<NeedsInput>`: the Claude
+  Code permission box (title, command, reason, options `1`/`2`/`3`),
+  numbered choices under a question, `(y/n)` prompts, and a question
+  ending the last message while the agent is idle (no spinner, Claude's
+  empty input box). Answer with `pane_keys [key]`; Stop is `pane_keys
+  ["esc"]`.
+- `parse_transcript(scrollback, harness) -> Vec<Item>`: `user`,
+  `assistant`, `tool` (Claude `● Name(target)` + `⎿` lines; pi `$ cmd`,
+  `write path`, `✓ tool {…}`; lines / added / removed / exit code),
+  `activity` (Claude's collapsed `Read 1 file, ran 6 shell commands`),
+  `status` (model, tokens, context, elapsed, working) and `raw`.
+
+Fixtures are in `tests/fixtures/screens/` (see its README.txt: real
+sanitized captures plus `*.synthetic.*` samples for prompts no live agent
+showed). `cargo run --example screen_probe -- <harness> <file>...` runs
+both over captured text (`RAW=1` lists the raw items). Capture with the
+operator's `pane_read` only: never type into an agent's pane.
 
 ## Local SDK override
 

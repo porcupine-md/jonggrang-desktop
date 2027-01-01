@@ -6,7 +6,7 @@
 //! handle the error per call.
 
 use jonggrang_sdk::api::{
-    DiffAgainst, FilesListArgs, GitBranchSwitchArgs, GitBranchesArgs, GitCommitArgs, GitDiffArgs,
+    DiffAgainst, FilesListArgs, GateLogArgs, GitBranchSwitchArgs, GitBranchesArgs, GitCommitArgs, GitDiffArgs,
     GitLogArgs, GitStageArgs, GitStatusArgs, GitUnstageArgs, GrepArgs, HostInfoArgs, LayoutGetArgs,
     LayoutInfo, MarkSeenArgs, PaneInfo, PaneReadArgs, ReviewListArgs, ReviewQueue,
     SessionCreateArgs, SessionKillArgs, SessionRenameArgs, SplitResizeArgs, TabMoveArgs,
@@ -41,25 +41,56 @@ pub const KEY_NAMES: &[&str] = &[
     "colon", "percent", "ampersand", "backtick",
 ];
 
+/// Aliases of [`KEY_NAMES`] the host also takes (`key_names` aliases):
+/// `Escape` is `esc`, `return` is `enter` ...
+pub const KEY_ALIASES: &[(&str, &str)] = &[
+    ("return", "enter"),
+    ("escape", "esc"),
+    ("bs", "backspace"),
+    ("double-quote", "double_quote"),
+];
+
 /// The modifiers of a `pane_keys` key, joined with `+` before it (`ctrl+c`).
 pub const KEY_MODIFIERS: &[&str] = &["ctrl", "shift", "alt", "cmd", "hyper"];
 
-/// Whether `key` is a key name `pane_keys` accepts (modifiers, then a named
-/// key, a function key or one character).
+/// Aliases of [`KEY_MODIFIERS`] (`control+c` is `ctrl+c`).
+pub const KEY_MODIFIER_ALIASES: &[(&str, &str)] = &[
+    ("control", "ctrl"),
+    ("option", "alt"),
+    ("meta", "alt"),
+    ("command", "cmd"),
+    ("super", "cmd"),
+];
+
+/// Whether `key` is a key name `pane_keys` accepts: modifiers, then a named
+/// key, a function key or one character. Names and aliases are
+/// case-insensitive (`Escape`, `Ctrl+C`), as on the host; `C-c` is `ctrl+c`.
 pub fn is_valid_key(key: &str) -> bool {
-    let mut parts: Vec<&str> = key.split('+').collect();
+    // One character is always a key (`A` is shift+a, `+` is plus).
+    if key.chars().count() == 1 {
+        return true;
+    }
+    let low = key.to_ascii_lowercase();
+    if let Some(c) = low.strip_prefix("c-") {
+        return c.chars().count() == 1;
+    }
+    let mut parts: Vec<&str> = low.split('+').collect();
     // `ctrl++` would be ambiguous: `plus` names it.
     let Some(base) = parts.pop().filter(|b| !b.is_empty()) else {
         return false;
     };
-    if !parts.iter().all(|m| KEY_MODIFIERS.contains(m)) {
+    let modifier = |m: &&str| KEY_MODIFIERS.contains(m) || KEY_MODIFIER_ALIASES.iter().any(|(a, _)| a == m);
+    if !parts.iter().all(modifier) {
         return false;
     }
     let fkey = base
         .strip_prefix('f')
         .and_then(|n| n.parse::<u8>().ok())
         .is_some_and(|n| (1..=12).contains(&n));
-    KEY_NAMES.contains(&base) || fkey || base.chars().count() == 1
+    KEY_NAMES.contains(&base)
+        || KEY_ALIASES.iter().any(|(a, _)| *a == base)
+        || fkey
+        || key.rsplit('+').next().is_some_and(|b| b.chars().count() == 1)
 }
 
 /// `host_info`.
@@ -84,6 +115,26 @@ pub struct HostInfo {
     /// The other paired devices (control and full mode).
     #[serde(default)]
     pub paired_devices: Vec<String>,
+}
+
+/// `gate_log`: the end of a task's newest gate log (0.49). A task whose
+/// gate never ran answers `no gate log for task …` as an error.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GateLog {
+    #[serde(default)]
+    pub task: String,
+    /// The log file on the host.
+    #[serde(default)]
+    pub path: String,
+    /// The log's full size.
+    #[serde(default)]
+    pub bytes: u64,
+    /// Only the end is in `text` (cut at a line start).
+    #[serde(default)]
+    pub truncated: bool,
+    /// The log text, secrets redacted.
+    #[serde(default)]
+    pub text: String,
 }
 
 /// One entry of `files_list`.
@@ -520,6 +571,14 @@ impl Remote {
     /// `review_list`: approvals with their lanes and reviewers.
     pub async fn review_list(&self) -> Result<ReviewQueue> {
         self.run(ReviewListArgs::new()).await
+    }
+
+    /// `gate_log` (0.49): the end of `task`'s newest gate log; `max_bytes`
+    /// defaults to 64 KiB on the host (at most 512 KiB).
+    pub async fn gate_log(&self, task: &str, max_bytes: Option<u64>) -> Result<GateLog> {
+        let mut a = GateLogArgs::new(task);
+        a.max_bytes = max_bytes;
+        self.run_json(a).await
     }
 
     /// `host_info`: host name, jonggrang version, OS, uptime, paired devices.

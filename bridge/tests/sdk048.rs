@@ -201,7 +201,11 @@ fn key_names() {
     for k in ["enter", "ctrl+c", "shift+tab", "f5", "ctrl+alt+x", "a", "plus"] {
         assert!(is_valid_key(k), "{k}");
     }
-    for k in ["", "ctrl+", "f13", "meta+x", "return"] {
+    // `meta+x` and `return` are host aliases (alt+x, enter) since 0.49's check.
+    for k in ["meta+x", "return"] {
+        assert!(is_valid_key(k), "{k}");
+    }
+    for k in ["", "ctrl+", "f13", "home"] {
         assert!(!is_valid_key(k), "{k}");
     }
 }

@@ -718,12 +718,17 @@ impl Jg {
         .await
     }
 
-    /// The key names `pane_keys` accepts: JSON `{names, modifiers}`.
+    /// The key names `pane_keys` accepts: JSON `{names, modifiers, aliases:[[alias, name]]}`.
     pub fn key_names() -> String {
-        json!({"names": jg_bridge::KEY_NAMES, "modifiers": jg_bridge::KEY_MODIFIERS}).to_string()
+        json!({
+            "names": jg_bridge::KEY_NAMES,
+            "modifiers": jg_bridge::KEY_MODIFIERS,
+            "aliases": jg_bridge::KEY_ALIASES.iter().map(|(a, k)| json!([a, k])).collect::<Vec<_>>(),
+        })
+        .to_string()
     }
 
-    /// Whether `pane_keys` accepts `key` (`ctrl+c`, `f5`, `x`).
+    /// Whether `pane_keys` accepts `key` (`ctrl+c`, `f5`, `x`, `Escape`; case-insensitive).
     pub fn is_valid_key(key: String) -> bool {
         jg_bridge::is_valid_key(&key)
     }
@@ -868,6 +873,31 @@ impl Jg {
     /// secs, at_ms}]`. A host before 0.48 rejects with `unsupported: …`.
     pub async fn pending_confirms() -> Result<String, String> {
         tool_call(move |r| async move { r.pending_confirms().await }).await
+    }
+
+    /// `gate_log` (0.49): the end of a task's newest gate log, JSON `{task,
+    /// path, bytes, truncated, text}`. Rejects with `no gate log for task …`
+    /// when its gate never ran, `unsupported: …` before 0.49.
+    pub async fn gate_log(task: String, max_bytes: Option<u64>) -> Result<String, String> {
+        tool_call(move |r| async move { r.gate_log(&task, max_bytes).await }).await
+    }
+
+    /// Parses a pane's screen text (`paneRead(pane, null, true)`) for an
+    /// agent waiting on the user (`harness`: `claude`, `pi`, ...). JSON
+    /// `null`, or `{kind: permission|question|yes_no, title, question,
+    /// command, reason, options:[{key, label, selected}], raw_box}`; answer
+    /// with `paneKeys(pane, [key])`. Pure, no host call.
+    pub fn detect_needs_input(screen: String, harness: String) -> String {
+        json!(jg_bridge::detect_needs_input(&screen, &harness)).to_string()
+    }
+
+    /// Parses a pane's scrollback (`paneRead(pane, lines)`) into transcript
+    /// items: JSON `[{type: user|assistant|tool|activity|status|raw, ...}]`
+    /// (tool: `name, target, output, lines, added, removed, exit_code, ok,
+    /// elapsed`; status: `text, model, tokens, context, elapsed, working`).
+    /// Pure, no host call.
+    pub fn parse_transcript(scrollback: String, harness: String) -> String {
+        json!(jg_bridge::parse_transcript(&scrollback, &harness)).to_string()
     }
 
     /// `session_create`.

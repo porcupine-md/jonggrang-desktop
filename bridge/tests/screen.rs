@@ -1,0 +1,208 @@
+//! detect_needs_input / parse_transcript over the captures in
+//! tests/fixtures/screens (real, sanitized) and the *.synthetic.* samples.
+
+use jg_bridge::{detect_needs_input, is_valid_key, parse_transcript, Item, NeedsInputKind};
+
+fn fixture(name: &str) -> String {
+    let p = format!("{}/tests/fixtures/screens/{name}", env!("CARGO_MANIFEST_DIR"));
+    std::fs::read_to_string(&p).unwrap_or_else(|e| panic!("{p}: {e}"))
+}
+
+#[test]
+fn permission_box_bash() {
+    let n = detect_needs_input(&fixture("claude-permission-bash.synthetic.screen.txt"), "claude")
+        .expect("permission box");
+    assert_eq!(n.kind, NeedsInputKind::Permission);
+    assert_eq!(n.title, "Bash command");
+    assert_eq!(n.question, "Do you want to proceed?");
+    assert_eq!(n.command.as_deref(), Some("rm -rf target/ node_modules/.cache"));
+    assert_eq!(
+        n.reason.as_deref(),
+        Some("Clear the stale build cache before re-running the session tests")
+    );
+    let keys: Vec<&str> = n.options.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys, ["1", "2", "3"]);
+    assert_eq!(n.options[0].label, "Yes");
+    assert!(n.options[0].selected);
+    assert!(n.options[2].label.starts_with("No, and tell Claude"));
+    assert!(n.raw_box.starts_with("Bash command"));
+    assert!(n.raw_box.ends_with("(esc)"));
+    // Every key is one pane_keys takes.
+    assert!(n.options.iter().all(|o| is_valid_key(&o.key)));
+}
+
+#[test]
+fn permission_box_nested_borders() {
+    let n = detect_needs_input(
+        &fixture("claude-permission-edit-boxed.synthetic.screen.txt"),
+        "claude",
+    )
+    .expect("edit box");
+    assert_eq!(n.kind, NeedsInputKind::Permission);
+    assert_eq!(n.title, "Edit file");
+    assert_eq!(n.command.as_deref(), Some("src/session/store.ts"));
+    assert_eq!(n.reason, None);
+    assert_eq!(n.question, "Do you want to make this edit to store.ts?");
+    assert_eq!(n.options.len(), 3);
+    assert!(n.options[1].label.starts_with("Yes, allow all edits"));
+}
+
+#[test]
+fn yes_no_prompt() {
+    let n = detect_needs_input(&fixture("pi-yes-no.synthetic.screen.txt"), "pi").expect("y/n");
+    assert_eq!(n.kind, NeedsInputKind::YesNo);
+    assert_eq!(n.question, "Continue? (y/n)");
+    assert_eq!(n.command.as_deref(), Some("make clean-all"));
+    let keys: Vec<&str> = n.options.iter().map(|o| o.key.as_str()).collect();
+    assert_eq!(keys, ["y", "n"]);
+
+    let n = detect_needs_input("Allow Bash(rm -rf target/)? (y/n)\n", "other").unwrap();
+    assert_eq!(n.command.as_deref(), Some("rm -rf target/"));
+}
+
+#[test]
+fn trailing_question_when_idle() {
+    let n = detect_needs_input(&fixture("claude-question.synthetic.screen.txt"), "claude")
+        .expect("question");
+    assert_eq!(n.kind, NeedsInputKind::Question);
+    assert!(n.options.is_empty());
+    assert_eq!(
+        n.question,
+        "Should I mock the API in the test, or do you want me to fix the demo account on the server?"
+    );
+    assert!(n.raw_box.starts_with("The form test still fails"));
+
+    let pi = " I checked both configs.\n Which one should the gate use?\n────\n────\n~/app (main)\n↑6.0k ↓225 $0.03 (sub) 3.1%/500k (auto)\n";
+    let n = detect_needs_input(pi, "pi").expect("pi question");
+    assert_eq!(n.question, "Which one should the gate use?");
+}
+
+#[test]
+fn nothing_on_real_screens() {
+    // Real captures: working, idle without a question.
+    for (f, h) in [
+        ("claude-working.screen.txt", "claude"),
+        ("claude-idle.scroll.txt", "claude"),
+        ("pi-working.screen.txt", "pi"),
+        ("pi-idle.scroll.txt", "pi"),
+    ] {
+        assert_eq!(detect_needs_input(&fixture(f), h), None, "{f}");
+    }
+}
+
+#[test]
+fn question_ignored_while_working() {
+    let s = "● Should I keep going?\n\n· Pondering… (3s · ↓ 1k tokens)\n────\n❯\n────\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt\n";
+    assert_eq!(detect_needs_input(s, "claude"), None);
+    // A numbered list in a finished reply is not a choice box.
+    let s = "● Which of these?\n  1. One\n  2. Two\n\n✻ Worked for 2s\n────\n❯\n────\n";
+    assert_eq!(detect_needs_input(s, "claude"), None);
+}
+
+#[test]
+fn claude_transcript_working() {
+    let items = parse_transcript(&fixture("claude-working.screen.txt"), "claude");
+    assert!(matches!(&items[0], Item::Status { model: Some(m), .. } if m == "Opus 5.5"));
+    assert!(matches!(&items[1], Item::User { text } if text.starts_with("You are worker-2")));
+    assert!(matches!(&items[2], Item::Activity { text } if text.starts_with("Listed 2 directories")));
+    assert!(matches!(&items[3], Item::Assistant { text } if text.starts_with("Claimed v4-first-run")));
+    let activities = items.iter().filter(|i| matches!(i, Item::Activity { .. })).count();
+    assert!(activities >= 4, "{items:#?}");
+    let last = items.last().unwrap();
+    assert!(
+        matches!(last, Item::Status { working: true, tokens: Some(t), elapsed: Some(e), .. }
+            if t == "↓ 8.0k tokens" && e == "1m 43s"),
+        "{last:?}"
+    );
+}
+
+#[test]
+fn claude_transcript_idle_lead() {
+    let items = parse_transcript(&fixture("claude-idle.scroll.txt"), "claude");
+    let users = items.iter().filter(|i| matches!(i, Item::User { .. })).count();
+    let turns = items
+        .iter()
+        .filter(|i| matches!(i, Item::Status { working: false, elapsed: Some(_), .. }))
+        .count();
+    assert!(users >= 8, "{items:#?}");
+    assert!(turns >= 8);
+    // A [Link] prompt keeps its continuation lines.
+    assert!(items.iter().any(
+        |i| matches!(i, Item::User { text } if text.starts_with("[Link: 1 message(s) received]") && text.contains("From \"jonggrang\":"))
+    ));
+    // A multi-line reply is one item.
+    assert!(items.iter().any(
+        |i| matches!(i, Item::Assistant { text } if text.contains("- Ctrl-N / Ctrl-P") && text.contains("Alt-1..9"))
+    ));
+    // ※ recap lines fall back to Raw.
+    assert!(items.iter().any(|i| matches!(i, Item::Raw { text } if text.starts_with("※ recap"))));
+}
+
+#[test]
+fn claude_transcript_tools() {
+    let items = parse_transcript(&fixture("claude-question.synthetic.screen.txt"), "claude");
+    let tools: Vec<&Item> = items.iter().filter(|i| matches!(i, Item::Tool { .. })).collect();
+    assert_eq!(tools.len(), 3, "{items:#?}");
+    assert!(matches!(tools[0], Item::Tool { name, target: Some(t), lines: Some(120), .. }
+        if name == "Read" && t == "src/login/index.tsx"));
+    assert!(matches!(tools[1], Item::Tool { name, exit_code: Some(1), output, .. }
+        if name == "Bash" && output.len() == 3));
+    assert!(matches!(tools[2], Item::Tool { added: Some(4), removed: Some(2), .. }));
+
+    let items = parse_transcript(&fixture("claude-permission-bash.synthetic.screen.txt"), "claude");
+    assert!(items.iter().any(|i| matches!(i, Item::Tool { name, target: None, output, .. }
+        if name == "jonggrang - task_next (MCP)" && output.len() == 2)));
+}
+
+#[test]
+fn pi_transcript() {
+    let items = parse_transcript(&fixture("pi-working.screen.txt"), "pi");
+    let bash: Vec<&Item> = items
+        .iter()
+        .filter(|i| matches!(i, Item::Tool { name, .. } if name == "bash"))
+        .collect();
+    assert!(bash.len() >= 2, "{items:#?}");
+    assert!(bash.iter().any(|i| matches!(i, Item::Tool { elapsed: Some(e), .. } if e == "8m 10s")));
+    assert!(items.iter().any(|i| matches!(i, Item::Tool { name, target: Some(_), .. } if name == "write")));
+    assert!(items.iter().any(|i| matches!(i, Item::Tool { name, .. } if name == "jg_link_inbox")));
+    assert!(items.iter().any(|i| matches!(i, Item::Assistant { text } if text.starts_with("The issue persists"))));
+    assert!(items.iter().any(|i| matches!(i, Item::Status { working: true, .. })));
+    assert!(matches!(items.last().unwrap(), Item::Status { context: Some(c), tokens: Some(t), .. }
+        if c == "42.6%/500k" && t == "↑2.5M ↓106k"));
+
+    let items = parse_transcript(&fixture("pi-idle.scroll.txt"), "pi");
+    assert!(items.iter().any(|i| matches!(i, Item::Tool { name, ok: Some(true), target: Some(a), .. }
+        if name == "jg_task_next" && a == "{}")));
+    assert!(items.iter().any(|i| matches!(i, Item::Tool { name, .. } if name == "codemode")));
+    assert!(!items.iter().any(|i| matches!(i, Item::Raw { text } if text.contains("~/llm-research"))));
+}
+
+#[test]
+fn unknown_harness() {
+    let items = parse_transcript("hello\nworld\n\nsecond", "codex");
+    assert_eq!(
+        items,
+        vec![Item::Raw { text: "hello\nworld".into() }, Item::Raw { text: "second".into() }]
+    );
+    let items = parse_transcript("● Bash(ls)\n  ⎿  a.txt\n", "");
+    assert!(matches!(&items[0], Item::Tool { name, .. } if name == "Bash"));
+}
+
+#[test]
+fn item_json_shape() {
+    let v = serde_json::to_value(Item::Activity { text: "Called jonggrang".into() }).unwrap();
+    assert_eq!(v, serde_json::json!({"type": "activity", "text": "Called jonggrang"}));
+    let n = detect_needs_input("Proceed? (y/n)", "pi").unwrap();
+    let v = serde_json::to_value(&n).unwrap();
+    assert_eq!(v["kind"], "yes_no");
+}
+
+#[test]
+fn key_aliases() {
+    for k in ["1", "2", "3", "Escape", "esc", "Enter", "return", "ctrl+c", "Ctrl+C", "control+c", "C-c", "shift+tab", "f12", "y"] {
+        assert!(is_valid_key(k), "{k}");
+    }
+    for k in ["home", "ctrl+", "f13", "hyperx+a", "pagedown"] {
+        assert!(!is_valid_key(k), "{k}");
+    }
+}

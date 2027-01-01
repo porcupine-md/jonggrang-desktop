@@ -1,0 +1,30 @@
+ write ~/llm-research/smallcoder-id/runs/rlvr4/GPU_WAIT.md
+ # GPU wait
+ 2027-01-01 11:26 WIB. l4 still offline. No training.
+ $ sleep 480
+ echo "--- $(date -Is) ---"
+ tailscale status | rg 'l4' || true
+ ssh -o BatchMode=yes -o ConnectTimeout=10 l4 'echo SSH_OK; hostname; nvidia-smi -L' && echo UP || echo DOWN (timeout 520s)
+ --- 2027-01-01T11:34:26+07:00 ---
+ 100.64.0.2      l4            tagged-devices           linux  active; relay "sin"; offline, last seen 3h ago, tx 139668 rx 0
+ ssh: connect to host 100.64.0.2 port 22: Connection timed out
+ DOWN
+ Took 8m 10s
+ jg_link_inbox
+ {
+   "batch": null,
+   "remaining": 0
+ }
+ The issue persists. I will continue and keep the loop.
+ write ~/llm-research/smallcoder-id/runs/rlvr4/GPU_WAIT.md
+ # GPU wait
+ 2027-01-01 11:34 WIB. l4 still offline (~4 h). No training.
+ $ sleep 480
+ echo "--- $(date -Is) ---"
+ tailscale status | rg 'l4' || true
+ ssh -o BatchMode=yes -o ConnectTimeout=10 l4 'echo SSH_OK; hostname; nvidia-smi -L' && echo UP || echo DOWN (timeout 520s)
+ Elapsed 3m 48s
+── ⠏ Working ───────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+~/llm-research (main)
+↑2.5M ↓106k R26M CH99.9% $23.437 (sub) 42.6%/500k (auto)                                                                                                             (xai) grok-4.7 • medium
