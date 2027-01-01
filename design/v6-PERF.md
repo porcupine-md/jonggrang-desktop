@@ -93,6 +93,11 @@ every command, agent and task entry, matches them again, and renders the whole l
 
 **Expected:** the 3–8 s freezes go away. Opening takes <100 ms.
 
+**Done (perf-palette):** `all` is a `computed` over an `untracked` snapshot that a 1 s tick refreshes; `shown` is a
+`computed` capped at `MAX_ROWS` (50) plus a disabled "N more" row. Both use `sameRows` as `equals`, so a refresh
+that changes nothing keeps the list. `V3Palette` memoises `items`/`byId`, and nsh `Command` keys its virtualized rows
+by id. Not measured yet on a real 90-task host.
+
 ### C2. Every host event waits up to 600 ms in `events_wait`. Needs 0.52 (push), part fixable now
 The stdio `events_wait` answers about every 575 ms however early the event came. **Now:** nothing the app can do on
 the host. Make sure no UI reaction adds more waiting on top:

@@ -4,10 +4,13 @@
 // the first result is selected. Prefixes `>` `@` `#` (and `/`) scope the groups.
 // ⏎ runs the selection, ⌘⏎ opens it in a split. Contextual commands (Approve
 // <task> while its review waits for the user) come first (entries.ts).
-import { keymap as keys, signal, View } from "nsh";
+// Performance (design/v6-PERF.md C1): the entries are a snapshot taken on open
+// and refreshed at most once a second, not rebuilt on every store change; the
+// list renders at most MAX_ROWS rows, and keeps its rows when nothing changed.
+import { cleanup, computed, keymap as keys, signal, untracked, View } from "nsh";
 import { Label } from "../../ui";
 import type { OpenMode } from "../types";
-import { entryId, paletteEntries, visibleEntries, type EntryContext } from "./entries";
+import { capRows, entryId, paletteEntries, sameRows, visibleEntries, type EntryContext, type PaletteEntry } from "./entries";
 import { keyOf } from "./keymap";
 import { KeyHint, V3Palette } from "./Palette";
 
@@ -17,12 +20,26 @@ export interface GoToAnythingProps extends EntryContext {
   onClose: () => void;
 }
 
+/** How often the open palette takes a new snapshot of the board. */
+export const REFRESH_MS = 1000;
+
 export function GoToAnything(props: GoToAnythingProps) {
   const query = signal(props.initialQuery ?? "");
   /** The row ⌘⏎ opens in a split. */
   const highlighted = signal<string | null>(null);
-  const all = () => paletteEntries(props);
-  const shown = () => visibleEntries(all(), query(), props.controller.recent());
+  /** Ticks once a second while open: the only thing that rebuilds the entries. */
+  const tick = signal(0);
+  const timer = setInterval(() => tick.update((n) => n + 1), REFRESH_MS);
+  cleanup(() => clearInterval(timer));
+  // Untracked: the store's changes (views ~9/s, task.added, team_status) must not rebuild every entry.
+  const all = computed<PaletteEntry[]>(
+    () => {
+      tick();
+      return untracked(() => paletteEntries(props));
+    },
+    { equals: sameRows },
+  );
+  const shown = computed<PaletteEntry[]>(() => capRows(visibleEntries(all(), query(), props.controller.recent())), { equals: sameRows });
   const phone = () => props.shell.layout() === "mobile";
   const desktop = () => props.shell.layout() === "desktop";
 

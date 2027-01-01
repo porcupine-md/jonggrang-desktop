@@ -351,3 +351,44 @@ export function visibleEntries(all: PaletteEntry[], query: string, recent: strin
 
 /** The entry id without the Recent marker. */
 export const entryId = (id: string) => (id.startsWith(RECENT) ? id.slice(RECENT.length) : id);
+
+/** Rows the palette renders at most (design/v6-PERF.md C1); the rest show as one "N more" row. */
+export const MAX_ROWS = 50;
+export const MORE_ID = "more|";
+
+/**
+ * `rows` cut to `max`, with a disabled "N more" row at the end that tells the user to type to
+ * narrow them. Choosing it does nothing (its id is in no entry list).
+ */
+export function capRows(rows: PaletteEntry[], max = MAX_ROWS): PaletteEntry[] {
+  if (rows.length <= max) return rows;
+  const rest = rows.length - max;
+  const last = rows[max - 1];
+  return [
+    ...rows.slice(0, max),
+    {
+      id: MORE_ID,
+      label: `${rest} more`,
+      hint: "keep typing to narrow",
+      section: last.section,
+      disabled: true,
+      run: () => {},
+    },
+  ];
+}
+
+/** What a row draws, as a string: two lists with the same keys draw the same rows. */
+function rowKey(e: PaletteRow): string {
+  return JSON.stringify([e.id, e.label, e.section, e.hint, e.code, e.disabled, e.pill, e.status, e.shortcut, e.mark, e.destructive, e.keywords]);
+}
+
+/**
+ * Whether two row lists draw the same (ignores `run`): the palette keeps the old list (and the
+ * native list its rows) when a refresh changed nothing it shows.
+ */
+export function sameRows(a: readonly PaletteRow[], b: readonly PaletteRow[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i] && rowKey(a[i]) !== rowKey(b[i])) return false;
+  return true;
+}

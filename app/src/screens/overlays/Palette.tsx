@@ -4,7 +4,7 @@
 // faint sentence-case section labels, shortcuts as mono keycaps, and marks drawn
 // from the entry (HarnessIcon, LetterAvatar, StatusIndicator), never glyphs.
 // ui's CommandPalette stays the v2 mono one for screens not yet on v3.
-import { Text, View, type JSX } from "nsh";
+import { computed, Text, View, type JSX } from "nsh";
 import { Command, type CommandItem, type CommandRef } from "nsh/base";
 import { HarnessIcon, Icon, type IconName, Label, LetterAvatar, StatusIndicator, V3_RADIUS, type V3Tone } from "../../ui";
 import type { PaletteMark, PaletteRow, PillTone } from "./entries";
@@ -103,9 +103,12 @@ export function V3Palette(props: V3PaletteProps) {
     const id = firstId();
     if (cmd && id) cmd.highlight(id);
   });
-  const byId = () => new Map(props.items.map((i) => [i.id, i]));
-  const items = (): CommandItem[] =>
-    props.items.map((i) => ({ id: i.id, label: i.label, group: i.section, keywords: i.keywords, disabled: i.disabled }));
+  // Memoised on `props.items` (design/v6-PERF.md C1): the rows look themselves up by id
+  // in one map instead of each row rebuilding it; the native list keys its rows by id.
+  const byId = computed(() => new Map(props.items.map((i) => [i.id, i])));
+  const items = computed((): CommandItem[] =>
+    props.items.map((i) => ({ id: i.id, label: i.label, group: i.section, keywords: i.keywords, disabled: i.disabled })),
+  );
   return (
     <View testID={props.testID} class={`flex-col overflow-hidden bg-surface ${V3_RADIUS.card} ${props.fill ? "flex-1" : ""}`}>
       <Command

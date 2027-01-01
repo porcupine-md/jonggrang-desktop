@@ -1,6 +1,7 @@
 // Overlays over the v4 mock store: the ⌘K palette (§3.7), the ⌘/ shortcut sheet
 // (§4), the sessions switcher and context menus.
 import { expect, open, test } from "nsh/test";
+import { capRows, MAX_ROWS, MORE_ID, sameRows, visibleEntries, type PaletteEntry } from "./entries";
 
 const ENTRY = "./overlays.entry.tsx";
 const desktop = { width: 1200, height: 900, platform: "linux" as const };
@@ -261,4 +262,31 @@ test("palette closes when the window crosses the phone / desktop breakpoint", as
   await app.press("id:btn-palette");
   await app.waitFor("id:goto");
   expect(app.layout("id:overlay-palette")?.width).toBe(390);
+});
+
+// design/v6-PERF.md C1: a 90-task board must not render (or rebuild) every row.
+const taskRows = (n: number, label = (i: number) => `task ${i}`): PaletteEntry[] =>
+  Array.from({ length: n }, (_, i) => ({ id: `task:t${i}`, label: label(i), section: "Tasks", run: () => {} }));
+
+test("palette perf: rows are capped at MAX_ROWS with a disabled 'N more' row", () => {
+  const rows = capRows(visibleEntries(taskRows(90), "#", []));
+  expect(rows.length).toBe(MAX_ROWS + 1);
+  const more = rows[rows.length - 1];
+  expect(more.id).toBe(MORE_ID);
+  expect(more.label).toBe(`${90 - MAX_ROWS} more`);
+  expect(more.disabled).toBe(true);
+  expect(more.section).toBe("Tasks");
+  const few = taskRows(10);
+  expect(capRows(few)).toBe(few);
+});
+
+test("palette perf: a refresh that changes nothing shown keeps the same rows", () => {
+  const a = taskRows(90);
+  // New objects and new closures, same drawing: equal.
+  expect(sameRows(a, taskRows(90))).toBe(true);
+  expect(sameRows(a, taskRows(91))).toBe(false);
+  expect(sameRows(a, taskRows(90, (i) => (i === 42 ? "renamed" : `task ${i}`)))).toBe(false);
+  const b = taskRows(90);
+  b[3] = { ...b[3], pill: { label: "Review", tone: "amber" } };
+  expect(sameRows(a, b)).toBe(false);
 });
