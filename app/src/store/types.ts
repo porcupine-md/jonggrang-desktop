@@ -165,6 +165,123 @@ export interface AgentSummary extends Agent {
   task?: string | null;
   last_seen?: number | null;
   usage?: AgentUsage | null;
+  /** 0.50: `working`, `needs_input`, `idle`, `blocked` or `failed`, from the harness hooks
+   * (null before any report, absent on older hosts). */
+  state?: string | null;
+  /** 0.50: Unix seconds it entered `state`. */
+  state_since?: number | null;
+  /** 0.50: while `state` is `needs_input`, the question and its answer keys. */
+  needs_input?: HostNeedsInput | null;
+  /** 0.50: context tokens used; null when unknown. */
+  context_tokens?: number | null;
+  /** 0.50: tokens that count as 100 % context; null when unknown. */
+  context_budget?: number | null;
+}
+
+/** What a 0.50 agent waits on (`AgentSummary.needs_input`). */
+export interface HostNeedsInput {
+  /** The question or permission prompt (redacted). */
+  text?: string | null;
+  /** Keys that answer a permission prompt ("1"/"2"/"3", "y"/"n"); empty for a free-form question. */
+  answer_keys?: string[];
+}
+
+/** Which 0.50 agent tools the host offers (`Jg.agentFeatures()`, from tools/list); all false on 0.49. */
+export interface AgentFeatures {
+  transcript: boolean;
+  agent_state: boolean;
+  prompt_queue: boolean;
+  interrupt: boolean;
+  harness_status: boolean;
+}
+
+/** One `agent_transcript` event (0.50). */
+export interface HostTranscriptEvent {
+  id: string;
+  ts?: string | null;
+  kind: "user" | "assistant" | "tool_use" | "tool_result" | "permission_request" | "system" | (string & {});
+  text: string;
+  truncated?: boolean;
+  /** tool_use: the tool. */
+  name?: string | null;
+  /** tool_use: its input, summarised. */
+  input_summary?: string | null;
+  /** tool_result: it succeeded. */
+  ok?: boolean | null;
+  /** tool_result: its output, summarised. */
+  summary?: string | null;
+}
+
+/** `agent_transcript` (0.50): one page, oldest first. Pass `cursor` back as `after`. */
+export interface TranscriptPage {
+  agent: string;
+  name?: string | null;
+  harness?: string | null;
+  /** false: the harness keeps no log the host reads (parse the pane). */
+  supported: boolean;
+  events: HostTranscriptEvent[];
+  cursor: string;
+  last_id?: string | null;
+  more?: boolean;
+  /** The log was rewritten: this page restarted from its start. */
+  reset?: boolean;
+}
+
+/** One prompt in the host's queue (`agent_prompt_list`, 0.50). */
+export interface HostPrompt {
+  id: number;
+  agent: string;
+  name?: string | null;
+  sender: string;
+  body: string;
+  answer?: boolean;
+  now?: boolean;
+  interrupt?: boolean;
+  /** queued, delivering, delivered, cancelled, dropped. */
+  status: string;
+  /** 1-based place in the queue (0 once it left). */
+  position: number;
+}
+
+export interface HostPromptList {
+  project?: string;
+  prompts: HostPrompt[];
+}
+
+/** `agent_prompt` options (0.50 hosts only; leave both unset for 0.49). */
+export interface AgentPromptOptions {
+  /** Hold it in the host's queue (unset: the host queues while the agent works or needs input). */
+  queue?: boolean;
+  /** It answers the agent's question. */
+  answer?: boolean;
+}
+
+/** `agent_prompt`'s reply (0.50 adds the queue fields). */
+export interface PromptResult {
+  pane_id?: string;
+  prompted?: boolean;
+  via?: string | null;
+  queued?: boolean;
+  queued_id?: number | null;
+  position?: number | null;
+  [extra: string]: unknown;
+}
+
+/** One harness on the host (`harness_status`, 0.50). */
+export interface HarnessInfo {
+  harness: string;
+  installed: boolean;
+  path?: string | null;
+  version?: string | null;
+  /** true, false or "unknown". */
+  logged_in: boolean | "unknown";
+  how?: string | null;
+  /** agent_transcript can read its log. */
+  transcript?: boolean;
+}
+
+export interface HarnessList {
+  harnesses: HarnessInfo[];
 }
 
 export interface Lease {
@@ -302,6 +419,39 @@ export type JgEvent =
       data?: unknown;
       /** 0.48: data.delta, the state the write left behind. */
       delta?: LedgerDelta | null;
+    }
+  | {
+      /** 0.50 agent.state: patch the agent (state, state_since, needs_input); no re-fetch. */
+      type: "agent_state";
+      agent?: string | null;
+      project?: string | null;
+      seq?: number | null;
+      state?: string | null;
+      from?: string | null;
+      since?: number | null;
+      needs_input?: HostNeedsInput | null;
+      delta?: LedgerDelta | null;
+      raw?: unknown;
+    }
+  | {
+      /** 0.50 agent.prompt: the host's prompt queue changed (re-read agent_prompt_list). */
+      type: "agent_prompt";
+      agent?: string | null;
+      project?: string | null;
+      id?: number | null;
+      status?: string | null;
+      position?: number | null;
+      raw?: unknown;
+    }
+  | {
+      /** 0.50 agent.transcript: the transcript grew (`reset`: rewritten); fetch from the last cursor. */
+      type: "agent_transcript";
+      agent?: string | null;
+      project?: string | null;
+      harness?: string | null;
+      cursor?: string | null;
+      from?: string | null;
+      reset?: boolean;
     }
   | { type: "unknown"; kind: string; raw?: unknown };
 
@@ -635,6 +785,10 @@ export interface HostInfo {
   mode?: Mode | null;
   device?: string | null;
   paired_devices: string[];
+  /** 0.50: the jonggrang binary's path on the host. */
+  path?: string | null;
+  /** 0.50: harness summary (see `harness_status` for details). */
+  harnesses?: unknown;
 }
 
 /** What a 0.48 host granted at initialize (`null` from older hosts). */

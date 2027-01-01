@@ -5,6 +5,11 @@ import { Jg } from "jonggrang-native";
 import { handled } from "./promise";
 import type {
   AgentAddInput,
+  AgentFeatures,
+  AgentPromptOptions,
+  HarnessList,
+  HostPromptList,
+  TranscriptPage,
   FileList,
   GateLog,
   FilesListOptions,
@@ -111,7 +116,8 @@ export interface Backend {
   agentAdd(agent: AgentAddInput): Promise<unknown>;
   agentStop(agent: string): Promise<unknown>;
   agentRestart(agent: string): Promise<unknown>;
-  agentPrompt(agent: string, text: string, wait?: number): Promise<unknown>;
+  /** `how` (queue / answer) only on a 0.50 host (`agentFeatures().prompt_queue`). */
+  agentPrompt(agent: string, text: string, wait?: number, how?: AgentPromptOptions): Promise<unknown>;
   reviewApprove(task: string, note?: string): Promise<unknown>;
   reviewReject(task: string, reason: string): Promise<unknown>;
   paneSend(pane: string, text: string, enter?: boolean): Promise<unknown>;
@@ -160,6 +166,17 @@ export interface Backend {
   sessionKill(session: string, deleteState?: boolean): Promise<unknown>;
   /** Pairs, reporting each step; `cancel()` gives up. */
   pairWithProgress(how: PairRequest, onStep: (s: PairStep) => void): PairHandle;
+
+  // 0.50 agent API (feature-detected: `agentFeatures()`; a 0.49 host rejects the calls)
+  /** What the host offers of the 0.50 agent API (all false on 0.49). */
+  agentFeatures(): Promise<AgentFeatures>;
+  agentTranscript(agent: string, after?: string | null, limit?: number): Promise<TranscriptPage>;
+  agentPromptList(agent?: string): Promise<HostPromptList>;
+  agentPromptCancel(id: number): Promise<unknown>;
+  agentPromptSendNow(id: number, interrupt?: boolean): Promise<unknown>;
+  /** esc in the agent's pane; on a 0.49 host the native core falls back to pane_keys into `pane`. */
+  agentInterrupt(agent: string, pane?: string): Promise<unknown>;
+  harnessStatus(): Promise<HarnessList>;
 
   // events
   /** One long-poll from `cursor` (null: from now); `kinds` are kind prefixes. */
@@ -346,7 +363,7 @@ export function nativeBackend(): Backend {
     agentAdd: async (a) => parse(await Jg.agentAdd(JSON.stringify(a))),
     agentStop: async (a) => parse(await Jg.agentStop(a)),
     agentRestart: async (a) => parse(await Jg.agentRestart(a)),
-    agentPrompt: async (a, t, w) => parse(await Jg.agentPrompt(a, t, opt(w))),
+    agentPrompt: async (a, t, w, how) => reply(await Jg.agentPrompt(a, t, opt(w), opt(how?.queue), opt(how?.answer))),
     reviewApprove: async (t, n) => parse(await Jg.reviewApprove(t, opt(n))),
     reviewReject: async (t, r) => parse(await Jg.reviewReject(t, r)),
     paneSend: async (p, t, e) => parse(await Jg.paneSend(p, t, opt(e))),
@@ -387,6 +404,14 @@ export function nativeBackend(): Backend {
     sessionRename: async (s, n) => reply(await Jg.sessionRename(s, n)),
     sessionKill: async (s, d) => reply(await Jg.sessionKill(s, opt(d))),
     pairWithProgress: nativePair,
+
+    agentFeatures: async () => parse<AgentFeatures>(await Jg.agentFeatures()),
+    agentTranscript: async (a, after, l) => parse<TranscriptPage>(await Jg.agentTranscript(a, after ?? null, opt(l))),
+    agentPromptList: async (a) => parse<HostPromptList>(await Jg.agentPromptList(opt(a))),
+    agentPromptCancel: async (id) => reply(await Jg.agentPromptCancel(id)),
+    agentPromptSendNow: async (id, i) => reply(await Jg.agentPromptSendNow(id, opt(i))),
+    agentInterrupt: async (a, p) => reply(await Jg.agentInterrupt(a, opt(p))),
+    harnessStatus: async () => parse<HarnessList>(await Jg.harnessStatus()),
 
     nextEvents: async (c, k, t) => parse<EventBatch>(await Jg.nextEvents(c, k, opt(t))),
   };

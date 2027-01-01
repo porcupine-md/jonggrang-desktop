@@ -19,6 +19,10 @@ import { handled } from "./promise";
 import { findProject, isProjectAmbiguous, liveAgents, type ProjectTeam } from "./scope";
 import type {
   AgentAddInput,
+  AgentFeatures,
+  AgentPromptOptions,
+  AgentSummary,
+  HarnessInfo,
   Board,
   BoardPlacement,
   ConnState,
@@ -194,6 +198,10 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   const tools = signal<string[]>([]);
   const grant = signal<Grant | null>(null);
   const hostInfo = signal<HostInfo | null>(null);
+  /** 0.50: which agent tools the host offers, read once per connection (null until known). */
+  const agentFeatures = signal<AgentFeatures | null>(null);
+  /** 0.50: harness_status (installed, version, logged in); null on an older host or until read. */
+  const harnesses = signal<HarnessInfo[] | null>(null);
   /** Split trees by tab id, loaded with `loadLayout` (kept current by layout events). */
   const layouts = signal<Record<string, LayoutInfo>>({});
   const reviewQueue = signal<ReviewQueue | null>(null);
@@ -526,7 +534,55 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       quiet(e);
     }
     if (supports("host_info")) backend.hostInfo().then((h) => hostInfo.set(h), quiet);
-    await refreshConfirms();
+    await Promise.all([refreshConfirms(), refreshFeatures()]);
+  }
+
+  let featuresGen = -1;
+  /** Reads the 0.50 features once per connection (all false when the core cannot say), then
+   * harness_status when the host has it. */
+  async function refreshFeatures(): Promise<void> {
+    if (featuresGen !== gen) {
+      const myGen = gen;
+      let f: AgentFeatures;
+      try {
+        f = await backend.agentFeatures();
+      } catch {
+        f = { transcript: false, agent_state: false, prompt_queue: false, interrupt: false, harness_status: false };
+      }
+      if (myGen !== gen) return;
+      featuresGen = myGen;
+      agentFeatures.set(f);
+    }
+    if (agentFeatures()?.harness_status) {
+      await backend.harnessStatus().then((h) => harnesses.set(h.harnesses), quiet);
+    }
+  }
+
+  /** 0.50 agent.state: patches the agent's state, state_since and needs_input (a re-fetch only
+   * for an agent the board does not have). */
+  function applyAgentState(e: Extract<JgEvent, { type: "agent_state" }>): void {
+    const b = board();
+    const id = e.agent;
+    const i = b && id ? b.agents.findIndex((a) => a.id === id || a.name === id) : -1;
+    if (!b || i < 0) {
+      scheduleTeam();
+      return;
+    }
+    const cur = b.agents[i] as AgentSummary;
+    const next: AgentSummary = {
+      ...cur,
+      state: e.state ?? null,
+      state_since: e.since ?? cur.state_since ?? null,
+      needs_input: e.state === "needs_input" ? (e.needs_input ?? null) : null,
+    };
+    if (e.delta?.agent) {
+      const d = e.delta.agent;
+      if (d.status !== undefined) next.status = d.status;
+      if (d.context_used !== undefined) next.context_used = d.context_used;
+    }
+    const agents = [...b.agents];
+    agents[i] = next;
+    board.set({ ...b, agents });
   }
 
   /** Seeds `confirms` from the host's pending list. A confirm that came or went live
@@ -776,6 +832,9 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
             }
           }
           break;
+        case "agent_state":
+          applyAgentState(e);
+          break;
         case "agent_status":
           if (e.pane) {
             setPaneStatus(e.pane, e.status);
@@ -949,6 +1008,10 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     tools,
     grant,
     hostInfo,
+    /** 0.50: which agent tools the host offers (null until read; all false on 0.49). */
+    agentFeatures,
+    /** 0.50: harness_status (null on an older host or until read). */
+    harnesses,
     layouts,
     reviewQueue,
     gitStatus,
@@ -1104,6 +1167,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         tools.set([]);
         grant.set(null);
         hostInfo.set(null);
+        agentFeatures.set(null);
+        harnesses.set(null);
         layouts.set({});
         reviewQueue.set(null);
         gitStatus.set(null);
@@ -1183,7 +1248,21 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     agentAdd: (a: AgentAddInput) => act("agentAdd", () => backend.agentAdd(a)),
     agentStop: (a: string) => act(`agentStop:${a}`, () => backend.agentStop(a)),
     agentRestart: (a: string) => act(`agentRestart:${a}`, () => backend.agentRestart(a)),
-    agentPrompt: (a: string, text: string, wait?: number) => act(`agentPrompt:${a}`, () => backend.agentPrompt(a, text, wait)),
+    agentPrompt: (a: string, text: string, wait?: number, how?: AgentPromptOptions) =>
+      act(`agentPrompt:${a}`, () => (how ? backend.agentPrompt(a, text, wait, how) : backend.agentPrompt(a, text, wait))),
+    // 0.50 agent API (see agentFeatures; a 0.49 host rejects these)
+    agentTranscript: (a: string, after?: string | null, limit?: number) => backend.agentTranscript(a, after, limit),
+    agentPromptList: (a?: string) => backend.agentPromptList(a),
+    agentPromptCancel: (id: number) => act(`agentPromptCancel:${id}`, () => backend.agentPromptCancel(id)),
+    agentPromptSendNow: (id: number, interrupt?: boolean) => act(`agentPromptSendNow:${id}`, () => backend.agentPromptSendNow(id, interrupt)),
+    agentInterrupt: (a: string, pane?: string) => act(`agentInterrupt:${a}`, () => backend.agentInterrupt(a, pane)),
+    /** Re-reads harness_status (first run's re-check). */
+    refreshHarnesses: async (): Promise<HarnessInfo[] | null> => {
+      if (!agentFeatures()?.harness_status) return null;
+      const h = await backend.harnessStatus();
+      harnesses.set(h.harnesses);
+      return h.harnesses;
+    },
     reviewApprove: (t: string, note?: string) => act(`reviewApprove:${t}`, () => backend.reviewApprove(t, note)),
     reviewReject: (t: string, reason: string) => act(`reviewReject:${t}`, () => backend.reviewReject(t, reason)),
     paneSend: (p: string, text: string, enter?: boolean) => act(`paneSend:${p}`, () => backend.paneSend(p, text, enter)),
@@ -1281,6 +1360,12 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       paneKeys: store.paneKeys,
       paneSend: store.paneSend,
       agentPrompt: store.agentPrompt,
+      features: agentFeatures,
+      agentTranscript: store.agentTranscript,
+      agentPromptList: store.agentPromptList,
+      agentPromptCancel: store.agentPromptCancel,
+      agentPromptSendNow: store.agentPromptSendNow,
+      agentInterrupt: store.agentInterrupt,
       fail,
     },
     opt.model,

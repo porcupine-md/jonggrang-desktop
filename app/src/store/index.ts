@@ -21,7 +21,7 @@ export { diffText, nativeBackend, mockRequested } from "./backend";
 export { isPairCancelled } from "./promise";
 export { applyDelta } from "./delta";
 export { findProject, isProjectAmbiguous, liveAgents, paneInProject, projectOfPane, projectWorkspace, type ProjectTeam } from "./scope";
-export { MOCK_TOOLS } from "./mock";
+export { MOCK_TOOLS, MOCK_TOOLS_050 } from "./mock";
 export { realHostBackend, REAL_PROJECTS } from "./realHost";
 export { MockBackend, mockData, demoData, kindOf, v4Data, V4_AGENTS, V4_SCREENS, type MockData, type MockExtras } from "./mock";
 export {
@@ -31,6 +31,8 @@ export {
   attentionCountOf,
   attentionItemsOf,
   harnessOf,
+  needsInputOfHost,
+  transcriptItemsOf,
   nativeParsers,
   paneInRoot,
   paneOfAgent,

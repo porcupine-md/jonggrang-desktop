@@ -10,6 +10,13 @@ import type { Backend } from "./backend";
 import { handled } from "./promise";
 import type {
   Agent,
+  AgentFeatures,
+  AgentPromptOptions,
+  AgentSummary,
+  HarnessInfo,
+  HostNeedsInput,
+  HostPrompt,
+  HostTranscriptEvent,
   Board,
   ConnState,
   EventBatch,
@@ -259,6 +266,29 @@ export class MockBackend implements Backend {
   static v4(): MockBackend {
     const m = new MockBackend(v4Data());
     m.outputEvents = true;
+    return m;
+  }
+
+  /** The v4 fixture on a 0.50 host: the 0.50 tools listed, agent `state` / `needs_input` /
+   * context tokens on team_status, a host transcript for worker-3 (pi keeps none: unsupported),
+   * the host prompt queue, agent_interrupt and harness_status. */
+  static v50(): MockBackend {
+    const m = MockBackend.v4();
+    m.tools = [...m.tools, ...MOCK_TOOLS_050];
+    const set = (name: string, patch: Partial<AgentSummary>) => {
+      const a = m.data.board.agents.find((x) => x.name === name);
+      if (a) Object.assign(a, patch);
+    };
+    for (const a of m.data.board.agents as AgentSummary[]) a.state = a.status === "working" ? "working" : "idle";
+    set("worker-1", { state: "needs_input", state_since: 1798790000, needs_input: { text: "Bash: rm -rf dist", answer_keys: ["1", "2", "3"] } });
+    set("worker-2", { state: "needs_input", state_since: 1798790100, needs_input: { text: "Which database should the signup flow use?", answer_keys: [] } });
+    set("worker-3", { state: "working", state_since: 1798790200, context_tokens: 84000, context_budget: 200000 });
+    m.transcripts["worker-3"] = [
+      { id: "e1", kind: "user", text: "You are worker-3. Call task_next and do the task." },
+      { id: "e2", kind: "assistant", text: "I'll add the REST routes." },
+      { id: "e3", kind: "tool_use", text: "", name: "Edit", input_summary: "src/api/routes.ts" },
+      { id: "e4", kind: "tool_result", text: "", ok: true, summary: "Updated src/api/routes.ts with 12 additions" },
+    ];
     return m;
   }
 
@@ -782,6 +812,133 @@ export class MockBackend implements Backend {
       return { agent: a.id } as unknown;
     });
   }
+  // --- 0.50 agent API ---
+
+  /** Host transcripts by agent name (0.50); an agent without one answers `supported: false`. */
+  transcripts: Record<string, HostTranscriptEvent[]> = {};
+  /** The host's prompt queue (0.50). */
+  hostQueue: HostPrompt[] = [];
+  private promptSeq = 0;
+  /** Harnesses `harness_status` reports (0.50). */
+  harnesses: HarnessInfo[] = [
+    { harness: "claude", installed: true, path: "/usr/local/bin/claude", version: "2.1.0", logged_in: true, how: "credentials file", transcript: true },
+    { harness: "codex", installed: false, logged_in: false, transcript: false },
+    { harness: "pi", installed: true, path: "/usr/local/bin/pi", version: "0.9.1", logged_in: "unknown", transcript: false },
+  ];
+
+  private agentOf(agent: string): AgentSummary {
+    const a = this.data.board.agents.find((x) => x.name === agent || x.id === agent) as AgentSummary | undefined;
+    if (!a) throw new Error(`no agent ${agent}`);
+    return a;
+  }
+
+  /** Test control: the host reports `agent`'s new state (patches team_status, emits agent.state). */
+  setAgentState(agent: string, state: string, needs_input: HostNeedsInput | null = null): void {
+    const a = this.agentOf(agent);
+    const since = Math.floor(Date.now() / 1000);
+    const from = a.state ?? null;
+    Object.assign(a, { state, state_since: since, needs_input: state === "needs_input" ? needs_input : null });
+    this.emit({ type: "agent_state", agent: a.id, project: this.data.board.project ?? null, state, from, since, needs_input: a.needs_input ?? null });
+  }
+
+  /** Test control: `agent`'s host transcript grows (emits agent.transcript). */
+  appendTranscript(agent: string, ...events: HostTranscriptEvent[]): void {
+    const a = this.agentOf(agent);
+    const list = (this.transcripts[a.name] ??= []);
+    const from = String(list.length);
+    list.push(...events);
+    this.emit({ type: "agent_transcript", agent: a.id, project: this.data.board.project ?? null, harness: String(a.harness ?? a.kind ?? "claude"), cursor: String(list.length), from, reset: false });
+  }
+
+  private promptEvent(p: HostPrompt): void {
+    this.emit({ type: "agent_prompt", agent: p.agent, project: this.data.board.project ?? null, id: p.id, status: p.status, position: p.position });
+  }
+
+  private renumber(agent: string): void {
+    let n = 0;
+    for (const p of this.hostQueue) if (p.agent === agent && p.status === "queued") p.position = ++n;
+  }
+
+  agentFeatures() {
+    return this.call("agentFeatures", [], (): AgentFeatures => {
+      this.online();
+      const has = (t: string) => this.tools.includes(t);
+      return { transcript: has("agent_transcript"), agent_state: has("agent_transcript"), prompt_queue: has("agent_prompt_list"), interrupt: has("agent_interrupt"), harness_status: has("harness_status") };
+    });
+  }
+  agentTranscript(agent: string, after?: string | null, limit?: number) {
+    return this.call("agentTranscript", [agent, after, limit], () => {
+      this.online();
+      this.needs("agent_transcript");
+      const a = this.agentOf(agent);
+      const list = this.transcripts[a.name];
+      const harness = String(a.harness ?? a.kind ?? "claude");
+      if (!list) return { agent: a.id, name: a.name, harness, supported: false, events: [], cursor: "0" };
+      const from = after ? Number(after) : 0;
+      const to = limit ? Math.min(list.length, from + limit) : list.length;
+      return { agent: a.id, name: a.name, harness, supported: true, events: list.slice(from, to), cursor: String(to), last_id: list[to - 1]?.id ?? null, more: to < list.length, reset: false };
+    });
+  }
+  agentPromptList(agent?: string) {
+    return this.call("agentPromptList", [agent], () => {
+      this.online();
+      this.needs("agent_prompt_list");
+      const id = agent ? this.agentOf(agent).id : null;
+      return { project: String(this.data.board.project ?? ""), prompts: this.hostQueue.filter((p) => p.status === "queued" && (!id || p.agent === id)) };
+    });
+  }
+  agentPromptCancel(id: number) {
+    return this.call("agentPromptCancel", [id], () => {
+      this.online();
+      this.needs("agent_prompt_cancel");
+      const p = this.hostQueue.find((x) => x.id === id && x.status === "queued");
+      if (!p) throw new Error(`no queued prompt ${id}`);
+      p.status = "cancelled";
+      p.position = 0;
+      this.renumber(p.agent);
+      this.promptEvent(p);
+      return { id, status: "cancelled" } as unknown;
+    });
+  }
+  agentPromptSendNow(id: number, interrupt?: boolean) {
+    return this.call("agentPromptSendNow", [id, interrupt], () => {
+      this.online();
+      this.needs("agent_prompt_send_now");
+      const p = this.hostQueue.find((x) => x.id === id && x.status === "queued");
+      if (!p) throw new Error(`no queued prompt ${id}`);
+      this.deliver(p);
+      return { id, status: "delivered" } as unknown;
+    });
+  }
+  private deliver(p: HostPrompt): void {
+    p.status = "delivered";
+    p.position = 0;
+    this.renumber(p.agent);
+    this.promptEvent(p);
+    const a = this.agentOf(p.agent);
+    if (this.transcripts[a.name]) this.appendTranscript(a.name, { id: `u${p.id}`, kind: "user", text: p.body });
+  }
+  /** Test control: the host delivers `agent`'s next queued prompt (its turn ended). */
+  deliverNext(agent: string): void {
+    const id = this.agentOf(agent).id;
+    const p = this.hostQueue.find((x) => x.agent === id && x.status === "queued");
+    if (p) this.deliver(p);
+  }
+  agentInterrupt(agent: string, pane?: string) {
+    return this.call("agentInterrupt", [agent, pane], () => {
+      this.online();
+      if (!this.tools.includes("agent_interrupt")) {
+        if (!pane) throw new Error("unsupported: unknown tool: agent_interrupt");
+        return "(ok)" as unknown;
+      }
+      this.agentOf(agent);
+      return { interrupted: true } as unknown;
+    });
+  }
+  harnessStatus() {
+    return this.call("harnessStatus", [], () => (this.online(), this.needs("harness_status"), { harnesses: this.harnesses }));
+  }
+
   private agentStatus(agent: string, status: string, action: string) {
     const a = this.data.board.agents.find((x) => x.name === agent || x.id === agent);
     if (!a) throw new Error(`no agent ${agent}`);
@@ -796,8 +953,22 @@ export class MockBackend implements Backend {
   agentRestart(agent: string) {
     return this.call("agentRestart", [agent], () => this.agentStatus(agent, "idle", "restart"));
   }
-  agentPrompt(agent: string, text: string, wait?: number) {
-    return this.call("agentPrompt", [agent, text, wait], () => {
+  agentPrompt(agent: string, text: string, wait?: number, how?: AgentPromptOptions) {
+    return this.call("agentPrompt", how ? [agent, text, wait, how] : [agent, text, wait], () => {
+      if (how && (how.queue !== undefined || how.answer !== undefined)) this.needs("agent_prompt_list");
+      if (this.tools.includes("agent_prompt_list")) {
+        const a = this.agentOf(agent);
+        const busy = a.state === "working" || a.state === "needs_input";
+        const answerNow = how?.answer && a.state === "needs_input";
+        if (how?.queue === true || (how?.queue !== false && busy && !answerNow)) {
+          const p: HostPrompt = { id: ++this.promptSeq, agent: a.id, name: a.name, sender: "operator", body: text, answer: !!how?.answer, status: "queued", position: 0 };
+          this.hostQueue.push(p);
+          this.renumber(a.id);
+          this.promptEvent(p);
+          return { queued: true, queued_id: p.id, position: p.position, agent: a.id } as unknown;
+        }
+        if (this.transcripts[a.name]) this.appendTranscript(a.name, { id: `u${++this.promptSeq}`, kind: "user", text });
+      }
       const pane = this.data.extras && this.data.panes.find((p) => p.agent?.name === agent);
       if (pane) {
         this.appendPane(pane.id, `> ${text}\n\n⏺ On it.\n\n✻ Working… (1s · ↑ 120 tokens · esc to interrupt)\n`);
@@ -1142,7 +1313,12 @@ export class MockBackend implements Backend {
     });
   }
   hostInfo() {
-    return this.call("hostInfo", [], () => (this.online(), this.needs("host_info"), v48.hostInfoOf(this.state.machine ?? "devbox", this.state.mode)));
+    return this.call("hostInfo", [], () => {
+      this.online();
+      this.needs("host_info");
+      const h = v48.hostInfoOf(this.state.machine ?? "devbox", this.state.mode);
+      return this.tools.includes("harness_status") ? { ...h, version: "0.50.0", path: "/usr/local/bin/jonggrang", harnesses: this.harnesses.map((x) => x.harness) } : h;
+    });
   }
   pendingConfirms() {
     return this.call("pendingConfirms", [], () => {
@@ -1280,6 +1456,9 @@ export const MOCK_TOOLS = [
   "memory_search", "memory_get", "report", "events_wait", "events_history", "gate_log",
 ];
 
+/** Tools a 0.50 host adds (MockBackend.v50). */
+export const MOCK_TOOLS_050 = ["agent_transcript", "agent_prompt_list", "agent_prompt_cancel", "agent_prompt_send_now", "agent_interrupt", "harness_status"];
+
 const MOCK_KEY_NAMES = [
   "enter", "esc", "tab", "backspace", "space", "up", "down", "left", "right", "menu", "plus", "minus", "comma",
   "period", "slash", "backslash", "quote", "double_quote", "semicolon", "colon", "percent", "ampersand", "backtick",
@@ -1301,6 +1480,12 @@ export function kindOf(e: JgEvent): string {
       return String(e.raw?.kind ?? "layout.changed");
     case "host":
       return `host.${e.what}`;
+    case "agent_state":
+      return "agent.state";
+    case "agent_prompt":
+      return "agent.prompt";
+    case "agent_transcript":
+      return "agent.transcript";
     default:
       return `${e.type}.${e.action}`;
   }

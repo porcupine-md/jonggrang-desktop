@@ -13,12 +13,37 @@
 // - lease requests to the user: no operator call yet; `setLeaseRequests`
 //   feeds them when one exists (empty until then).
 //
+// On a 0.50 host (store.agentFeatures()) the host fills these gaps instead:
+// - status and needs-input from team_status `state` / `needs_input` and
+//   `agent.state` events (answer keys become the approval card's options;
+//   labels come from the parsed screen when it shows the same keys);
+// - the transcript from `agent_transcript` (cursor; `agent.transcript` events
+//   say when to fetch more), pane parsing only for `supported: false`;
+// - the queue chip mirrors `agent_prompt_list` (refreshed on `agent.prompt`):
+//   edit = cancel + queue, Send now = send_now, the host delivers it;
+// - Stop = `agent_interrupt`.
+//
 // The pure parts (agentStateOf, attentionItemsOf, TranscriptCache) are
 // exported for the screens' tests; `createAgentModel` is wired into the store.
 
 import { batch, computed, Notifications, signal } from "nsh";
 import { Jg } from "jonggrang-native";
-import type { Agent, AgentSummary, Approval, HostConfirm, JgEvent, Pane, ReviewQueue, TaskSummary } from "./types";
+import type {
+  Agent,
+  AgentFeatures,
+  AgentPromptOptions,
+  AgentSummary,
+  Approval,
+  HostConfirm,
+  HostNeedsInput,
+  HostPromptList,
+  HostTranscriptEvent,
+  JgEvent,
+  Pane,
+  ReviewQueue,
+  TaskSummary,
+  TranscriptPage,
+} from "./types";
 
 // --------------------------------------------------------------- types
 
@@ -119,6 +144,9 @@ export interface AgentStateInput {
   workingWindowMs?: number;
   /** The harness (claude, pi, ...): Claude Code's output never counts as working (see agentBusy). */
   harness?: string | null;
+  /** 0.50 team_status `state` (working, needs_input, idle, blocked, failed): when set it decides
+   * working, and the pane's program_status and output are not consulted for it. */
+  hostState?: string | null;
 }
 
 const DEAD = new Set(["stopped", "gone", "exited", "dead", "offline"]);
@@ -128,7 +156,8 @@ const DEAD = new Set(["stopped", "gone", "exited", "dead", "offline"]);
  * team_status says working. Recent output is not enough: Claude Code repaints its spinner and
  * status line while idle, so a message held until "no output" was never sent.
  */
-export function agentBusy(i: Pick<AgentStateInput, "pane" | "agentStatus">): boolean {
+export function agentBusy(i: Pick<AgentStateInput, "pane" | "agentStatus" | "hostState">): boolean {
+  if (i.hostState) return i.hostState === "working";
   const ps = i.pane?.program_status ?? null;
   return ps ? ps.state === "working" || ps.state === "busy" : i.agentStatus === "working";
 }
@@ -141,11 +170,11 @@ export function agentStatesOf(i: AgentStateInput): AgentState[] {
   const psKind = ps?.kind ?? null;
   if (i.needsInput || i.confirm || i.reviewForUser || i.leaseRequest) out.add("needs-you");
   if (ps?.state === "blocked" && (psKind === "permission" || psKind === "question")) out.add("needs-you");
-  if (task === "review" || ps?.state === "error" || i.agentStatus === "error" || i.agentStatus === "failed") out.add("failed");
-  if (task === "blocked" || task === "waiting") out.add("blocked");
+  if (task === "review" || ps?.state === "error" || i.agentStatus === "error" || i.agentStatus === "failed" || i.hostState === "failed") out.add("failed");
+  if (task === "blocked" || task === "waiting" || i.hostState === "blocked") out.add("blocked");
   // Recent output is a working hint only where nothing better says so: never for Claude Code
   // (its status line repaints while idle), never when the pane has a program_status.
-  const outputCounts = !ps && (i.harness ?? "claude") !== "claude";
+  const outputCounts = !ps && !i.hostState && (i.harness ?? "claude") !== "claude";
   const recent = outputCounts && i.lastOutputAt != null && i.now - i.lastOutputAt < (i.workingWindowMs ?? 5000);
   if (recent || agentBusy(i)) out.add("working");
   if (task === "done" || task === "approval") out.add("done");
@@ -186,6 +215,13 @@ export interface AgentView {
   lastOutputAt: number | null;
   /** The last activity line for the sidebar row (the question, the gate, the program's message). */
   activity: string | null;
+  /** 0.50: the host's state (working, needs_input, idle, blocked, failed); null on older hosts. */
+  hostState?: string | null;
+  /** 0.50: Unix seconds it entered `hostState`. */
+  stateSince?: number | null;
+  /** 0.50: context tokens used and the budget that counts as 100 %; null when unknown. */
+  contextTokens?: number | null;
+  contextBudget?: number | null;
 }
 
 // --------------------------------------------------------------- attention
@@ -353,7 +389,8 @@ function lastBlockStart(text: string): number {
 
 // --------------------------------------------------------------- prompt queue
 
-/** Queued prompts live in the app only and are lost when it quits (API gap 33). */
+/** On a 0.49 host queued prompts live in the app only and are lost when it quits. A 0.50 host
+ * keeps them (`QueuedPrompt.volatile` false, `hostId` set). */
 export const QUEUE_IS_VOLATILE = true;
 
 /** One queued prompt (one per agent: a new message edits it). */
@@ -362,8 +399,12 @@ export interface QueuedPrompt {
   text: string;
   /** Epoch ms it was queued or last edited. */
   at: number;
-  /** Always true until the host has a prompt queue: the chip says it is lost on quit. */
+  /** True when only the app holds it (0.49 host): the chip says it is lost on quit. */
   volatile: boolean;
+  /** 0.50: its id in the host's queue (agent_prompt_cancel / send_now). */
+  hostId?: number | null;
+  /** 0.50: its 1-based place in the agent's host queue. */
+  position?: number | null;
   /** Why the last send failed (shown on the chip; the text stays queued). */
   error?: string | null;
   /** Epoch ms of that failure: auto-send waits QUEUE_RETRY_MS before trying again. */
@@ -393,8 +434,76 @@ export interface ModelHost {
   paneRead(pane: string, lines?: number, screen?: boolean): Promise<string>;
   paneKeys(pane: string, keys: string[]): Promise<unknown>;
   paneSend(pane: string, text: string, enter?: boolean): Promise<unknown>;
-  agentPrompt(agent: string, text: string, wait?: number): Promise<unknown>;
+  agentPrompt(agent: string, text: string, wait?: number, how?: AgentPromptOptions): Promise<unknown>;
   fail(e: unknown): void;
+  // 0.50 (used only when `features()` says so)
+  features?(): AgentFeatures | null;
+  agentTranscript?(agent: string, after?: string | null, limit?: number): Promise<TranscriptPage>;
+  agentPromptList?(agent?: string): Promise<HostPromptList>;
+  agentPromptCancel?(id: number): Promise<unknown>;
+  agentPromptSendNow?(id: number, interrupt?: boolean): Promise<unknown>;
+  agentInterrupt?(agent: string, pane?: string): Promise<unknown>;
+}
+
+/** Default labels of answer keys when the screen does not name them. */
+const KEY_LABELS: Record<string, string> = { "1": "Yes", "2": "Yes, and don't ask again", "3": "No", y: "Yes", n: "No", Escape: "Cancel" };
+
+/**
+ * A 0.50 host's `needs_input` as the approval card's NeedsInput. Answer keys become the options
+ * (labels from `parsed`, the prompt read off the screen, when it offers the same keys); no keys is
+ * a free-form question.
+ */
+export function needsInputOfHost(h: HostNeedsInput, parsed: NeedsInput | null = null): NeedsInput {
+  const keys = h.answer_keys ?? [];
+  const text = h.text ?? parsed?.question ?? "";
+  if (keys.length === 0) {
+    return { kind: "question", title: parsed?.title || "Question", question: text, options: [], raw_box: parsed?.raw_box ?? text };
+  }
+  const yesNo = keys.every((k) => k === "y" || k === "n");
+  const label = (k: string) => parsed?.options.find((o) => o.key === k)?.label ?? KEY_LABELS[k] ?? k;
+  return {
+    kind: yesNo ? "yes_no" : "permission",
+    title: parsed?.title || (yesNo ? "Confirm" : "Permission"),
+    question: parsed?.question || text,
+    command: parsed?.command ?? (yesNo ? null : text),
+    reason: parsed?.reason ?? null,
+    options: keys.map((k) => ({ key: k, label: label(k) })),
+    raw_box: parsed?.raw_box ?? text,
+  };
+}
+
+/** One page of host transcript events as transcript items: a tool_result fills the tool_use
+ * before it; permission requests and system lines are activity. */
+export function transcriptItemsOf(events: HostTranscriptEvent[], into: TranscriptItem[] = []): TranscriptItem[] {
+  for (const e of events) {
+    switch (e.kind) {
+      case "user":
+        into.push({ type: "user", text: e.text });
+        break;
+      case "assistant":
+        into.push({ type: "assistant", text: e.text });
+        break;
+      case "tool_use":
+        into.push({ type: "tool", name: e.name || "Tool", target: e.input_summary ?? null, output: [], ok: null });
+        break;
+      case "tool_result": {
+        const last = into[into.length - 1];
+        const output = (e.summary || e.text || "").split("\n").filter((l) => l !== "");
+        if (last && last.type === "tool" && last.ok == null) {
+          into[into.length - 1] = { ...last, output, ok: e.ok ?? null };
+        } else {
+          into.push({ type: "tool", name: e.name || "Result", target: null, output, ok: e.ok ?? null });
+        }
+        break;
+      }
+      case "permission_request":
+        into.push({ type: "activity", text: e.text || `permission: ${e.name ?? ""}`.trim() });
+        break;
+      default:
+        if (e.text) into.push({ type: "activity", text: e.text });
+    }
+  }
+  return into;
 }
 
 /** An OS notification the model asks for. */
@@ -505,6 +614,13 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   const clock = signal(Date.now());
   const firstSeen = signal<Record<string, number>>({});
   const transcripts = new Map<string, { harness: string; cache: TranscriptCache }>();
+  /** 0.50 host transcripts by agent id: items so far and the cursor to fetch from. */
+  const hostTx = signal<Record<string, { items: TranscriptItem[]; cursor: string | null; supported: boolean }>>({});
+  /** 0.50: agents answered from the app, by name → the state_since of the prompt answered, so the
+   * card leaves at once instead of waiting for the host's next agent.state. */
+  const answered = signal<Record<string, number | null>>({});
+  const features = () => host.features?.() ?? null;
+  const hostQueueOn = () => !!features()?.prompt_queue && !!host.agentPromptList;
 
   // --- derived ---
   const views = computed<AgentView[]>(() => {
@@ -517,11 +633,21 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     const q = host.reviewQueue();
     const reqs = leaseRequests();
     const lanes = userLanes();
+    const f = features();
+    const done = answered();
     return (host.agents() as AgentSummary[]).map((a) => {
       const pane = paneOfAgent(a, panes, host.projectRoot?.());
       const task = taskOfAgent(a, tasks);
       const paneId = pane?.id ?? null;
-      const needs = paneId ? (ni[paneId] ?? null) : null;
+      const parsed = paneId ? (ni[paneId] ?? null) : null;
+      // 0.50: the host's state decides (the parsed screen only lends its labels); before the
+      // first report (state null) and on older hosts, the parsed screen.
+      const hostState = f?.agent_state ? (a.state ?? null) : null;
+      let needs = parsed;
+      if (hostState) {
+        const open = hostState === "needs_input" && !!a.needs_input && !(a.name in done && done[a.name] === (a.state_since ?? null));
+        needs = open ? needsInputOfHost(a.needs_input as HostNeedsInput, parsed) : null;
+      }
       const confirm = paneId ? (confirms.find((c) => c.pane === paneId) ?? null) : null;
       const appr = task ? q?.approvals.find((x) => x.task === task.id) : undefined;
       const reviewForUser = !!appr && userLanesPending(appr, q, lanes).length > 0;
@@ -540,6 +666,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         lastOutputAt,
         now,
         workingWindowMs: windowMs,
+        hostState,
       });
       const base = {
         id: a.id,
@@ -550,11 +677,15 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         task,
         state: states[0],
         states,
-        busy: agentBusy({ pane, agentStatus: a.status ?? null }),
+        busy: agentBusy({ pane, agentStatus: a.status ?? null, hostState }),
         needsInput: needs,
         confirm,
         unseen: !!pane?.unseen,
         lastOutputAt,
+        hostState,
+        stateSince: hostState ? (a.state_since ?? null) : null,
+        contextTokens: a.context_tokens ?? null,
+        contextBudget: a.context_budget ?? null,
       };
       return { ...base, activity: activityOf(base, pane) };
     });
@@ -662,6 +793,22 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         scheduleCheck(e.pane);
       } else if (e.type === "host" && (e.what === "confirm_pending" || e.what === "confirm_resolved")) {
         // confirms are the store's; the views recompute from them.
+      } else if (e.type === "agent_transcript" && e.agent) {
+        const id = idOf(e.agent);
+        if (id && (txWatchers.has(id) || hostTx()[id])) {
+          if (e.reset) resetTx(id);
+          void fetchTranscript(id);
+        }
+      } else if (e.type === "agent_prompt") {
+        if (hostQueueOn()) void refreshHostQueue();
+      } else if (e.type === "agent_state" && e.agent) {
+        // A new state: an earlier answer no longer hides anything.
+        const name = nameOf(e.agent);
+        if (name && name in answered()) {
+          const next = { ...answered() };
+          delete next[name];
+          answered.set(next);
+        }
       }
     }
     if (out) {
@@ -729,7 +876,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     // unless its pane shows a prompt box; after a failure, wait QUEUE_RETRY_MS.
     for (const v of vs) {
       const q = queue()[v.name];
-      if (!q || v.busy || !host.canAct() || awaitingAnswer(v.name)) continue;
+      if (!q || q.hostId != null || v.busy || !host.canAct() || awaitingAnswer(v.name)) continue;
       if (q.failedAt != null && now - q.failedAt < QUEUE_RETRY_MS) continue;
       void sendQueued(v.name, true);
     }
@@ -787,6 +934,13 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     return v?.pane ? { [v.pane]: Date.now() } : {};
   }
 
+  /** Hides the host's needs_input for `agent` until its state changes (0.50). */
+  function markAnswered(agent: string): void {
+    const a = agentById(agent);
+    if (!a || !features()?.agent_state || a.state !== "needs_input") return;
+    answered.set({ ...answered(), [a.name]: a.state_since ?? null });
+  }
+
   function markFailed(agent: string, text: string, error: string): void {
     const cur = queue()[agent];
     if (!cur || cur.text !== text) return;
@@ -813,6 +967,90 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   }
 
   const lead = () => (host.agents() as AgentSummary[]).find((a) => a.role === "lead") ?? null;
+
+  const agentById = (ref: string) => (host.agents() as AgentSummary[]).find((a) => a.id === ref || a.name === ref) ?? null;
+  const idOf = (ref: string) => agentById(ref)?.id ?? null;
+  const nameOf = (ref: string) => agentById(ref)?.name ?? null;
+
+  // --- 0.50 host prompt queue ---
+  let queueReading = false;
+  let queueAgain = false;
+
+  /** Mirrors the host's queue into `queue` (one chip per agent: its first waiting prompt). Local
+   * (volatile) entries from before the host was known stay. */
+  async function refreshHostQueue(): Promise<void> {
+    if (!host.agentPromptList) return;
+    if (queueReading) {
+      queueAgain = true;
+      return;
+    }
+    queueReading = true;
+    try {
+      const list = await host.agentPromptList();
+      const next: Record<string, QueuedPrompt> = {};
+      for (const [k, q] of Object.entries(queue())) if (q.hostId == null) next[k] = q;
+      for (const p of list.prompts) {
+        if (p.status !== "queued") continue;
+        const name = p.name || nameOf(p.agent) || p.agent;
+        if (next[name]?.hostId != null) continue;
+        const prev = queue()[name];
+        next[name] = { agent: name, text: p.body, at: prev?.hostId === p.id ? prev.at : Date.now(), volatile: false, hostId: p.id, position: p.position };
+      }
+      queue.set(next);
+    } catch (e) {
+      host.fail(e);
+    } finally {
+      queueReading = false;
+      if (queueAgain) {
+        queueAgain = false;
+        void refreshHostQueue();
+      }
+    }
+  }
+
+  /** Sets the chip from an agent_prompt reply; false when it was delivered, not queued. */
+  function queuedFromReply(agent: string, text: string, r: unknown): boolean {
+    const o = (r && typeof r === "object" ? r : {}) as { queued?: boolean; queued_id?: number | null; position?: number | null };
+    if (!o.queued) return false;
+    queue.set({ ...queue(), [agent]: { agent, text, at: Date.now(), volatile: false, hostId: o.queued_id ?? null, position: o.position ?? null } });
+    return true;
+  }
+
+  // --- 0.50 host transcript ---
+  const txWatchers = new Map<string, number>();
+  const txFetching = new Set<string>();
+  const txAgain = new Set<string>();
+
+  function resetTx(id: string): void {
+    const cur = hostTx()[id];
+    if (cur) hostTx.set({ ...hostTx(), [id]: { ...cur, items: [], cursor: null } });
+  }
+
+  /** Fetches `id`'s transcript from its cursor until the host has no more. */
+  async function fetchTranscript(id: string): Promise<void> {
+    if (!host.agentTranscript) return;
+    if (txFetching.has(id)) {
+      txAgain.add(id);
+      return;
+    }
+    txFetching.add(id);
+    try {
+      for (let page = 0; page < 50; page++) {
+        const cur = hostTx()[id] ?? { items: [], cursor: null, supported: true };
+        const r = await host.agentTranscript(id, cur.cursor);
+        const base = r.reset ? [] : cur.items;
+        let items = transcriptItemsOf(r.events ?? [], [...base]);
+        if (items.length > MAX_ITEMS) items = items.slice(items.length - MAX_ITEMS);
+        hostTx.set({ ...hostTx(), [id]: { items, cursor: r.cursor || cur.cursor, supported: r.supported !== false } });
+        if (!r.more || r.supported === false) break;
+      }
+    } catch (e) {
+      host.fail(e);
+    } finally {
+      txFetching.delete(id);
+      if (txAgain.delete(id)) void fetchTranscript(id);
+    }
+  }
 
   return {
     // signals
@@ -857,6 +1095,12 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
      */
     transcript(agent: string): TranscriptItem[] {
       const v = views().find((x) => x.name === agent || x.id === agent);
+      if (v && features()?.transcript) {
+        const t = hostTx()[v.id];
+        if (!t) return [];
+        if (t.supported) return t.items;
+        // supported: false (pi, opencode): the pane's scrollback, as on older hosts.
+      }
       if (!v?.pane) return [];
       const text = host.paneText()[v.pane];
       if (text === undefined) return [];
@@ -876,18 +1120,58 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     /** Polls the agent's scrollback for `transcript` until the returned function is called. */
     watchTranscript(agent: string): () => void {
       const v = views().find((x) => x.name === agent || x.id === agent);
-      return v?.pane ? host.watchPane(v.pane) : () => undefined;
+      if (!v) return () => undefined;
+      if (!features()?.transcript || !host.agentTranscript) return v.pane ? host.watchPane(v.pane) : () => undefined;
+      // 0.50: fetch from the host; agent.transcript events fetch the rest. A harness the host
+      // cannot read falls back to polling the pane.
+      const id = v.id;
+      txWatchers.set(id, (txWatchers.get(id) ?? 0) + 1);
+      let stopped = false;
+      let stopPane: (() => void) | null = null;
+      void fetchTranscript(id).then(() => {
+        if (!stopped && hostTx()[id]?.supported === false && v.pane) stopPane = host.watchPane(v.pane);
+      });
+      return () => {
+        if (stopped) return;
+        stopped = true;
+        const n = (txWatchers.get(id) ?? 1) - 1;
+        if (n > 0) txWatchers.set(id, n);
+        else txWatchers.delete(id);
+        stopPane?.();
+      };
     },
 
     // prompt queue
     queuePrompt,
-    /** Edits the agent's queued prompt (no-op when none). */
-    editQueued(agent: string, text: string): void {
-      if (queue()[agent]) queuePrompt(agent, text);
+    /** Edits the agent's queued prompt (no-op when none). On a 0.50 host: cancel + queue again. */
+    async editQueued(agent: string, text: string): Promise<void> {
+      const q = queue()[agent];
+      if (!q) return;
+      if (q.hostId == null || !host.agentPromptCancel) {
+        queuePrompt(agent, text);
+        return;
+      }
+      await host.agentPromptCancel(q.hostId);
+      const r = await host.agentPrompt(agent, text, undefined, { queue: true });
+      if (!queuedFromReply(agent, text, r)) removeQueued(agent);
     },
-    removeQueued,
-    /** Sends the queued prompt now, whatever the agent is doing, unless its pane shows a prompt box. */
-    sendQueuedNow: sendQueued,
+    /** Drops the agent's queued prompt (0.50: cancels it on the host). */
+    async removeQueued(agent: string): Promise<void> {
+      const q = queue()[agent];
+      removeQueued(agent);
+      if (q?.hostId != null && host.agentPromptCancel) await host.agentPromptCancel(q.hostId);
+    },
+    /** Sends the queued prompt now, whatever the agent is doing, unless its pane shows a prompt box
+     * (0.50: agent_prompt_send_now; the host delivers it first in line). */
+    async sendQueuedNow(agent: string): Promise<void> {
+      const q = queue()[agent];
+      if (q?.hostId != null && host.agentPromptSendNow) {
+        await host.agentPromptSendNow(q.hostId);
+        removeQueued(agent);
+        return;
+      }
+      await sendQueued(agent);
+    },
 
     // actions
     /**
@@ -900,6 +1184,14 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       const name = v?.name ?? agent;
       // Queued only while clearly busy (program_status) or a prompt box is up; otherwise sent now,
       // and a failure rejects (the composer shows it and keeps the text). The host queues too.
+      if (v && hostQueueOn()) {
+        // 0.50: the host queues it while the agent works or needs input, and delivers it later.
+        const r = await host.agentPrompt(name, text);
+        if (queuedFromReply(name, text, r)) return "queued";
+        lastOutput.set({ ...lastOutput(), ...paneStamp(name) });
+        clock.set(Date.now());
+        return "sent";
+      }
       if (v && (v.busy || queue()[name] || awaitingAnswer(name))) {
         queuePrompt(name, text);
         return "queued";
@@ -914,7 +1206,20 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       const pane = paneFor(agent);
       await host.paneKeys(pane, [key]);
       setNeeds(pane, null);
+      markAnswered(agent);
       scheduleCheck(pane);
+    },
+    /** Answers the agent's free-form question: agent_prompt `answer` on a 0.50 host (delivered
+     * while it needs input), else typed into its pane. */
+    async answer(agent: string, text: string): Promise<void> {
+      if (hostQueueOn()) {
+        await host.agentPrompt(nameOf(agent) ?? agent, text, undefined, { answer: true });
+      } else {
+        await host.paneSend(paneFor(agent), text, true);
+      }
+      const v = views().find((x) => x.name === agent || x.id === agent);
+      if (v?.pane) setNeeds(v.pane, null);
+      markAnswered(agent);
     },
     /** Types into the agent's pane (the Terminal tab, a free-text answer). */
     async typeToPane(agent: string, text: string, enter = true): Promise<void> {
@@ -922,6 +1227,11 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     },
     /** Stop (esc): interrupts the agent's turn. */
     async stopAgent(agent: string): Promise<void> {
+      if (features()?.interrupt && host.agentInterrupt) {
+        const v = views().find((x) => x.name === agent || x.id === agent);
+        await host.agentInterrupt(v?.name ?? agent, v?.pane ?? undefined);
+        return;
+      }
       await host.paneKeys(paneFor(agent), ["Escape"]);
     },
     /** New task: a prompt to the lead (the lead plans; not task_add). */
@@ -952,7 +1262,11 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     /** Parses every agent pane once (after a snapshot). */
     checkAll(): void {
       for (const p of agentPaneIds()) scheduleCheck(p, 0);
+      if (hostQueueOn()) void refreshHostQueue();
+      for (const id of txWatchers.keys()) void fetchTranscript(id);
     },
+    /** Re-reads the host's prompt queue (0.50; no-op otherwise). */
+    refreshHostQueue: () => (hostQueueOn() ? refreshHostQueue() : Promise.resolve()),
     /** Forgets everything but the queue (disconnect). */
     clearModel(): void {
       batch(() => {
@@ -960,6 +1274,10 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         needsInput.set({});
         firstSeen.set({});
         leaseRequests.set([]);
+        hostTx.set({});
+        answered.set({});
+        // The host's queue is the host's: only app-held prompts survive a disconnect.
+        queue.set(Object.fromEntries(Object.entries(queue()).filter(([, q]) => q.hostId == null)));
       });
       transcripts.clear();
       prevStates = {};

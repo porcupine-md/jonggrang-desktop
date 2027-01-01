@@ -342,3 +342,124 @@ test("paneOfAgent: with the open project's root, another project's pane of the s
   const bare = { id: "w3:p1", focused: false, agent: { name: "lead" } } as Pane;
   expect(paneOfAgent({ name: "lead" }, [bare], "/home/u/jg-uji")).toBe(bare);
 });
+
+// ---------------------------------------------------------------- 0.50 host
+
+async function v50() {
+  const mock = MockBackend.v50();
+  const store = createStore(mock, { ...FAST, model: { quietMs: 30, tickMs: 20, recheckMs: 60, workingWindowMs: 300, notify: () => undefined, setBadge: () => undefined } });
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", "app");
+  await until(() => store.online() && store.board() !== null && store.agentFeatures() !== null);
+  return { mock, store };
+}
+
+test("0.50: features are read once per connection; state and needs_input come from the host", async () => {
+  const { store, mock } = await v50();
+  expect(store.agentFeatures()).toEqual({ transcript: true, agent_state: true, prompt_queue: true, interrupt: true, harness_status: true });
+  await until(() => store.harnesses() !== null && store.hostInfo() !== null);
+  expect(store.harnesses()?.map((h) => h.harness)).toEqual(["claude", "codex", "pi"]);
+  expect(store.hostInfo()?.path).toBe("/usr/local/bin/jonggrang");
+  const w1 = store.agentView("worker-1")!;
+  expect(w1.state).toBe("needs-you");
+  expect(w1.needsInput?.kind).toBe("permission");
+  expect(w1.needsInput?.options.map((o) => o.key)).toEqual(["1", "2", "3"]);
+  expect(store.agentView("worker-2")?.needsInput?.kind).toBe("question");
+  const w3 = store.agentView("worker-3")!;
+  expect(w3.state).toBe("working");
+  expect(w3.busy).toBe(true);
+  expect([w3.contextTokens, w3.contextBudget]).toEqual([84000, 200000]);
+  // agent.state patches the board: no team_status re-fetch.
+  const fetches = mock.callsOf("teamStatus").length;
+  mock.setAgentState("worker-3", "needs_input", { text: "Allow Bash(npm test)?", answer_keys: ["y", "n"] });
+  await until(() => store.agentView("worker-3")?.needsInput?.kind === "yes_no");
+  expect(store.agentView("worker-3")?.needsInput?.options.map((o) => o.label)).toEqual(["Yes", "No"]);
+  mock.setAgentState("worker-3", "idle");
+  await until(() => store.agentView("worker-3")?.state === "idle");
+  expect(store.agentView("worker-3")?.needsInput).toBe(null);
+  await sleep(50);
+  expect(mock.callsOf("teamStatus").length).toBe(fetches);
+  expect(mock.callsOf("agentFeatures").length).toBe(1);
+  store.stop();
+});
+
+test("0.50: the transcript comes from agent_transcript and follows agent.transcript events", async () => {
+  const { store, mock } = await v50();
+  const stop = store.watchTranscript("worker-3");
+  await until(() => store.transcript("worker-3").length === 3);
+  const items = store.transcript("worker-3");
+  expect(items[0]).toEqual({ type: "user", text: "You are worker-3. Call task_next and do the task." });
+  const edit = items[2] as Extract<TranscriptItem, { type: "tool" }>;
+  expect([edit.name, edit.target, edit.ok, edit.output]).toEqual(["Edit", "src/api/routes.ts", true, ["Updated src/api/routes.ts with 12 additions"]]);
+  mock.appendTranscript("worker-3", { id: "e5", kind: "tool_use", text: "", name: "Bash", input_summary: "npm test" }, { id: "e6", kind: "tool_result", text: "", ok: false, summary: "Error: Exit code 1" });
+  await until(() => store.transcript("worker-3").length === 4);
+  expect(mock.callsOf("agentTranscript").at(-1)).toEqual(["a4", "4", undefined]);
+  expect((store.transcript("worker-3")[3] as Extract<TranscriptItem, { type: "tool" }>).ok).toBe(false);
+  expect(mock.callsOf("paneRead").filter((a) => a[2] !== true).length).toBe(0);
+  stop();
+  // pi keeps no log the host reads: the pane's scrollback is parsed instead.
+  const stopPi = store.watchTranscript("worker-4");
+  await until(() => mock.callsOf("paneRead").some((a) => a[0] === "w1:p5" && a[2] !== true));
+  stopPi();
+  store.stop();
+});
+
+test("0.50: the queue chip is the host's queue: edit = cancel + queue, Send now = send_now, remove = cancel", async () => {
+  const { store, mock } = await v50();
+  expect(await store.prompt("worker-3", "also add tests")).toBe("queued");
+  expect(store.queue()["worker-3"]).toMatchObject({ text: "also add tests", volatile: false, hostId: 1, position: 1 });
+  await store.editQueued("worker-3", "also add e2e tests");
+  expect(mock.callsOf("agentPromptCancel").at(-1)).toEqual([1]);
+  expect(mock.callsOf("agentPrompt").at(-1)).toEqual(["worker-3", "also add e2e tests", undefined, { queue: true }]);
+  await until(() => store.queue()["worker-3"]?.hostId === 2);
+  await store.sendQueuedNow("worker-3");
+  expect(mock.callsOf("agentPromptSendNow").at(-1)).toEqual([2, undefined]);
+  await until(() => !store.queue()["worker-3"]);
+  // The host delivers on its own; the app never auto-sends a host-held prompt.
+  expect(await store.prompt("worker-3", "then docs")).toBe("queued");
+  const sent = mock.callsOf("agentPrompt").length;
+  await sleep(80);
+  expect(mock.callsOf("agentPrompt").length).toBe(sent);
+  mock.deliverNext("worker-3");
+  await until(() => !store.queue()["worker-3"]);
+  expect(await store.prompt("worker-3", "one more")).toBe("queued");
+  await store.removeQueued("worker-3");
+  // A refresh already in flight may show it once more; the cancel's agent.prompt settles it.
+  await until(() => store.queue()["worker-3"] === undefined);
+  expect(mock.hostQueue.filter((p) => p.status === "queued").length).toBe(0);
+  // An idle agent gets it at once.
+  expect(await store.prompt("lead", "plan the release")).toBe("sent");
+  store.stop();
+});
+
+test("0.50: Stop is agent_interrupt; answers go through pane_keys / agent_prompt answer and clear the card", async () => {
+  const { store, mock } = await v50();
+  await store.stopAgent("worker-3");
+  expect(mock.callsOf("agentInterrupt").at(-1)).toEqual(["worker-3", "w1:p4"]);
+  expect(mock.callsOf("paneKeys").some((a) => (a[1] as string[])[0] === "Escape")).toBe(false);
+  await store.approve("worker-1", "1");
+  expect(mock.callsOf("paneKeys").at(-1)).toEqual(["w1:p2", ["1"]]);
+  expect(store.agentView("worker-1")?.needsInput).toBe(null);
+  await store.answer("worker-2", "Postgres");
+  expect(mock.callsOf("agentPrompt").at(-1)).toEqual(["worker-2", "Postgres", undefined, { answer: true }]);
+  expect(store.agentView("worker-2")?.needsInput).toBe(null);
+  // A new question after the answer shows again.
+  mock.setAgentState("worker-2", "needs_input", { text: "And the ORM?", answer_keys: [] });
+  await until(() => store.agentView("worker-2")?.needsInput?.question === "And the ORM?");
+  store.stop();
+});
+
+test("0.49 host: no 0.50 calls; the app queue, pane parsing and Escape stay", async () => {
+  const { store, mock } = await v4();
+  await until(() => store.agentFeatures() !== null);
+  expect(store.agentFeatures()?.transcript).toBe(false);
+  expect(store.harnesses()).toBe(null);
+  expect(store.agentView("worker-3")?.contextTokens).toBe(null);
+  expect(await store.prompt("worker-3", "later")).toBe("queued");
+  expect(store.queue()["worker-3"]?.volatile).toBe(true);
+  await store.stopAgent("worker-3");
+  expect(mock.callsOf("paneKeys").at(-1)).toEqual(["w1:p4", ["Escape"]]);
+  for (const m of ["agentTranscript", "agentPromptList", "agentInterrupt", "harnessStatus"]) expect(mock.callsOf(m).length).toBe(0);
+  store.stop();
+});
