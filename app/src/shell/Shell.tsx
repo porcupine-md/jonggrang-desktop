@@ -12,7 +12,7 @@ import { FirstRun } from "../screens/firstrun";
 import { setInboxTaskOpener } from "../screens/inbox";
 import { DesktopBody, MainArea, OverlayPanel, selectedKey, ShellToolbar, StatusBar } from "./Desktop";
 import { InspectorPanel } from "./InspectorPanel";
-import { buildMenu, isMac, requestComposerFocus, SHORTCUTS, type MenuCommands } from "./menu";
+import { buildMenu, isMac, keymap, requestComposerFocus, SHORTCUTS, type MenuCommands } from "./menu";
 import { createMobileNav, MobileShell } from "./Mobile";
 import { createNav } from "./nav";
 import { knownSpaces, Sidebar, sortAgentViews } from "./Sidebar";
@@ -331,7 +331,7 @@ export function Shell(props: ShellProps) {
 
       <AppToasts store={store} shell={shell} />
       <ErrorToasts store={store} shell={shell} />
-      <Overlays store={store} shell={shell} menu={() => buildMenu(cmds())} commands={paletteCommands} />
+      <Overlays store={store} shell={shell} menu={() => buildMenu(cmds())} commands={paletteCommands} keymap={keymap} />
     </View>
   );
 }

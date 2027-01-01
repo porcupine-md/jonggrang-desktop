@@ -5,15 +5,16 @@
 // (overlays.openPalette(), openGoToAgent(), openSessions(), openShortcuts()).
 //
 // Shell wiring: pass `menu={() => buildMenu(cmds())}` so the palette lists
-// every menu command and the sheet shows the live key map, and point the
-// Help ▸ Keyboard Shortcuts / Cmd+P items at `overlays.openShortcuts` /
-// `overlays.openGoToAgent`.
+// every menu command, and `keymap={keymap}` (shell/menu.ts, the §4 table): the
+// one source of the ⌘/ sheet and of the shortcuts palette commands show. Point
+// Help ▸ Keyboard Shortcuts / Cmd+P at `overlays.openShortcuts` / `openGoToAgent`.
 import { effect, untracked } from "nsh";
 import type { MenuItem } from "nsh/desktop";
 import type { Store } from "../../store";
 import type { ShellApi } from "../types";
 import { overlays, type OverlayController } from "./controller";
 import type { PaletteCommand } from "./entries";
+import type { KeymapRow } from "./keymap";
 import { GoToAnything } from "./GoToAnything";
 import { SessionsSwitcher } from "./SessionsSwitcher";
 import { ShortcutsSheet } from "./ShortcutsSheet";
@@ -27,11 +28,14 @@ export interface OverlaysProps {
   menu?: () => readonly (MenuItem | null | undefined | false)[];
   /** Extra palette commands from the shell. */
   commands?: () => PaletteCommand[];
+  /** The §4 keymap (shell/menu.ts keymap()). */
+  keymap?: () => readonly KeymapRow[];
 }
 
 export function Overlays(props: OverlaysProps) {
   const c = () => props.controller ?? overlays;
   const menu = () => props.menu?.() ?? [];
+  const keymap = () => props.keymap?.() ?? [];
   const state = () => c().current();
   // Crossing the phone / desktop breakpoint closes the palette: its phone and desktop forms differ.
   let lastLayout: string | undefined;
@@ -49,6 +53,7 @@ export function Overlays(props: OverlaysProps) {
           controller={c()}
           menu={menu()}
           commands={props.commands?.()}
+          keymap={keymap()}
           initialQuery={(state() as { query?: string } | null)?.query ?? ""}
           onClose={c().close}
         />
@@ -56,15 +61,41 @@ export function Overlays(props: OverlaysProps) {
       <If when={state()?.kind === "sessions"}>
         <SessionsSwitcher store={props.store} shell={props.shell} onClose={c().close} />
       </If>
-      <ShortcutsSheet open={state()?.kind === "shortcuts"} menu={menu()} onClose={c().close} />
+      <ShortcutsSheet open={state()?.kind === "shortcuts"} keymap={keymap()} onClose={c().close} />
     </>
   );
 }
 
 export { overlays, createOverlayController, PREFIXES, type OverlayController, type OverlayState, type Prefix } from "./controller";
-export { paletteEntries, visibleEntries, seenPaths, taskV3Status, type PaletteCommand, type PaletteEntry, type PaletteRow, type PaletteMark, type EntryContext } from "./entries";
-export { V3Palette, KeyHint, PaletteMarkView, type V3PaletteProps, type PaletteHint } from "./Palette";
-export { formatShortcut, shortcutGroups, menuCommands, filterGroups, type ShortcutGroup, type ShortcutRow, type MenuCommand } from "./keymap";
+export {
+  paletteEntries,
+  visibleEntries,
+  seenPaths,
+  taskV3Status,
+  taskPill,
+  agentOrder,
+  SECTIONS,
+  type PaletteCommand,
+  type PaletteEntry,
+  type PaletteRow,
+  type PaletteMark,
+  type PillTone,
+  type EntryContext,
+} from "./entries";
+export { V3Palette, KeyHint, PaletteMarkView, StatusPill, type V3PaletteProps, type PaletteHint } from "./Palette";
+export {
+  formatShortcut,
+  shortcutGroups,
+  menuCommands,
+  filterGroups,
+  keyOf,
+  sheetColumns,
+  SHEET_COLUMNS,
+  type KeymapRow,
+  type ShortcutGroup,
+  type ShortcutRow,
+  type MenuCommand,
+} from "./keymap";
 export { menuEntries, runMenu, isShell, type MenuContext } from "./menus";
 export { GoToAnything, type GoToAnythingProps } from "./GoToAnything";
 export { SessionsSwitcher, switchEntries, type SessionsSwitcherProps } from "./SessionsSwitcher";

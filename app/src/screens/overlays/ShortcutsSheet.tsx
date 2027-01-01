@@ -1,76 +1,85 @@
-// Keyboard Shortcuts (§5.8, Cmd+/ and Help menu): a searchable sheet grouped
-// like the menus, generated from the shell's key map (its application menu).
-// v3: a surface sheet with Inter rows; the search field and each group sit one
-// tone step up (raised) instead of nested borders; keys are borderless mono caps.
-import { Scroll, signal, Text, View } from "nsh";
-import { Input, Sheet as BaseSheet } from "nsh/base";
-import type { MenuItem } from "nsh/desktop";
+// ⌘/ Keyboard shortcuts (design/v4-SPEC.md §3.7, 10-shortcuts.png): a 900pt
+// panel over a dark scrim, three columns (Navigate, Board / Agent, Split /
+// Approvals, Inbox, Review). It lists exactly the §4 table: the rows come from
+// the shell's keymap(), the same source the palette's shortcuts use.
+import { keymap as keys, Text, View } from "nsh";
 import { Label, V3_RADIUS } from "../../ui";
-import { filterGroups, shortcutGroups } from "./keymap";
+import { keyOf, sheetColumns, type KeymapRow } from "./keymap";
+import { KeyHint } from "./Palette";
 
 export interface ShortcutsSheetProps {
   open: boolean;
-  /** The shell's application menu (`buildMenu(...)`). */
-  menu: readonly (MenuItem | null | undefined | false)[];
+  /** The §4 keymap (shell/menu.ts keymap()). */
+  keymap: readonly KeymapRow[];
   onClose: () => void;
 }
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
 export function ShortcutsSheet(props: ShortcutsSheetProps) {
-  const query = signal("");
-  const groups = () => filterGroups(shortcutGroups(props.menu), query());
   return (
-    <BaseSheet
-      testID="shortcuts"
-      open={props.open}
-      side="right"
-      accessibilityLabel="Keyboard Shortcuts"
-      onOpenChange={(e) => {
-        if (!e.open) props.onClose();
-      }}
-      backdropClass="bg-background/60"
-      popupClass="w-96 flex-col bg-surface"
-    >
-      <View class="flex-1 flex-col gap-3 p-4">
-        <Label size="lg" tone="strong">Keyboard Shortcuts</Label>
-        <Input
-          testID="shortcuts-search"
-          value={query()}
-          placeholder="Search shortcuts"
-          accessibilityLabel="Search shortcuts"
-          onChange={(e) => query.set(e.value)}
-          class={`h-8 bg-raised px-2.5 font-sans text-[13px] leading-[18px] text-strong ${V3_RADIUS.row}`}
-        />
-        <Scroll class="flex-1">
-          <View testID="shortcuts-list" class="flex-col gap-4">
-            <Each of={groups()}>
-              {(g) => (
-                <View testID={`shortcuts-group-${slug(g().title)}`} class="flex-col gap-1">
-                  <View class="h-5 justify-center px-2">
-                    <Label size="xs" tone="faint">{g().title.toUpperCase()}</Label>
-                  </View>
-                  <Each of={g().rows}>
-                    {(r) => (
-                      <View testID={`shortcut-${slug(r().label)}`} class={`h-7 flex-row items-center gap-2 px-2 hover:bg-raised ${V3_RADIUS.row}`}>
-                        <Label class="flex-1" tone={r().disabled ? "faint" : "text"} truncate>{r().label}</Label>
-                        <View class={`h-5 items-center justify-center bg-raised px-1.5 ${V3_RADIUS.sm}`}>
-                          <Text class="font-mono text-[11px] leading-[14px] text-foreground">{r().display}</Text>
-                        </View>
-                      </View>
-                    )}
-                  </Each>
-                </View>
-              )}
-            </Each>
-            <If when={groups().length === 0}>
-              <View class="px-2 py-3">
-                <Label testID="shortcuts-empty" tone="muted">No shortcuts match</Label>
-              </View>
-            </If>
+    <If when={props.open}>
+      <SheetPanel keymap={props.keymap} onClose={props.onClose} />
+    </If>
+  );
+}
+
+function SheetPanel(props: { keymap: readonly KeymapRow[]; onClose: () => void }) {
+  // Removed with the panel.
+  keys.bind("escape", () => props.onClose(), { when: "always" });
+  const toggle = () => keyOf(props.keymap, "shortcuts");
+  return (
+    <View testID="shortcuts" class="absolute inset-0 items-center pt-[200px]">
+      <View testID="shortcuts-scrim" class="absolute inset-0 bg-background/70" onPress={props.onClose} />
+      <View
+        testID="shortcuts-list"
+        accessibilityLabel="Keyboard shortcuts"
+        class={`w-[900px] max-w-full flex-col gap-4 border border-hairline bg-surface px-[22px] pb-6 pt-[18px] ${V3_RADIUS.card}`}
+      >
+        <View class="h-6 flex-row items-center gap-2">
+          <Label size="lg" tone="strong">Keyboard shortcuts</Label>
+          <If when={toggle()}>
+            <Label testID="shortcuts-toggle" size="sm" tone="faint">{`${toggle()} toggles this sheet`}</Label>
+          </If>
+          <View class="flex-1" />
+          <View testID="shortcuts-close" role="button" accessibilityLabel="Close" onPress={props.onClose}>
+            <KeyHint label="esc" />
           </View>
-        </Scroll>
+        </View>
+        <View class="flex-row gap-7">
+          <Each of={sheetColumns(props.keymap)}>
+            {(col, i) => (
+              <View testID={`shortcuts-col-${i() + 1}`} class="flex-1 flex-col gap-4">
+                <Each of={col()}>
+                  {(g) => (
+                    <View testID={`shortcuts-group-${slug(g().group)}`} class="flex-col">
+                      <View class="h-5 justify-center">
+                        <Text class="font-sans text-[11px] leading-[14px] font-semibold text-muted-foreground">{g().group.toUpperCase()}</Text>
+                      </View>
+                      <Each of={g().rows}>
+                        {(r) => (
+                          <View testID={`shortcut-${r().id}`} class="h-7 flex-row items-center gap-2 border-b border-hairline">
+                            <Label class="flex-1" truncate>{r().action}</Label>
+                            <View class="flex-row items-center gap-1">
+                              <Each of={[...r().keys]}>
+                                {(k) => (
+                                  <If when={k() !== "…"} else={<Text class="font-mono text-[11px] leading-[14px] text-faint">…</Text>}>
+                                    <KeyHint label={k()} />
+                                  </If>
+                                )}
+                              </Each>
+                            </View>
+                          </View>
+                        )}
+                      </Each>
+                    </View>
+                  )}
+                </Each>
+              </View>
+            )}
+          </Each>
+        </View>
       </View>
-    </BaseSheet>
+    </View>
   );
 }

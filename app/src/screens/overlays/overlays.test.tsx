@@ -1,4 +1,5 @@
-// Overlays over the mock store: palette, sessions switcher, shortcuts sheet, context menus.
+// Overlays over the v4 mock store: the ⌘K palette (§3.7), the ⌘/ shortcut sheet
+// (§4), the sessions switcher and context menus.
 import { expect, open, test } from "nsh/test";
 
 const ENTRY = "./overlays.entry.tsx";
@@ -11,85 +12,177 @@ async function connected(opts: object = desktop) {
 }
 
 const log = (app: { texts(s: string): string[] }) => app.texts("id:log").join("\n");
+const paletteText = (app: { texts(s: string): string[] }) => app.texts("id:goto").join(" ");
 
-test("palette lists agents, shells, tasks, files, projects, machines and commands", async () => {
-  const app = await connected();
-  await app.press("id:btn-palette");
+async function palette(app: Awaited<ReturnType<typeof connected>>, button = "id:btn-palette") {
+  await app.press(button);
   await app.waitFor("id:goto");
-  const t = app.texts("id:goto").join(" ");
-  for (const s of ["worker-1", "zsh", "login-form", "src/login/**", "app", "devbox", "Board", "Search Memory…"]) expect(t).toContain(s);
-  await app.press("id:goto >> text:worker-2");
-  await app.waitFor("id:goto", { state: "gone" });
-  expect(log(app)).toContain("open agent:devbox:app:worker-2 pin");
+  // The review item needs the review queue: wait for the contextual command.
+  await app.waitUntil(() => paletteText(app).includes("Approve api-auth") || button !== "id:btn-palette");
+}
+
+test("palette: groups Commands, Agents, Tasks, Files in order, uppercase, over a dark scrim, 640 wide", async () => {
+  const app = await connected();
+  await palette(app);
+  const t = paletteText(app);
+  for (const s of ["COMMANDS", "AGENTS", "TASKS"]) expect(t).toContain(s);
+  const y = (s: string) => app.layout(`id:goto >> text:${s}`)!.y;
+  expect(y("COMMANDS")).toBeLessThan(y("AGENTS"));
+  expect(y("AGENTS")).toBeLessThan(y("TASKS"));
+  expect(app.layout("id:palette-panel")!.width).toBe(640);
+  expect(app.layout("id:palette-scrim")!.width).toBe(1200);
+  const panel = app.layout("id:palette-panel")!;
+  expect(panel.y).toBeGreaterThan(100);
+  expect(panel.y).toBeLessThan(140);
+  // Footer: keys, prefixes and the sheet's key from the keymap.
+  // The footer fits the panel (Linux keys are wider than ⌘ glyphs).
+  const end = app.layout("id:goto-shortcuts")!;
+  expect(end.clipped).toBe(false);
+  expect(end.x + end.width).toBeLessThanOrEqual(panel.x + panel.width);
+  const footer = app.texts("id:goto-footer").join(" ");
+  for (const s of ["move", "run", "open in split", "Ctrl+⏎", "commands", "agents", "tasks", "Shortcuts", "Ctrl+Shift+/"]) expect(footer).toContain(s);
+  // Files sit below the fold of the list: a word brings them up, after the tasks.
+  await app.type("id:goto", "login");
+  await app.waitUntil(() => paletteText(app).includes("FILES"));
+  expect(y("TASKS")).toBeLessThan(y("FILES"));
+  expect(paletteText(app)).toContain("src/login/**");
+  // No unicode status glyphs: marks are drawn.
+  for (const g of ["●", "▸", "◐", "✔", "✖", "⊟"]) expect(t).not.toContain(g);
 });
 
-test("palette: '>' lists commands with their shortcuts", async () => {
+test("palette: contextual review commands first, with keymap shortcuts; the first result is selected", async () => {
   const app = await connected();
-  await app.press("id:btn-commands");
-  await app.waitFor("id:goto");
-  const t = app.texts("id:goto").join(" ");
+  await palette(app);
+  const t = paletteText(app);
+  expect(t).toContain("Review · product lane");
+  expect(t).toContain("Reject api-auth with comments");
+  expect(t).toContain("Open review queue");
+  expect(t).toContain("1 waiting for you");
+  const texts = app.texts();
+  for (const k of ["Ctrl+⏎", "Ctrl+Shift+R", "Ctrl+3", "Ctrl+1"]) expect(texts).toContain(k);
+  // Approve is the topmost row and is selected: Return approves.
+  const y = (s: string) => app.layout(`id:goto >> text:${s}`)!.y;
+  expect(y("Approve api-auth")).toBeLessThan(y("Reject api-auth with comments"));
+  await new Promise((r) => setTimeout(r, 50));
+  await app.keyboard.press("enter");
+  await app.waitFor("id:goto", { state: "gone" });
+  await app.waitUntil(() => app.texts("id:calls").join("").includes("reviewApprove"));
+  expect(app.texts("id:calls").join("")).toContain('"api-auth"');
+});
+
+test("palette: reject opens the Board; review queue opens the Inbox", async () => {
+  const app = await connected();
+  await palette(app);
+  await app.press("id:goto >> text:Reject api-auth with comments");
+  await app.waitFor("id:goto", { state: "gone" });
+  expect(log(app)).toContain("open view:board:app pin");
+  await palette(app);
+  await app.press("id:goto >> text:Open review queue");
+  expect(log(app)).toContain("open view:inbox pin");
+});
+
+test("palette: prefixes > @ # scope the groups; words filter; agents show pills and ⌘n", async () => {
+  const app = await connected();
+  await palette(app, "id:btn-commands");
+  let t = paletteText(app);
   for (const s of ["Toggle Inspector", "Toggle Sidebar", "Keyboard Shortcuts", "Switch Session or Project…", "Inbox"]) expect(t).toContain(s);
-  expect(t).not.toContain("worker-1");
+  expect(t).not.toContain("Signup flow");
+  expect(t).not.toContain("AGENTS");
   // Menu commands carry their shortcut, formatted for Linux.
   expect(t).toContain("Ctrl+Shift+B");
   expect(t).toContain("Ctrl+Alt+I");
-});
-
-test("palette: recent first, prefix scopes, split toggle, commands run", async () => {
-  const app = await connected();
-  await app.press("id:btn-palette");
-  await app.press("id:goto >> text:worker-1");
-  await app.press("id:btn-palette");
-  expect(app.texts("id:goto").join(" ")).toContain("Recent");
-  await app.press("id:goto-split");
-  await app.press("id:goto >> text:worker-2");
-  expect(log(app)).toContain("open agent:devbox:app:worker-2 split");
-
-  // Go to Agent… pre-fills "@": only agents and shells.
-  await app.press("id:btn-agent");
-  const t = app.texts("id:goto").join(" ");
-  expect(t).toContain("worker-1");
-  expect(t).not.toContain("login-form");
-  expect(t).not.toContain("Toggle Inspector");
-  await app.press("id:goto >> text:zsh");
-  expect(log(app)).toContain("open agent:devbox::zsh pin");
-
-  // Commands: shell extras and menu items run their handlers.
-  await app.press("id:btn-commands");
   await app.press("id:goto >> text:Toggle Inspector");
   expect(log(app)).toContain("cmd inspector");
-  await app.press("id:btn-commands");
+  await palette(app, "id:btn-commands");
   await app.press("id:goto >> text:Machines › devbox");
   expect(log(app)).toContain("menu machine devbox");
 
-  // A task opens the board.
-  await app.press("id:btn-palette");
-  await app.press("id:goto >> text:login-form Login form");
-  expect(log(app)).toContain("open view:board:app pin");
+  await palette(app, "id:btn-agent");
+  t = paletteText(app);
+  expect(t).toContain("worker-3");
+  expect(t).toContain("Working");
+  expect(t).toContain("Needs you");
+  expect(t).not.toContain("TASKS");
+  expect(t).not.toContain("Toggle Inspector");
+  // The first six agents in sidebar order jump with Ctrl+4…Ctrl+9.
+  expect(app.texts()).toContain("Ctrl+4");
 
-  // Keyboard Shortcuts from the palette.
-  await app.press("id:btn-commands");
-  await app.press("id:goto >> text:Keyboard Shortcuts");
-  await app.waitFor("id:shortcuts-list");
+  await app.type("id:goto", "worker-3");
+  await app.waitUntil(() => !paletteText(app).includes("worker-1"));
+  expect(paletteText(app)).toContain("worker-3");
+  await app.press("id:goto >> text:worker-3");
+  expect(log(app)).toContain("open agent:devbox:app:worker-3 pin");
+
+  await app.press("id:btn-palette");
+  await app.waitFor("id:goto");
+  await app.type("id:goto", "#");
+  await app.waitUntil(() => !paletteText(app).includes("COMMANDS"));
+  t = paletteText(app);
+  for (const s of ["billing", "Invoice totals", "Failed", "api-auth", "Review", "Blocked", "Done"]) expect(t).toContain(s);
+  expect(t).not.toContain("worker-1 ");
+  await app.press("id:goto >> text:Invoice totals");
+  expect(log(app)).toContain("open view:board:app pin");
 });
 
-test("shortcuts sheet: generated from the menu, grouped and searchable", async () => {
+test("palette: mod+enter opens the selection in a split", async () => {
+  const app = await connected();
+  await palette(app, "id:btn-agent");
+  await app.type("id:goto", "worker-3");
+  await app.waitUntil(() => !paletteText(app).includes("worker-1"));
+  await new Promise((r) => setTimeout(r, 50));
+  await app.keyboard.press("mod+enter");
+  await app.waitFor("id:goto", { state: "gone" });
+  expect(log(app)).toContain("open agent:devbox:app:worker-3 split");
+});
+
+test("palette: recent first on an empty query; All shortcuts opens the sheet", async () => {
+  const app = await connected();
+  await palette(app, "id:btn-agent");
+  await app.press("id:goto >> text:worker-2");
+  await palette(app);
+  expect(paletteText(app)).toContain("RECENT");
+  await app.press("id:goto-shortcuts");
+  await app.waitFor("id:shortcuts-list");
+  expect(app.shows("id:goto")).toBe(false);
+});
+
+const SHEET: [string, string[]][] = [
+  ["1", ["navigate", "board"]],
+  ["2", ["agent", "split"]],
+  ["3", ["approvals", "inbox", "review"]],
+];
+const ROWS = [
+  "views", "agent", "cycle", "next-needs-you", "palette", "new-task", "filter", "close-drawer",
+  "tabs", "composer", "send", "newline", "type-terminal", "stop", "split", "move-focus",
+  "allow-once", "allow-session", "allow-always", "deny", "inbox-move", "mark-done", "retry",
+  "approve", "reject", "comment",
+];
+
+test("shortcut sheet: three columns listing the §4 keymap; esc closes", async () => {
   const app = await connected();
   await app.press("id:btn-shortcuts");
   await app.waitFor("id:shortcuts-list");
-  expect(app.shows("id:shortcuts-group-view")).toBe(true);
-  expect(app.shows("id:shortcuts-group-go")).toBe(true);
-  expect(app.shows("id:shortcuts-group-help")).toBe(true);
-  // Roles with no label/shortcut leave Edit out.
-  expect(app.shows("id:shortcuts-group-edit")).toBe(false);
-  expect(app.texts("id:shortcut-toggle-sidebar").join(" ")).toContain("Ctrl+Shift+B");
-  expect(app.texts("id:shortcut-go-to-anything").join(" ")).toContain("Ctrl+K");
-  await app.type("id:shortcuts-search", "split");
-  expect(app.shows("id:shortcut-split-right")).toBe(true);
-  expect(app.shows("id:shortcut-toggle-sidebar")).toBe(false);
-  await app.clear("id:shortcuts-search");
-  await app.type("id:shortcuts-search", "zzz");
-  expect(app.shows("id:shortcuts-empty")).toBe(true);
+  for (const [col, groups] of SHEET) {
+    const c = app.layout(`id:shortcuts-col-${col}`)!;
+    for (const g of groups) {
+      const l = app.layout(`id:shortcuts-group-${g}`)!;
+      expect(l.x).toBeGreaterThanOrEqual(c.x - 1);
+      expect(l.x + l.width).toBeLessThanOrEqual(c.x + c.width + 1);
+    }
+  }
+  expect(app.layout("id:shortcuts-col-1")!.x).toBeLessThan(app.layout("id:shortcuts-col-2")!.x);
+  expect(app.layout("id:shortcuts-col-2")!.x).toBeLessThan(app.layout("id:shortcuts-col-3")!.x);
+  for (const r of ROWS) expect(app.shows(`id:shortcut-${r}`)).toBe(true);
+  expect(app.texts("id:shortcut-views").join(" ")).toContain("Ctrl+2");
+  expect(app.texts("id:shortcut-agent").join(" ")).toContain("…");
+  expect(app.texts("id:shortcut-reject").join(" ")).toContain("Ctrl+Shift+R");
+  expect(app.texts("id:shortcut-move-focus").join(" ")).toContain("Ctrl+Alt+→");
+  expect(app.texts("id:shortcuts-toggle").join(" ")).toContain("Ctrl+Shift+/ toggles this sheet");
+  // Three columns, upper-case group labels.
+  const t = app.texts("id:shortcuts-list").join(" ");
+  for (const g of ["NAVIGATE", "BOARD", "AGENT", "SPLIT", "APPROVALS", "INBOX", "REVIEW"]) expect(t).toContain(g);
+  await app.keyboard.press("escape");
+  await app.waitFor("id:shortcuts-list", { state: "gone" });
 });
 
 test("sessions switcher: projects by session, then machines", async () => {
@@ -122,54 +215,28 @@ test("agent context menu: open, split, inspect, actions", async () => {
   expect(log(app)).toContain("open view:board:app pin");
 });
 
-test("phone: palette is full screen and lists the same result sections as on desktop", async () => {
+test("phone: palette is full screen and lists the same groups as on desktop", async () => {
   const app = await connected({ width: 390, height: 844 });
   await app.press("id:btn-palette");
   await app.waitFor("id:goto");
-  expect(app.shows("id:goto-split")).toBe(false);
+  expect(app.shows("id:palette-scrim")).toBe(false);
   expect(app.layout("id:overlay-palette")?.width).toBe(390);
-  // The results are on screen (the list was 0 high at phone width).
   await app.waitFor("id:goto >> text:worker-2");
-  const t = app.texts("id:goto").join(" ");
-  for (const s of ["Agents", "Shells", "Tasks", "login-form"]) expect(t).toContain(s);
+  const t = paletteText(app);
+  for (const s of ["Commands", "Agents", "Tasks", "login-form"]) expect(t).toContain(s);
   expect(app.layout("id:goto >> text:worker-2")!.height).toBeGreaterThan(0);
 });
 
-test("desktop palette: near the top, Open as split inside the panel footer", async () => {
-  const app = await connected();
+test("phone palette: a task's status pill sits at the right of its row", async () => {
+  const app = await connected({ width: 390, height: 844 });
   await app.press("id:btn-palette");
   await app.waitFor("id:goto");
-  const panel = app.layout("id:goto")!;
-  expect(panel.y).toBeGreaterThan(60);
-  expect(panel.y).toBeLessThan(100);
-  const split = app.layout("id:goto-split")!;
-  const footer = app.layout("id:goto-footer")!;
-  // Inside the panel's footer row, at its right end.
-  expect(split.y).toBeGreaterThanOrEqual(footer.y);
-  expect(split.y + split.height).toBeLessThanOrEqual(footer.y + footer.height);
-  expect(split.y + split.height).toBeLessThanOrEqual(panel.y + panel.height);
-  expect(split.x + split.width).toBeLessThanOrEqual(panel.x + panel.width);
-  expect(split.x).toBeGreaterThan(panel.x + panel.width / 2);
-});
-
-test("v3 palette: marks are drawn from entry data, never unicode glyphs; shortcuts are keycaps", async () => {
-  const app = await connected();
-  await app.press("id:btn-palette");
-  await app.waitFor("id:goto");
-  const t = app.texts("id:goto").join(" ");
-  for (const g of ["●", "▸", "▹", "⌂", "▤", "◐", "✔", "✖", "⊟"]) expect(t).not.toContain(g);
-  // Section labels are sentence case; the panel is the v3 rounded surface.
-  expect(t).toContain("Agents");
-  expect(t).not.toContain("AGENTS");
-  expect(app.viewStyle("id:goto")?.cornerRadii).toEqual([12, 12, 12, 12]);
-  expect(app.texts("id:goto-split").join(" ")).toContain("Open as split");
-  await app.press("id:goto-split");
-  expect(app.texts("id:goto-split").join(" ")).toContain("Split: on");
-  const cmds = await connected();
-  await cmds.press("id:btn-commands");
-  await cmds.waitFor("id:goto");
-  // The shortcut is its own text (a keycap), apart from the label.
-  expect(cmds.texts()).toContain("Ctrl+Shift+B");
+  await app.type("id:goto", "#billing");
+  await app.waitFor("id:goto >> text:Invoice totals");
+  const label = app.layout("id:goto >> text:Invoice totals")!;
+  const pill = app.layout("id:goto >> text:Failed")!;
+  expect(Math.abs(pill.y + pill.height / 2 - (label.y + label.height / 2))).toBeLessThan(6);
+  expect(pill.x).toBeGreaterThanOrEqual(label.x + label.width);
 });
 
 test("v3 sessions switcher: same panel, no glyphs", async () => {
@@ -181,37 +248,12 @@ test("v3 sessions switcher: same panel, no glyphs", async () => {
   for (const g of ["●", "▸", "▹", "⌂", "＋", "✎", "✖"]) expect(t).not.toContain(g);
 });
 
-test("phone palette: a task's status pill sits at the right of its row, not over the id", async () => {
-  const app = await connected({ width: 390, height: 844 });
-  await app.press("id:btn-palette");
-  await app.waitFor("id:goto >> text:api-auth Auth API");
-  const label = app.layout("id:goto >> text:api-auth Auth API")!;
-  const pill = app.layout("id:goto >> text:Needs you")!;
-  // Same row, right of the label (it used to overflow the 20pt mark column to the left edge).
-  expect(Math.abs(pill.y + pill.height / 2 - (label.y + label.height / 2))).toBeLessThan(6);
-  expect(pill.x).toBeGreaterThanOrEqual(label.x + label.width);
-});
-
-test("palette opens with the first row highlighted: Return opens it", async () => {
-  const app = await connected();
-  await app.press("id:btn-palette");
-  await app.waitFor("id:goto");
-  // The topmost agent row (needs you first, then the team's order).
-  const y = (n: string) => app.layout(`id:goto >> text:${n}`)!.y;
-  const first = ["lead", "worker-1", "worker-2"].sort((a, b) => y(a) - y(b))[0];
-  await new Promise((r) => setTimeout(r, 50));
-  await app.keyboard.press("enter");
-  await app.waitFor("id:goto", { state: "gone" });
-  expect(log(app)).toContain(`open agent:devbox:app:${first} pin`);
-});
-
 test("palette closes when the window crosses the phone / desktop breakpoint", async () => {
   const app = await connected();
   await app.press("id:btn-palette");
   await app.waitFor("id:goto");
   await app.setViewport(390, 844);
   await app.waitFor("id:goto", { state: "gone" });
-  // Reopened at phone width, it is the full-screen form.
   await app.press("id:btn-palette");
   await app.waitFor("id:goto");
   expect(app.layout("id:overlay-palette")?.width).toBe(390);

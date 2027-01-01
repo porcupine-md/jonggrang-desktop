@@ -1,16 +1,22 @@
 // Test entry: <Overlays> over the offline mock store with a recording shell
-// (overlays.test.tsx). The menu below stands in for the shell's buildMenu().
+// (overlays.test.tsx). The menu below stands in for the shell's buildMenu(); the
+// keymap is the shell's real one (the §4 table). v4 data: worker-7's api-auth
+// waits on the user's product lane, so "Approve api-auth" shows.
 import { computed, mount, signal, Text, View, windowSize } from "nsh";
 import type { MenuItem } from "nsh/desktop";
 import { Window } from "nsh/desktop";
-import { MockBackend, setStore } from "../../store";
+import { MockBackend, setStore, v4Data } from "../../store";
+import { keymap } from "../../shell/menu";
 import { Button } from "../../ui";
 import { itemKey, type NavItem, type ShellApi } from "../types";
 import { createOverlayController, ItemContextMenu, Overlays } from "./index";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 50, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 50 };
-const store = setStore(new MockBackend(), FAST);
-void store.connect("devbox").catch(() => {});
+const mock = new MockBackend(v4Data());
+const store = setStore(mock, FAST);
+void store.connect("devbox", "app").catch(() => {});
+const calls = signal("");
+setInterval(() => calls.set(mock.calls.filter(([m]) => m === "reviewApprove").map(([m, a]) => `${m}(${JSON.stringify(a)})`).join("\n")), 20);
 
 const log = signal<string[]>([]);
 const record = (s: string) => log.set([...log(), s]);
@@ -64,11 +70,13 @@ mount(() => (
         </ItemContextMenu>
         <Text testID="agents" class="text-foreground">{store.agents().map((a) => a.name).join(",")}</Text>
         <Text testID="log" class="text-foreground">{log().join("\n")}</Text>
+        <Text testID="calls" class="text-foreground">{calls()}</Text>
         <Overlays
           store={store}
           shell={shell}
           controller={controller}
           menu={menu}
+          keymap={keymap}
           commands={() => [{ id: "inspector", label: "Toggle Inspector", shortcut: "ctrl+alt+i", run: () => record("cmd inspector") }]}
         />
       </View>

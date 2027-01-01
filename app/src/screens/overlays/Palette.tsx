@@ -6,8 +6,8 @@
 // ui's CommandPalette stays the v2 mono one for screens not yet on v3.
 import { Text, View, type JSX } from "nsh";
 import { Command, type CommandItem, type CommandRef } from "nsh/base";
-import { HarnessIcon, Label, LetterAvatar, StatusIndicator, V3_RADIUS } from "../../ui";
-import type { PaletteMark, PaletteRow } from "./entries";
+import { HarnessIcon, Icon, Label, LetterAvatar, StatusIndicator, V3_RADIUS } from "../../ui";
+import type { PaletteMark, PaletteRow, PillTone } from "./entries";
 
 /** One footer hint: a key and what it does (`↵` open). */
 export interface PaletteHint {
@@ -30,7 +30,31 @@ export interface V3PaletteProps {
   fill?: boolean;
   /** Extra control at the right end of the footer (Open as split). */
   footerEnd?: JSX.Element;
+  /** The v4 ⌘K form (§3.7): a search icon and an esc key in the field, 36pt rows, uppercase group labels. */
+  v4?: boolean;
+  /** Off: `items` are already filtered for `query` (the app's own matching). Default true. */
+  filterable?: boolean;
+  /** The highlighted row moved (⌘⏎ acts on it). */
+  onHighlight?: (id: string | null) => void;
   testID?: string;
+}
+
+const PILL_CLASS: Record<PillTone, [string, string]> = {
+  blue: ["bg-tone-blue/20", "text-tone-blue"],
+  amber: ["bg-tone-amber-bg", "text-tone-amber"],
+  red: ["bg-tone-red-bg", "text-tone-red"],
+  violet: ["bg-tone-violet-bg", "text-tone-violet"],
+  green: ["bg-tone-green/15", "text-tone-green"],
+  neutral: ["bg-raised", "text-muted-foreground"],
+};
+
+/** A §2 status pill (Working, Review, Failed, Blocked, Done): a tinted label, never colour alone. */
+export function StatusPill(props: { label: string; tone: PillTone; testID?: string }) {
+  return (
+    <View testID={props.testID} accessibilityLabel={props.label} class={`h-[18px] flex-row items-center px-1.5 ${V3_RADIUS.row} ${PILL_CLASS[props.tone][0]}`}>
+      <Text class={`font-sans text-[11px] leading-[14px] font-medium ${PILL_CLASS[props.tone][1]}`}>{props.label}</Text>
+    </View>
+  );
 }
 
 /** A shortcut or key as a borderless mono keycap on raised. */
@@ -91,8 +115,12 @@ export function V3Palette(props: V3PaletteProps) {
         accessibilityLabel={props.title ?? "Jump to"}
         autoFocus
         separator={false}
+        filterable={props.filterable ?? true}
         onSelect={(e) => props.onSelect(e.id)}
+        onHighlightChange={props.onHighlight ? (e) => props.onHighlight!(e.highlighted) : undefined}
         onCancel={props.onCancel}
+        searchPrefix={props.v4 ? <Icon name="search" tone="muted" /> : undefined}
+        searchSuffix={props.v4 ? <KeyHint label="esc" /> : undefined}
         header={
           props.title ? (
             <View class="px-3 pt-3">
@@ -100,10 +128,10 @@ export function V3Palette(props: V3PaletteProps) {
             </View>
           ) : undefined
         }
-        searchBarClass="h-11 flex-row items-center px-3"
-        searchClass="flex-1 font-sans text-[15px] leading-[20px] text-strong"
-        listClass={props.fill ? "flex-1 px-1.5 pb-1.5" : "max-h-[360px] px-1.5 pb-1.5"}
-        itemClass={`group h-7 flex-row items-center gap-2 px-2 ${V3_RADIUS.row} focus:bg-raised`}
+        searchBarClass={props.v4 ? "h-[52px] flex-row items-center gap-2.5 border-b border-hairline px-4" : "h-11 flex-row items-center px-3"}
+        searchClass={props.v4 ? "flex-1 font-sans text-[16px] leading-[22px] text-strong" : "flex-1 font-sans text-[15px] leading-[20px] text-strong"}
+        listClass={props.fill ? "flex-1 px-1.5 pb-1.5" : props.v4 ? "max-h-[420px] px-1.5 pb-1.5" : "max-h-[360px] px-1.5 pb-1.5"}
+        itemClass={`group ${props.v4 ? "h-9 px-2.5" : "h-7 px-2"} flex-row items-center gap-2 ${V3_RADIUS.row} focus:bg-raised`}
         renderItem={(e) => {
           const row = () => byId().get(e.id);
           return (
@@ -111,10 +139,13 @@ export function V3Palette(props: V3PaletteProps) {
               <If when={row()?.mark}>
                 <PaletteMarkView mark={row()!.mark!} />
               </If>
+              <If when={row()?.code}>
+                <Text class="font-mono text-[12px] leading-[16px] text-muted-foreground">{row()!.code!}</Text>
+              </If>
               <Text
                 class={`font-sans text-[13px] leading-[18px] line-clamp-1 ${row()?.destructive ? "text-tone-red" : "text-foreground group-focus:text-strong"}`}
               >
-                {e.label}
+                {row()?.label ?? e.label}
               </Text>
               <If when={row()?.hint}>
                 <Text class="flex-1 font-sans text-[12px] leading-[16px] text-faint line-clamp-1">{row()!.hint!}</Text>
@@ -122,7 +153,10 @@ export function V3Palette(props: V3PaletteProps) {
               <If when={!row()?.hint}>
                 <View class="flex-1" />
               </If>
-              <If when={row()?.status && row()!.status !== "idle"}>
+              <If when={row()?.pill}>
+                <StatusPill label={row()!.pill!.label} tone={row()!.pill!.tone} />
+              </If>
+              <If when={!row()?.pill && row()?.status && row()!.status !== "idle"}>
                 <StatusIndicator status={row()!.status!} showIdle={false} />
               </If>
               <If when={row()?.shortcut}>
@@ -131,11 +165,17 @@ export function V3Palette(props: V3PaletteProps) {
             </View>
           );
         }}
-        renderGroup={(g) => (
-          <View class="h-7 justify-end px-2 pb-1">
-            <Label size="xs" tone="faint" medium>{g.heading}</Label>
-          </View>
-        )}
+        renderGroup={(g) =>
+          props.v4 ? (
+            <View class="h-7 justify-end px-2.5 pb-1">
+              <Text class="font-sans text-[11px] leading-[14px] font-semibold text-faint">{g.heading.toUpperCase()}</Text>
+            </View>
+          ) : (
+            <View class="h-7 justify-end px-2 pb-1">
+              <Label size="xs" tone="faint" medium>{g.heading}</Label>
+            </View>
+          )
+        }
         empty={
           <View class="px-3 py-4">
             <Label tone="muted">{props.emptyText ?? "No matches"}</Label>
@@ -143,7 +183,10 @@ export function V3Palette(props: V3PaletteProps) {
         }
         footer={
           (props.hints && props.hints.length > 0) || props.footerEnd ? (
-            <View testID={props.testID ? `${props.testID}-footer` : undefined} class="h-8 flex-row items-center gap-3 bg-raised/40 px-3">
+            <View
+              testID={props.testID ? `${props.testID}-footer` : undefined}
+              class={`${props.v4 ? "h-9 gap-2 border-t border-hairline px-3" : "h-8 gap-3 bg-raised/40 px-3"} flex-row items-center`}
+            >
               <Each of={props.hints ?? []}>
                 {(h) => (
                   <View class="flex-row items-center gap-1">

@@ -11,8 +11,8 @@ export type OverlayState =
   | { kind: "sessions" }
   | { kind: "shortcuts" };
 
-/** Palette search prefixes (§5.7): `>` commands, `@` agents, `#` tasks, `/` files, `?` memory. */
-export const PREFIXES = [">", "@", "#", "/", "?"] as const;
+/** Palette search prefixes (§3.7): `>` commands, `@` agents, `#` tasks, `/` files. */
+export const PREFIXES = [">", "@", "#", "/"] as const;
 export type Prefix = (typeof PREFIXES)[number];
 
 export const MAX_RECENT = 8;
@@ -32,7 +32,8 @@ export function createOverlayController() {
     /** Cmd/Ctrl+P: the palette with `@` pre-filled. */
     openGoToAgent: () => current.set({ kind: "palette", query: "@" }),
     openSessions: () => current.set({ kind: "sessions" }),
-    openShortcuts: () => current.set({ kind: "shortcuts" }),
+    /** ⌘/ toggles the shortcut sheet (§3.7): a second press closes it. */
+    openShortcuts: () => current.set(current()?.kind === "shortcuts" ? null : { kind: "shortcuts" }),
     close: () => current.set(null),
     isOpen: (kind: NonNullable<OverlayState>["kind"]) => current()?.kind === kind,
     /** Records a chosen palette entry for the empty-query "Recent" section. */

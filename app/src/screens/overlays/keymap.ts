@@ -125,3 +125,38 @@ export function filterGroups(groups: ShortcutGroup[], query: string): ShortcutGr
     }))
     .filter((g) => g.rows.length > 0);
 }
+
+// ---------------------------------------------------------------- the v4 §4 keymap
+
+/**
+ * One row of the §4 keyboard table (design/v4-SPEC.md), as the shell's `keymap()` (shell/menu.ts)
+ * gives it: the single source for the ⌘/ sheet and the shortcuts palette commands show. `keys`
+ * are keycaps already in the platform's form; "…" marks a range (⌘4 … ⌘9).
+ */
+export interface KeymapRow {
+  id: string;
+  group: string;
+  action: string;
+  keys: readonly string[];
+}
+
+/** The shortcut of keymap row `id` for a palette command: its `index`th key, else all its keys. */
+export function keyOf(keymap: readonly KeymapRow[], id: string, index?: number): string | undefined {
+  const row = keymap.find((r) => r.id === id);
+  if (!row) return undefined;
+  return index === undefined ? row.keys.join(" ") : row.keys[index];
+}
+
+/** The ⌘/ sheet's three columns (10-shortcuts.png). A group not named here is left out (Help sits in the title). */
+export const SHEET_COLUMNS: readonly (readonly string[])[] = [
+  ["Navigate", "Board"],
+  ["Agent", "Split"],
+  ["Approvals", "Inbox", "Review"],
+];
+
+/** The keymap's rows by sheet column and group, in keymap order. */
+export function sheetColumns(keymap: readonly KeymapRow[]): { group: string; rows: KeymapRow[] }[][] {
+  return SHEET_COLUMNS.map((groups) =>
+    groups.map((group) => ({ group, rows: keymap.filter((r) => r.group === group) })).filter((g) => g.rows.length > 0),
+  );
+}

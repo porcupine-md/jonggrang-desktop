@@ -41,14 +41,17 @@ export const SHORTCUTS = {
 };
 
 /**
- * The §4 keyboard table (design/v4-SPEC.md), one source for the shortcut sheet and the palette.
- * `keys` are display strings of the platform (⌘ on macOS, Ctrl elsewhere); `bound` says whether
- * the shell binds the key itself (the others belong to the screen that has the focus).
+ * The §4 keyboard table (design/v4-SPEC.md), the one source for the ⌘/ shortcut sheet and the
+ * shortcuts the ⌘K palette shows. One row per action as the sheet draws it (10-shortcuts.png).
+ * `keys` are keycaps in the platform's form (⌘ on macOS, Ctrl elsewhere; "…" is a range);
+ * `bound` says whether the shell binds the key itself (the others belong to the screen with the
+ * focus). `id` is stable: the palette looks shortcuts up by it.
  */
 export interface KeymapEntry {
-  group: "Navigate" | "Agent" | "Board" | "Split" | "Approvals" | "Inbox" | "Review" | "Help";
-  keys: string;
+  id: string;
+  group: "Navigate" | "Board" | "Agent" | "Split" | "Approvals" | "Inbox" | "Review" | "Help";
   action: string;
+  keys: string[];
   bound: boolean;
 }
 
@@ -56,21 +59,33 @@ export function keymap(): KeymapEntry[] {
   const L = shortcutLabel;
   const S = SHORTCUTS;
   return [
-    { group: "Navigate", keys: `${L(S.board())} / ${L(S.agents())} / ${L(S.inbox())}`, action: "Board / Agents / Inbox", bound: true },
-    { group: "Navigate", keys: `${L(S.agent(1))}…${L(S.agent(6))}, ${L(S.cycleAgents())}`, action: "Jump to agent n / cycle agents", bound: true },
-    { group: "Navigate", keys: L(S.nextNeedsYou()), action: "Next needs-you item", bound: true },
-    { group: "Agent", keys: `${L("mod+j")} / ${L("mod+t")}`, action: "Conversation / Terminal tab", bound: false },
-    { group: "Agent", keys: L(S.focusComposer()), action: "Focus the composer (on the Board: talk to the lead)", bound: true },
-    { group: "Agent", keys: `⏎ / ${L("shift+enter")} / ${L("mod+enter")}`, action: "Send or queue / newline / type into the terminal", bound: false },
-    { group: "Agent", keys: "Esc", action: "Stop the agent / Deny / close the drawer", bound: false },
-    { group: "Approvals", keys: "1 / 2 / 3", action: "Approve once / session / always", bound: false },
-    { group: "Split", keys: `${L("mod+\\")}, ${L("mod+alt+left")} / ${L("mod+alt+right")}`, action: "Split, move focus", bound: false },
-    { group: "Board", keys: "N, /", action: "New task, filter", bound: false },
-    { group: "Review", keys: `${L("mod+enter")}, ${L("mod+shift+r")}`, action: "Approve, reject with comments", bound: false },
-    { group: "Help", keys: `${L(S.palette())}, ${L(S.shortcuts())}`, action: "Palette, shortcut sheet", bound: true },
-    { group: "Inbox", keys: "J / K, E", action: "Move, mark done", bound: false },
-    { group: "Inbox", keys: "R", action: "Retry a failed gate", bound: false },
-    { group: "Review", keys: "C", action: "Comment on the focused diff line", bound: false },
+    { id: "views", group: "Navigate", action: "Board, Agents, Inbox", keys: [L(S.board()), L(S.agents()), L(S.inbox())], bound: true },
+    { id: "agent", group: "Navigate", action: "Jump to agent n", keys: [L(S.agent(1)), "…", L(S.agent(6))], bound: true },
+    { id: "cycle", group: "Navigate", action: "Cycle agents", keys: [L(S.cycleAgents())], bound: true },
+    { id: "next-needs-you", group: "Navigate", action: "Next needs-you item", keys: [L(S.nextNeedsYou())], bound: true },
+    { id: "palette", group: "Navigate", action: "Palette", keys: [L(S.palette())], bound: true },
+    { id: "new-task", group: "Board", action: "New task (to the lead)", keys: ["N"], bound: false },
+    { id: "filter", group: "Board", action: "Filter tasks", keys: ["/"], bound: false },
+    { id: "close-drawer", group: "Board", action: "Close the drawer", keys: [L("escape")], bound: false },
+    { id: "tabs", group: "Agent", action: "Conversation / Terminal", keys: [L("mod+j"), L("mod+t")], bound: false },
+    { id: "composer", group: "Agent", action: "Focus the composer", keys: [L(S.focusComposer())], bound: true },
+    { id: "send", group: "Agent", action: "Send, or queue if busy", keys: [L("enter")], bound: false },
+    { id: "newline", group: "Agent", action: "New line", keys: [L("shift+enter")], bound: false },
+    { id: "type-terminal", group: "Agent", action: "Type into the terminal", keys: [L("mod+enter")], bound: false },
+    { id: "stop", group: "Agent", action: "Stop the agent", keys: [L("escape")], bound: false },
+    { id: "split", group: "Split", action: "Split with another agent", keys: [L("mod+\\")], bound: false },
+    { id: "move-focus", group: "Split", action: "Move focus", keys: [L(S.prevSplit()), L(S.nextSplit())], bound: true },
+    { id: "allow-once", group: "Approvals", action: "Allow once", keys: ["1"], bound: false },
+    { id: "allow-session", group: "Approvals", action: "Allow for session", keys: ["2"], bound: false },
+    { id: "allow-always", group: "Approvals", action: "Always allow", keys: ["3"], bound: false },
+    { id: "deny", group: "Approvals", action: "Deny", keys: [L("escape")], bound: false },
+    { id: "inbox-move", group: "Inbox", action: "Next / previous item", keys: ["J", "K"], bound: false },
+    { id: "mark-done", group: "Inbox", action: "Mark done", keys: ["E"], bound: false },
+    { id: "retry", group: "Inbox", action: "Retry a failed gate", keys: ["R"], bound: false },
+    { id: "approve", group: "Review", action: "Approve", keys: [L("mod+enter")], bound: false },
+    { id: "reject", group: "Review", action: "Reject with comments", keys: [L("mod+shift+r")], bound: false },
+    { id: "comment", group: "Review", action: "Comment on the line", keys: ["C"], bound: false },
+    { id: "shortcuts", group: "Help", action: "Shortcut sheet", keys: [L(S.shortcuts())], bound: true },
   ];
 }
 
@@ -85,10 +100,10 @@ export const requestComposerFocus = () => composerFocusRequest.set(composerFocus
 export function shortcutLabel(s: string): string {
   const parts = s.split("+");
   if (isMac()) {
-    const glyph: Record<string, string> = { mod: "⌘", cmd: "⌘", ctrl: "⌃", alt: "⌥", shift: "⇧", enter: "↩", left: "←", right: "→" };
+    const glyph: Record<string, string> = { mod: "⌘", cmd: "⌘", ctrl: "⌃", alt: "⌥", shift: "⇧", enter: "⏎", escape: "esc", tab: "⇥", left: "←", right: "→" };
     return parts.map((p) => glyph[p] ?? p.toUpperCase()).join("");
   }
-  const name: Record<string, string> = { mod: "Ctrl", ctrl: "Ctrl", alt: "Alt", shift: "Shift", pagedown: "PgDn", pageup: "PgUp", left: "←", right: "→" };
+  const name: Record<string, string> = { mod: "Ctrl", ctrl: "Ctrl", alt: "Alt", shift: "Shift", enter: "⏎", escape: "Esc", tab: "Tab", pagedown: "PgDn", pageup: "PgUp", left: "←", right: "→" };
   return parts.map((p) => name[p] ?? p.toUpperCase()).join("+");
 }
 

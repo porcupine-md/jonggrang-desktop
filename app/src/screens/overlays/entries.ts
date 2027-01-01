@@ -1,14 +1,16 @@
-// Go to Anything (§5.7, §6.7): every palette entry with what choosing it does.
-// Agents, shells, tasks, files (paths the board has seen), projects, machines,
-// views, memory and commands (the shell's menu, with shortcuts, and the
-// overlays' own). Pure over the store: no UI.
+// The v4 ⌘K palette's entries (design/v4-SPEC.md §3.7) with what choosing each
+// does, in four groups: Commands (contextual ones first: Approve <task> while a
+// review waits for the user; then views, the overlays' own, the shell's extras
+// and its menu), Agents (and shells), Tasks, Files (paths the board has seen).
+// Shortcuts come from the §4 keymap. Pure over the store: no UI.
 import type { MenuItem } from "nsh/desktop";
-import type { Store } from "../../store";
-import { BOARD_STATUS, TASK_STATUS, v3Status, type PaletteItem, type TaskStatus, type V3Status } from "../../ui";
+import type { AgentState, AgentView, Store } from "../../store";
+import { TASK_STATUS, type PaletteItem, type TaskStatus, type V3Status } from "../../ui";
+import { openTaskDrawer } from "../drawer";
 import type { NavItem, OpenMode, ShellApi, ViewId } from "../types";
 import type { OverlayController, Prefix } from "./controller";
-import { formatShortcut, menuCommands } from "./keymap";
-import { agentRows, needsYou, projectName, shellPanes } from "./status";
+import { formatShortcut, keyOf, menuCommands, type KeymapRow } from "./keymap";
+import { projectName, shellPanes } from "./status";
 
 /** A command the shell adds to the palette (toggle sidebar, split…). */
 export interface PaletteCommand {
@@ -30,9 +32,16 @@ export type PaletteMark =
   | { kind: "status"; status: V3Status } // dots / spinner only: a pill status goes in `status`
   | { kind: "letter"; letter: string; mono?: boolean };
 
+/** A status pill's tone (§2): working blue, needs-you amber, failed red, blocked violet, done green. */
+export type PillTone = "blue" | "amber" | "red" | "violet" | "green" | "neutral";
+
 /** A row of a v3 palette (Go to Anything, the sessions switcher). `glyph` is unused in v3. */
 export interface PaletteRow extends PaletteItem {
   mark?: PaletteMark;
+  /** A mono code before the label (a task id). */
+  code?: string;
+  /** A status pill at the right (§2 labels). */
+  pill?: { label: string; tone: PillTone };
   /** A status drawn at the right (StatusIndicator; idle draws nothing). */
   status?: V3Status;
   /** A shortcut, already formatted (`Ctrl+Shift+B`), drawn as a mono keycap. */
@@ -53,26 +62,21 @@ export interface EntryContext {
   /** The shell's application menu (its key map); its commands join the palette. */
   menu?: readonly (MenuItem | null | undefined | false)[];
   commands?: PaletteCommand[];
+  /** The §4 keymap (shell/menu.ts keymap()): the shortcuts commands show. */
+  keymap?: readonly KeymapRow[];
 }
 
-export const SECTION_PREFIX: Record<string, Prefix> = {
-  "Needs you": "@",
-  Agents: "@",
-  Shells: "@",
-  Tasks: "#",
-  Files: "/",
-  Memory: "?",
-  Commands: ">",
-  Views: ">",
-};
+/** The four groups, in order (§3.7), and the prefix that scopes each. */
+export const SECTIONS = ["Commands", "Agents", "Tasks", "Files"] as const;
+export const SECTION_PREFIX: Record<string, Prefix> = { Commands: ">", Agents: "@", Tasks: "#", Files: "/" };
 
-const VIEWS: [ViewId, string][] = [
-  ["inbox", "Inbox"],
-  ["activity", "Activity"],
-  ["board", "Board"],
-  ["files", "Files"],
-  ["memory", "Memory"],
-  ["machines", "Machines"],
+const VIEWS: [ViewId, string, number | null][] = [
+  ["board", "Board", 0],
+  ["inbox", "Inbox", 2],
+  ["activity", "Activity", null],
+  ["files", "Files", null],
+  ["memory", "Memory", null],
+  ["machines", "Machines", null],
 ];
 
 const taskSpec = (s?: string | null) => TASK_STATUS[(s ?? "queued") as TaskStatus] ?? TASK_STATUS.queued;
@@ -96,6 +100,41 @@ export function taskV3Status(s?: string | null): V3Status {
   }
 }
 
+/** A task's §2 pill: Working, Review (waiting on a lane), Failed (gate failed), Blocked, Done, Queued. */
+export function taskPill(s?: string | null): { label: string; tone: PillTone } {
+  switch (s) {
+    case "running":
+    case "claimed":
+      return { label: "Working", tone: "blue" };
+    case "approval":
+      return { label: "Review", tone: "neutral" };
+    case "review":
+      return { label: "Failed", tone: "red" };
+    case "blocked":
+    case "waiting":
+      return { label: "Blocked", tone: "violet" };
+    case "done":
+      return { label: "Done", tone: "green" };
+    default:
+      return { label: "Queued", tone: "neutral" };
+  }
+}
+
+const AGENT_PILL: Record<AgentState, { label: string; tone: PillTone } | undefined> = {
+  "needs-you": { label: "Needs you", tone: "amber" },
+  failed: { label: "Failed", tone: "red" },
+  blocked: { label: "Blocked", tone: "violet" },
+  working: { label: "Working", tone: "blue" },
+  idle: undefined,
+  done: { label: "Done", tone: "green" },
+};
+
+/** Agents in sidebar order (needs-you and failed first, then by name): ⌘4…⌘9 jump to the first six. */
+export function agentOrder(views: AgentView[]): AgentView[] {
+  const rank = (v: AgentView) => (v.state === "needs-you" || v.state === "failed" ? 0 : 1);
+  return [...views].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+
 /** Paths the board has seen: leases and the open task's paths (no file listing in the API). */
 export function seenPaths(store: Store): string[] {
   const set = new Set<string>();
@@ -104,145 +143,178 @@ export function seenPaths(store: Store): string[] {
   return [...set].sort();
 }
 
-/** Every entry, sectioned, before the query filters it. */
+const isBinding = (s: string) => s.includes("+") && /^[a-z0-9+,./\\[\]-]+$/.test(s);
+
+/** Every entry, grouped, before the query filters it. */
 export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
   const { store, shell, controller } = ctx;
+  const km = ctx.keymap ?? [];
   const out: PaletteEntry[] = [];
   const machine = store.conn().machine;
   const project = projectName(store);
   const open = (item: NavItem) => (mode: OpenMode) => shell.open(item, mode);
 
-  // Agents: needing you first.
-  for (const a of [...agentRows(store)].sort((x, y) => Number(needsYou(y.status)) - Number(needsYou(x.status)))) {
-    const spec = BOARD_STATUS[a.status];
-    const item: NavItem = { kind: "agent", name: a.name, pane: a.pane?.id ?? null, project, machine };
+  // ---- Commands: contextual first.
+  const labels = new Set<string>();
+  const command = (id: string, label: string, run: () => void, o: { shortcut?: string; hint?: string; disabled?: boolean; keywords?: string[] } = {}) => {
+    if (labels.has(label)) return;
+    labels.add(label);
+    const sc = o.shortcut;
+    out.push({
+      id: `cmd:${id}`,
+      label,
+      section: "Commands",
+      hint: o.hint,
+      keywords: o.keywords,
+      // Raw bindings (`mod+d`, from the menu) are formatted; keymap keys already are.
+      shortcut: sc ? (isBinding(sc) ? formatShortcut(sc) : sc) : undefined,
+      disabled: o.disabled ?? false,
+      run: () => run(),
+    });
+  };
+  const reviews = store.attentionIn("reviews").filter((x) => x.kind === "review" && x.task);
+  for (const r of reviews) {
+    const t = r.task!;
+    const lanes = r.lanes ?? [];
+    command(`approve:${t.id}`, `Approve ${t.id}`, () => void store.reviewApprove(t.id).catch(() => {}), {
+      hint: `Review · ${lanes.length ? `${lanes.join(", ")} lane` : t.title}`,
+      shortcut: keyOf(km, "approve"),
+      disabled: !store.canAct(),
+      keywords: [t.title, "review"],
+    });
+    command(
+      `reject:${t.id}`,
+      `Reject ${t.id} with comments`,
+      () => {
+        shell.open({ kind: "view", view: "board", project }, "pin");
+        openTaskDrawer(t.id, { tab: "changes" });
+      },
+      { shortcut: keyOf(km, "reject"), disabled: !store.canAct(), keywords: [t.title, "review"] },
+    );
+  }
+  if (reviews.length > 0)
+    command("review-queue", "Open review queue", () => shell.open({ kind: "view", view: "inbox" }, "pin"), {
+      hint: `${reviews.length} waiting for you`,
+      shortcut: keyOf(km, "views", 2),
+      keywords: ["review", "inbox"],
+    });
+  const next = store.attentionIn("needs-you").find((x) => x.agent);
+  if (next)
+    command("next-needing", "Next needs-you item", () => shell.open({ kind: "agent", name: next.agent!, pane: next.pane, project, machine }, "pin"), {
+      hint: `${next.agent} ${next.verb}`,
+      shortcut: keyOf(km, "next-needs-you"),
+    });
+  for (const [v, label, key] of VIEWS)
+    command(`view:${v}`, label, () => shell.open({ kind: "view", view: v, project }, "pin"), { shortcut: key === null ? undefined : keyOf(km, "views", key), hint: "view" });
+  command("shortcuts", "Keyboard Shortcuts", controller.openShortcuts, { shortcut: keyOf(km, "shortcuts") });
+  command("sessions", "Switch Session or Project…", controller.openSessions);
+  for (const p of store.projects())
+    command(`project:${p.name}`, `Switch to ${p.name}`, () => shell.open({ kind: "project", name: p.name, machine }, "pin"), { hint: "project", keywords: [p.path] });
+  for (const m of store.machines())
+    command(`machine:${m.name}`, `Machine ${m.name}`, () => shell.open({ kind: "machine", name: m.name }, "pin"), {
+      hint: m.name === machine ? store.conn().state : m.transport,
+    });
+  if (machine) {
+    command("reconnect", "Reconnect", () => void store.reconnect());
+    command("disconnect", "Disconnect", () => store.disconnect());
+  }
+  for (const c of ctx.commands ?? []) command(c.id, c.label, c.run, { shortcut: c.shortcut });
+  for (const c of menuCommands(ctx.menu ?? [])) command(`menu:${c.id}`, c.label, c.run, { shortcut: c.shortcut, disabled: c.disabled });
+
+  // ---- Agents: sidebar order, ⌘4…⌘9 on the first six; then plain shells.
+  agentOrder(store.agentViews()).forEach((a, i) => {
     out.push({
       id: `agent:${a.name}`,
       label: a.name,
-      section: needsYou(a.status) ? "Needs you" : "Agents",
-      mark: a.kind ? { kind: "harness", harness: a.kind } : { kind: "letter", letter: a.name.charAt(0).toUpperCase() },
-      status: v3Status(a.status),
-      hint: project ?? undefined,
-      keywords: [a.role ?? "", a.kind ?? "", spec.label],
-      run: open(item),
+      section: "Agents",
+      mark: { kind: "harness", harness: a.harness },
+      hint: [a.task?.id, a.activity].filter(Boolean).join(" · ") || (a.role ?? undefined),
+      pill: AGENT_PILL[a.state],
+      shortcut: i < 6 ? formatShortcut(`mod+${i + 4}`) : undefined,
+      keywords: [a.role ?? "", a.harness, a.task?.title ?? ""],
+      run: open({ kind: "agent", name: a.name, pane: a.pane, project, machine }),
     });
-  }
+  });
   for (const p of shellPanes(store)) {
     const name = p.title || p.id;
     out.push({
       id: `pane:${p.id}`,
       label: name,
-      section: "Shells",
+      section: "Agents",
       mark: { kind: "letter", letter: "$", mono: true },
       hint: p.cwd ?? p.id,
-      keywords: [p.id, p.cwd ?? ""],
+      keywords: [p.id, "shell"],
       run: open({ kind: "agent", name, pane: p.id, project: p.project ?? null, machine }),
     });
   }
+
+  // ---- Tasks: mono id, title, status pill; choosing one opens its drawer over the Board.
   for (const t of store.tasks()) {
     const spec = taskSpec(t.status);
     out.push({
       id: `task:${t.id}`,
-      label: `${t.id} ${t.title}`,
+      code: t.id,
+      label: t.title,
       section: "Tasks",
-      // The status sits at the right like the agent rows': a pill in the 20pt mark column
-      // overflowed over the id ("eeds you api-auth" on phones).
       mark: { kind: "letter", letter: "#", mono: true },
-      status: taskV3Status(t.status),
-      hint: t.assignee ? `${spec.label} · ${t.assignee}` : spec.label,
+      pill: taskPill(t.status),
       keywords: [t.assignee ?? "", spec.label],
       run: (mode) => {
         shell.open({ kind: "view", view: "board", project }, mode);
-        void store.openTask(t.id).catch(() => {});
+        openTaskDrawer(t.id);
       },
     });
   }
+
+  // ---- Files.
+  const leases = store.board()?.leases ?? [];
   for (const path of seenPaths(store)) {
-    out.push({ id: `file:${path}`, label: path, section: "Files", mark: { kind: "letter", letter: "/", mono: true }, run: open({ kind: "view", view: "files", project }) });
-  }
-  for (const p of store.projects()) {
+    const task = leases.find((l) => l.glob === path)?.task;
     out.push({
-      id: `project:${p.name}`,
-      label: p.name,
-      section: "Projects",
-      mark: { kind: "avatar", name: p.name },
-      hint: [p.session ? `session ${p.session}` : "", p.running ? "running" : ""].filter(Boolean).join(" · ") || undefined,
-      keywords: [p.path],
-      run: open({ kind: "project", name: p.name, machine }),
+      id: `file:${path}`,
+      label: path,
+      section: "Files",
+      mark: { kind: "letter", letter: "/", mono: true },
+      hint: task ? `in ${task}` : undefined,
+      run: open({ kind: "view", view: "files", project }),
     });
-  }
-  for (const m of store.machines()) {
-    out.push({
-      id: `machine:${m.name}`,
-      label: m.name,
-      section: "Machines",
-      mark: { kind: "letter", letter: m.name.charAt(0).toUpperCase() },
-      hint: m.name === machine ? store.conn().state : m.transport,
-      run: open({ kind: "machine", name: m.name }),
-    });
-  }
-  if (store.online()) {
-    out.push({
-      id: "memory:search",
-      label: "Search Memory…",
-      section: "Memory",
-      mark: { kind: "letter", letter: "?", mono: true },
-      run: open({ kind: "view", view: "memory", project }),
-    });
-  }
-  for (const [v, label] of VIEWS) {
-    out.push({ id: `view:${v}`, label, section: "Views", mark: { kind: "letter", letter: label.charAt(0) }, run: open({ kind: "view", view: v }) });
-  }
-
-  // Commands: the overlays' own, the shell's extras, then every menu command.
-  const labels = new Set<string>(VIEWS.map(([, l]) => l));
-  const command = (id: string, label: string, run: () => void, shortcut?: string, disabled = false) => {
-    if (labels.has(label)) return;
-    labels.add(label);
-    out.push({
-      id: `cmd:${id}`,
-      label,
-      section: "Commands",
-      shortcut: shortcut ? (shortcut.includes("+") ? formatShortcut(shortcut) : shortcut) : undefined,
-      disabled,
-      run: () => run(),
-    });
-  };
-  command("sessions", "Switch Session or Project…", controller.openSessions);
-  command("shortcuts", "Keyboard Shortcuts", controller.openShortcuts);
-  const next = agentRows(store).find((a) => needsYou(a.status));
-  if (next)
-    command("next-needing", "Next Needing You", () =>
-      shell.open({ kind: "agent", name: next.name, pane: next.pane?.id ?? null, project, machine }, "pin"),
-    );
-  if (machine) {
-    command("reconnect", "Reconnect", () => void store.reconnect());
-    command("disconnect", "Disconnect", () => store.disconnect());
-  }
-  for (const c of ctx.commands ?? []) command(c.id, c.label, c.run, c.shortcut);
-  for (const c of menuCommands(ctx.menu ?? [])) command(`menu:${c.id}`, c.label, c.run, c.shortcut, c.disabled);
-
-  // Every entry answers its prefix: "@wor" matches "@worker-1".
-  for (const e of out) {
-    const pre = SECTION_PREFIX[e.section ?? ""];
-    if (pre) e.keywords = [...(e.keywords ?? []), `${pre}${e.label}`];
   }
   return out;
 }
 
+/** Whether every word of `q` (lower case) is in the entry's text. */
+export function matches(e: PaletteEntry, q: string): boolean {
+  if (!q) return true;
+  const hay = [e.code ?? "", e.label, e.hint ?? "", e.pill?.label ?? "", ...(e.keywords ?? [])].join(" ").toLowerCase();
+  return q.split(/\s+/).every((w) => hay.includes(w));
+}
+
+/** Commands listed with no query and no prefix (the rest show as the user types). */
+export const IDLE_COMMANDS = 8;
+
 const RECENT = "recent|";
 
-/** What the palette lists for `query`: the prefix scopes the sections; empty adds Recent. */
+/**
+ * What the palette lists for `query`, in group order (Commands, Agents, Tasks, Files). A leading
+ * `>` `@` `#` `/` scopes it to one group; the rest filters by words. An empty query adds Recent
+ * on top and lists only the first commands.
+ */
 export function visibleEntries(all: PaletteEntry[], query: string, recent: string[]): PaletteEntry[] {
   const pre = query[0] as Prefix | undefined;
-  const scoped = pre && "@#/>?".includes(pre) ? all.filter((e) => SECTION_PREFIX[e.section ?? ""] === pre) : all;
-  if (query.trim() !== "") return scoped;
+  const scopedTo = pre && ">@#/".includes(pre) ? pre : null;
+  const q = (scopedTo ? query.slice(1) : query).trim().toLowerCase();
+  const shown = all.filter((e) => (!scopedTo || SECTION_PREFIX[e.section ?? ""] === scopedTo) && matches(e, q));
+  const ordered = SECTIONS.flatMap((s) => {
+    const rows = shown.filter((e) => e.section === s);
+    return s === "Commands" && !scopedTo && !q ? rows.slice(0, IDLE_COMMANDS) : rows;
+  });
+  if (query !== "") return ordered;
   const byId = new Map(all.map((e) => [e.id, e]));
   const rec = recent
     .map((id) => byId.get(id))
     .filter((e): e is PaletteEntry => !!e)
     .map((e) => ({ ...e, id: RECENT + e.id, section: "Recent" }));
-  return [...rec, ...scoped];
+  return [...rec, ...ordered];
 }
 
 /** The entry id without the Recent marker. */

@@ -130,7 +130,7 @@ test("desktop: overlays palette lists tasks, menu commands and opens as split", 
   await app.press("id:side-search");
   await app.waitFor("id:goto");
   const t = app.texts("id:goto").join(" ");
-  for (const s of ["worker-1", "login-form", "app", "devbox"]) expect(t).toContain(s);
+  for (const s of ["worker-1", "login-form", "COMMANDS", "AGENTS", "TASKS"]) expect(t).toContain(s);
   await app.press("id:goto >> text:worker-1");
   await app.waitFor("id:goto", { state: "gone" });
   expect(app.shows("id:screen-panes")).toBe(true);
@@ -148,11 +148,13 @@ test("desktop: overlays palette lists tasks, menu commands and opens as split", 
   await app.waitFor("id:goto", { state: "gone" });
   await app.waitUntil(() => app.texts("id:inspector").join(" ").includes("worker-1"));
 
-  // The split toggle opens the next choice beside the current one.
+  // ⌘⏎ opens the selection beside the current one.
   await app.keyboard.press("mod+k");
   await app.waitFor("id:goto");
-  await app.press("id:goto-split");
-  await app.press("id:goto >> text:worker-2");
+  await app.type("id:goto", "@worker-2");
+  await app.waitUntil(() => !app.texts("id:goto").join(" ").includes("worker-1"));
+  await new Promise((r) => setTimeout(r, 50));
+  await app.keyboard.press("mod+enter");
   await app.waitFor("id:splits");
 
   // Go to Agent… (mod+p) pre-fills '@': agents only.
@@ -160,16 +162,22 @@ test("desktop: overlays palette lists tasks, menu commands and opens as split", 
   await app.waitFor("id:goto");
   const agents = app.texts("id:goto").join(" ");
   expect(agents).toContain("worker-1");
-  expect(agents).not.toContain("login-form");
+  expect(agents).not.toContain("TASKS");
+  expect(agents).not.toContain("COMMANDS");
 });
 
 test("desktop: keyboard shortcuts sheet from the shortcut and the palette", async () => {
   const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
   await app.keyboard.press("ctrl+shift+/");
   await app.waitFor("id:shortcuts-list");
-  expect(app.texts("id:shortcut-hide-sidebar").join(" ")).toContain("Ctrl+Shift+B");
-  expect(app.texts("id:shortcut-go-to-agent").join(" ")).toContain("Ctrl+P");
-  expect(app.shows("id:shortcuts-group-help")).toBe(true);
+  // The §4 keymap (menu.ts keymap()), in three columns.
+  expect(app.texts("id:shortcut-views").join(" ")).toContain("Ctrl+1");
+  expect(app.texts("id:shortcut-palette").join(" ")).toContain("Ctrl+K");
+  expect(app.shows("id:shortcuts-col-3")).toBe(true);
+  expect(app.texts("id:shortcuts-toggle").join(" ")).toContain("Ctrl+Shift+/");
+  // ⌘/ toggles it.
+  await app.keyboard.press("ctrl+shift+/");
+  await app.waitFor("id:shortcuts-list", { state: "gone" });
 });
 
 test("desktop: right-click a sidebar agent row opens its context menu", async () => {

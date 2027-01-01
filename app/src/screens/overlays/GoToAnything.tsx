@@ -1,10 +1,15 @@
-// Cmd/Ctrl+K Go to Anything (§5.7): the v3 'Jump to…' panel (Palette.tsx), 600pt,
-// 80pt under the top on desktop (Open as split in its footer), full screen on phones (§6.7). Prefixes scope it (`>` `@` `#` `/` `?`).
-import { signal, View } from "nsh";
-import { Label, V3_RADIUS } from "../../ui";
+// The v4 ⌘K palette (design/v4-SPEC.md §3.7, 09-palette.png): 640pt wide over a
+// dark scrim on desktop, full screen on phones (§6.7). One query; results grouped
+// Commands, Agents, Tasks, Files with status pills and each command's shortcut;
+// the first result is selected. Prefixes `>` `@` `#` (and `/`) scope the groups.
+// ⏎ runs the selection, ⌘⏎ opens it in a split. Contextual commands (Approve
+// <task> while its review waits for the user) come first (entries.ts).
+import { keymap as keys, signal, View } from "nsh";
+import { Label } from "../../ui";
 import type { OpenMode } from "../types";
 import { entryId, paletteEntries, visibleEntries, type EntryContext } from "./entries";
-import { V3Palette } from "./Palette";
+import { keyOf } from "./keymap";
+import { KeyHint, V3Palette } from "./Palette";
 
 export interface GoToAnythingProps extends EntryContext {
   /** The query it opens with (`"@"` for Go to Agent…). */
@@ -14,76 +19,78 @@ export interface GoToAnythingProps extends EntryContext {
 
 export function GoToAnything(props: GoToAnythingProps) {
   const query = signal(props.initialQuery ?? "");
-  /** The next choice opens as a split (the ⊟ toggle; Cmd+Return in §5.7). */
-  const asSplit = signal(false);
+  /** The row ⌘⏎ opens in a split. */
+  const highlighted = signal<string | null>(null);
   const all = () => paletteEntries(props);
   const shown = () => visibleEntries(all(), query(), props.controller.recent());
   const phone = () => props.shell.layout() === "mobile";
+  const desktop = () => props.shell.layout() === "desktop";
 
-  const select = (raw: string) => {
+  const select = (raw: string, split = false) => {
     const id = entryId(raw);
     const entry = all().find((e) => e.id === id);
     props.onClose();
     if (!entry || entry.disabled) return;
     if (!id.startsWith("cmd:")) props.controller.remember(id);
-    const mode: OpenMode = asSplit() && props.shell.layout() === "desktop" ? "split" : "pin";
+    const mode: OpenMode = split && desktop() ? "split" : "pin";
     entry.run(mode);
   };
 
+  // ⌘⏎: open the selection in a split. "always": the query field has the focus.
+  keys.bind(
+    "mod+enter",
+    () => {
+      const id = highlighted() ?? shown().find((e) => !e.disabled)?.id;
+      if (id) select(id, true);
+    },
+    { when: "always" },
+  );
+
+  const sheetKey = () => keyOf(props.keymap ?? [], "shortcuts") ?? "?";
+
   return (
-    <View
-      testID="overlay-palette"
-      class={phone() ? "absolute inset-0 flex-col bg-background p-2" : "absolute inset-0 items-center bg-background/60 pt-20"}
-    >
-      <View class={phone() ? "flex-1 flex-col" : "w-[600px] max-w-full flex-col px-4"}>
+    <View testID="overlay-palette" class={phone() ? "absolute inset-0 flex-col bg-background p-2" : "absolute inset-0 items-center pt-[120px]"}>
+      <If when={!phone()}>
+        <View testID="palette-scrim" class="absolute inset-0 bg-background/70" onPress={props.onClose} />
+      </If>
+      <View testID="palette-panel" class={phone() ? "flex-1 flex-col" : "w-[640px] max-w-full flex-col border border-hairline rounded-[12px]"}>
         <V3Palette
           testID="goto"
+          v4={!phone()}
           fill={phone()}
+          filterable={false}
           items={shown()}
           query={query()}
           onQueryChange={(q) => query.set(q)}
-          onSelect={select}
+          onHighlight={(id) => highlighted.set(id)}
+          onSelect={(id) => select(id)}
           onCancel={props.onClose}
-          placeholder="Jump to…"
+          placeholder="Search commands, agents, tasks, files"
           hints={
             phone()
-              ? [{ key: "↵", label: "open" }]
+              ? [{ key: "⏎", label: "open" }]
               : [
-                  { key: "↵", label: asSplit() ? "open as split" : "open" },
+                  { key: "↑↓", label: "move" },
+                  { key: "⏎", label: "run" },
+                  // ⌘⏎ is the same key as the keymap's "type into the terminal" row.
+                  ...(desktop() ? [{ key: keyOf(props.keymap ?? [], "type-terminal") ?? "⌘⏎", label: "open in split" }] : []),
                   { key: ">", label: "commands" },
                   { key: "@", label: "agents" },
                   { key: "#", label: "tasks" },
-                  { key: "esc", label: "close" },
                 ]
           }
           footerEnd={
-            props.shell.layout() === "desktop" ? (
-              <View
-                testID="goto-split"
-                role="button"
-                accessibilityLabel="Open as split"
-                accessibilityState={{ pressed: asSplit() }}
-                onPress={() => asSplit.set(!asSplit())}
-                class={`h-6 flex-row items-center gap-1.5 px-2 ${V3_RADIUS.row} ${asSplit() ? "bg-tone-blue" : "hover:bg-raised"}`}
-              >
-                <SplitIcon on={asSplit()} />
-                <Label size="sm" tone={asSplit() ? "on" : "muted"} medium={asSplit()}>{asSplit() ? "Split: on" : "Open as split"}</Label>
+            phone() ? undefined : (
+              <View testID="goto-shortcuts" role="button" accessibilityLabel="All shortcuts" onPress={() => props.controller.openShortcuts()}>
+                <View class="flex-row items-center gap-1">
+                  <Label size="sm" tone="muted">Shortcuts</Label>
+                  <KeyHint label={sheetKey()} />
+                </View>
               </View>
-            ) : undefined
+            )
           }
         />
       </View>
-    </View>
-  );
-}
-
-/** Two side-by-side panes, drawn (no ⊟ glyph). */
-function SplitIcon(props: { on: boolean }) {
-  const line = () => (props.on ? "border-on-tone" : "border-muted-foreground");
-  return (
-    <View class={`h-[10px] w-[12px] flex-row rounded-[2px] border ${line()}`}>
-      <View class={`flex-1 border-r ${line()}`} />
-      <View class="flex-1" />
     </View>
   );
 }
