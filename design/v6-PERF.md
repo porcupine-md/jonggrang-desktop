@@ -139,6 +139,17 @@ While an agent's Conversation is open, the store reads its pane at 4 Hz (`store.
 **Expected:** about 4 fewer calls/s, and user actions no longer queue. An Allow or Send answers in ≈20 ms instead of
 ≈300 ms.
 
+**Done (perf-agent-model):** the 4 Hz reader was the pane controller: every controller (the desktop screen's own one in
+`panes/index.tsx` DesktopPane and the Conversation's in `AgentPanel`) called `feed.show` on mount. Now the feed runs only
+while a view that draws the pane is attached (`c.attach()` in `AgentView`/`LivePane`); marking the pane visible still
+happens but reads nothing. A scrollback transcript (no `agent_transcript`, or pi/opencode) is read by the model itself
+once per tick (1 Hz): 400 lines once, then the last 100 lines merged by `mergeScrollback` (a full read when they don't
+overlap). `workspace.test.tsx` checks the Conversation tab opens no stream and does ≤4 reads in 1.5 s. Not measured on a
+real host.
+
+**C2 (done here):** an `agent_state` needs_input event, or an `agent_status` of blocked/needs-you, reads the screen at
+once and again once output is quiet.
+
 ### C4. `pane_list {all_sessions}` (160 ms, 74 KB) runs again on every pane/process event. Fix now, S
 `store.ts apply()`: every `pane` event and every `pane_change` with `what: process` sets `pn`, which calls
 `refreshPanes()`. On this machine that is a 160 ms call, serialized ahead of everything else, and it returns every
@@ -177,6 +188,11 @@ serial child, so those took ≈4.9 s on the first-run screen.
 
 **Expected:** fewer renders in the sidebar, the Inbox and the board header. This reduces jank; it does not stop a
 freeze.
+
+**Done (perf-agent-model):** `views` no longer reads the clock. A `recentPanes` computed (equal lists kept) carries the
+working window, and equal `AgentView` objects and lists are reused (`sameFields`); `attention` keeps equal item lists.
+`lastOutput` is recorded only for the open project's agent panes, at most once per second per pane (`outputStampMs`).
+Other panes' output and program_status events (the board TUI pane) are neither recorded nor parsed.
 
 ### C7. Kanban/List toggle 430–540 ms on 90 tasks. Fix now, M
 Both layouts render every card. Queued held 77–93 cards.

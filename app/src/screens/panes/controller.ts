@@ -1,6 +1,7 @@
 // State and actions of one agent/shell pane view, shared by the desktop agent
-// view and the mobile live pane. Watches the pane's live stream while mounted
-// (pane_read polling on a 0.47 host, stream.ts), marks it seen, and batches
+// view and the mobile live pane. Watches the pane's live stream while a view
+// that draws it is attached (`attach`; pane_read polling on a 0.47 host,
+// stream.ts), marks it visible and seen while mounted, and batches
 // typed text: special keys go out at once via pane_keys (names from
 // key_names), text via pane_send on Enter or after a short pause.
 import { computed, effect, signal, untracked } from "nsh";
@@ -68,16 +69,25 @@ export function createPaneController(store: Store, item: () => NavItem) {
   const canAct = computed(() => store.canAct() && !!pane());
   const approvable = computed(() => task()?.status === "approval");
 
-  // Stream (or poll) while mounted; mark visible (union with the other mounted views).
+  /** Views drawing the pane's content (AgentView, LivePane): the feed runs only while one is attached. */
+  const viewers = signal(0);
+
+  // Mark visible while mounted (union with the other mounted views): seen, no unread, no toast.
+  // Marking reads nothing: the store polls only watched panes.
   effect(() => {
     const id = paneId();
     if (!id) return;
-    const stopFeed = untracked(() => feed.show(id));
     untracked(() => store.setVisiblePanes([...store.visiblePanes().filter((x) => x !== id), id]));
-    return () => {
-      stopFeed();
-      untracked(() => store.setVisiblePanes(store.visiblePanes().filter((x) => x !== id)));
-    };
+    return () => untracked(() => store.setVisiblePanes(store.visiblePanes().filter((x) => x !== id)));
+  });
+
+  // Stream (or poll) only while a view draws the content (perf C3): the Conversation tab's controller
+  // (AgentPanel) and the desktop screen's own one have no terminal, and polling there put 4 reads/s
+  // of 400 lines on the serial host, ahead of the user's Allow click.
+  effect(() => {
+    const id = paneId();
+    if (!id || viewers() === 0) return;
+    return untracked(() => feed.show(id));
   });
 
   // Shown → seen (mark_seen on a 0.48 host); again whenever it turns unseen while shown.
@@ -184,6 +194,17 @@ export function createPaneController(store: Store, item: () => NavItem) {
     phrase,
     text,
     feed,
+    /** A view that draws the pane (terminal) calls this while mounted: the feed streams or polls
+     * only then. Returns the detach. */
+    attach: (): (() => void) => {
+      viewers.set(untracked(viewers) + 1);
+      let done = false;
+      return () => {
+        if (done) return;
+        done = true;
+        viewers.set(untracked(viewers) - 1);
+      };
+    },
     keyBar,
     confirm,
     question,

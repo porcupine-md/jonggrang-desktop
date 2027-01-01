@@ -12,7 +12,8 @@ const FAST = { teamDebounceMs: 10, paneTickMs: 50, hiddenEvery: 1, eventTimeoutS
 const backend = MockBackend.v4();
 const store = setStore(backend, {
   ...FAST,
-  model: { quietMs: 30, tickMs: 50, recheckMs: 100, workingWindowMs: 300, notify: () => {}, setBadge: () => {} },
+  // The app's 1 Hz scrollback poll (perf C3), not the fast tick's.
+  model: { quietMs: 30, tickMs: 50, recheckMs: 100, workingWindowMs: 300, scrollbackPollMs: 1000, notify: () => {}, setBadge: () => {} },
 });
 void store.connect("devbox", "app");
 
@@ -33,6 +34,15 @@ const METHODS = ["paneKeys", "paneSend", "agentPrompt", "agentRestart", "gateLog
 setInterval(() => {
   const s = METHODS.flatMap((m) => backend.callsOf(m).map((c) => `${m}${JSON.stringify(c)}`)).join("\n");
   if (s !== calls()) calls.set(s);
+}, 30);
+/** Pane feeds and scrollback reads (not the needs-input detector's screen reads): perf C3. */
+const reads = signal("");
+setInterval(() => {
+  const s = [
+    ...backend.callsOf("paneStream").map((c) => `paneStream${JSON.stringify(c)}`),
+    ...backend.callsOf("paneRead").filter((c) => c[2] !== true).map((c) => `paneRead${JSON.stringify(c)}`),
+  ].join("\n");
+  if (s !== reads()) reads.set(s);
 }, 30);
 
 const agent = signal("worker-1");
@@ -90,6 +100,7 @@ mount(() => (
           </Each>
           <Text testID="opened" class="text-foreground text-[8px]">{opened().join(" ")}</Text>
           <Text testID="calls" class="text-foreground text-[8px]">{calls()}</Text>
+          <Text testID="reads" class="text-foreground text-[8px]">{reads()}</Text>
         </View>
         <Each of={[agent()]}>
           {(name) => <AgentScreen store={store} shell={shell} item={{ kind: "agent", name: name(), project: "app", machine: "devbox" }} />}

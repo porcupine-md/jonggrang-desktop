@@ -6,7 +6,7 @@
 // own prompt shows anyway). A collapsed pane (a column too short to read)
 // keeps only its header. Display controls, context, Approve, Esc and agent
 // actions are in ⋯. Tabs and splits around it are the shell's.
-import { Clipboard, effect, keymap, platform, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, effect, keymap, platform, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import type { Store } from "../../store";
 import {
@@ -55,6 +55,8 @@ export function frameMeta(pane: string | null | undefined, size: { cols: number;
 
 export function AgentView(props: AgentViewProps) {
   const c = props.c;
+  // Draws the pane: the controller's feed streams (or polls) while this view is mounted.
+  cleanup(c.attach());
   const draft = signal("");
   const sending = signal(false);
   const sendError = signal<string | null>(null);

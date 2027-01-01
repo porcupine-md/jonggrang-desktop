@@ -195,6 +195,9 @@ export interface AgentStateInput {
   now: number;
   /** How long output counts as working (ms, default 5000). */
   workingWindowMs?: number;
+  /** Whether the output is recent, decided by the caller (the model's per-pane `recentPanes`, so
+   * views need not read the clock); when set, `lastOutputAt`/`now` are not consulted for it. */
+  recentOutput?: boolean;
   /** The harness (claude, pi, ...): Claude Code's output never counts as working (see agentBusy). */
   harness?: string | null;
   /** 0.50 team_status `state` (working, needs_input, idle, blocked, failed): when set it decides
@@ -219,6 +222,8 @@ export const blockedOnPrompt = (ps: { state?: string | null; kind?: string | nul
   ps?.state === "blocked" && (ps.kind === "permission" || ps.kind === "question" || ps.kind === "trust");
 
 const DEAD = new Set(["stopped", "gone", "exited", "dead", "offline"]);
+/** candi agent statuses that mean a prompt is up: its screen is parsed at once. */
+const NEEDS_STATUS = new Set(["blocked", "needs-you", "needs_input"]);
 
 /**
  * The agent is clearly busy: its pane's program_status says working/busy, or (no program_status)
@@ -245,7 +250,7 @@ export function agentStatesOf(i: AgentStateInput): AgentState[] {
   // Recent output is a working hint only where nothing better says so: never for Claude Code
   // (its status line repaints while idle), never when the pane has a program_status.
   const outputCounts = !ps && !i.hostState && (i.harness ?? "claude") !== "claude";
-  const recent = outputCounts && i.lastOutputAt != null && i.now - i.lastOutputAt < (i.workingWindowMs ?? 5000);
+  const recent = outputCounts && (i.recentOutput ?? (i.lastOutputAt != null && i.now - i.lastOutputAt < (i.workingWindowMs ?? 5000)));
   if (recent || agentBusy(i)) out.add("working");
   if (task === "done" || task === "approval") out.add("done");
   const alive = !DEAD.has(i.agentStatus ?? "");
@@ -463,6 +468,45 @@ function lastBlockStart(text: string): number {
     pos += line.length + 1;
   }
   return at;
+}
+
+/** Bottom lines of a pane that repaint in place (status line, input box, spinner): never an anchor. */
+export const SCROLLBACK_VOLATILE = 8;
+/** Lines that must match for a window to continue the kept scrollback. */
+const SCROLLBACK_ANCHOR = 4;
+
+/**
+ * Merges `win` (the pane's last N lines, read now) onto `prev` (the scrollback kept so far): the
+ * window must repeat prev's lines above its volatile bottom, from the window's first line up to
+ * that point; what follows replaces prev's bottom. Null when it does not (more new lines than the
+ * window holds, a clear, a redraw above the bottom): read the whole scrollback again.
+ */
+export function mergeScrollback(prev: string, win: string, volatile = SCROLLBACK_VOLATILE): string | null {
+  const p = prev.split("\n");
+  const w = win.split("\n");
+  const end = p.length - volatile;
+  if (end < SCROLLBACK_ANCHOR) return null;
+  if (!p.slice(end - SCROLLBACK_ANCHOR, end).some((l) => l.trim())) return null;
+  // i: where prev[end - 1] sits in the window. Every window line up to it must be prev's too.
+  for (let i = SCROLLBACK_ANCHOR - 1; i < w.length; i++) {
+    const start = end - 1 - i;
+    if (start < 0) break;
+    let ok = true;
+    for (let k = 0; k <= i; k++) {
+      if (w[k] !== p[start + k]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return [...p.slice(0, end), ...w.slice(i + 1)].join("\n");
+  }
+  return null;
+}
+
+/** The last `n` lines of `text`. */
+function lastLines(text: string, n: number): string {
+  const lines = text.split("\n");
+  return lines.length <= n ? text : lines.slice(lines.length - n).join("\n");
 }
 
 // --------------------------------------------------------------- prompt queue
@@ -720,6 +764,15 @@ export interface AgentModelOptions {
   answerGraceMs?: number;
   /** How long a viewed plain question stays out of the Inbox (ms, default QUESTION_HOLD_MS). */
   questionHoldMs?: number;
+  /** A pane's output time is recorded at most this often (ms, default 1000): views change at most
+   * once per interval per busy agent, not once per event batch. */
+  outputStampMs?: number;
+  /** A scrollback transcript (no agent_transcript) is read this often (ms, default `tickMs`: 1 Hz). */
+  scrollbackPollMs?: number;
+  /** Lines of its first read (and of a read that finds no overlap) (default 400). */
+  scrollbackLines?: number;
+  /** Lines of each later read, merged onto what is kept (mergeScrollback) (default 100). */
+  scrollbackDeltaLines?: number;
   /** OS notification hook (default: nsh Notifications, errors ignored). */
   notify?: (n: AgentNotice) => void;
   /** Dock / taskbar badge hook (default: nsh Notifications.setBadge). */
@@ -727,6 +780,24 @@ export interface AgentModelOptions {
 }
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+/** Same field values: primitives and references by identity, other objects by their JSON. */
+export function sameFields(a: object, b: object): boolean {
+  if (a === b) return true;
+  const ka = Object.keys(a);
+  if (ka.length !== Object.keys(b).length) return false;
+  for (const k of ka) {
+    const x = (a as Record<string, unknown>)[k];
+    const y = (b as Record<string, unknown>)[k];
+    if (x === y) continue;
+    if (x === null || y === null || typeof x !== "object" || typeof y !== "object") return false;
+    if (JSON.stringify(x) !== JSON.stringify(y)) return false;
+  }
+  return true;
+}
+const sameView = (a: AgentView, b: AgentView) => sameFields(a, b);
+/** Same list of the same objects (views keep equal objects, so an unchanged list stays the same). */
+const sameRefs = <T>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((x, i) => x === b[i]);
 
 /** The harness an agent runs (`claude` when unknown). */
 export function harnessOf(a: { harness?: unknown; kind?: unknown }): string {
@@ -846,12 +917,21 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   const readTimeoutMs = options.readTimeoutMs ?? 6000;
   const answerGraceMs = options.answerGraceMs ?? 3000;
   const holdMs = options.questionHoldMs ?? QUESTION_HOLD_MS;
+  const stampMs = options.outputStampMs ?? 1000;
+  const sbPollMs = options.scrollbackPollMs ?? tickMs;
+  const sbLines = options.scrollbackLines ?? 400;
+  const sbDeltaLines = options.scrollbackDeltaLines ?? 100;
   const notify = options.notify ?? defaultNotify;
   const setBadge = options.setBadge ?? defaultBadge;
 
   // --- state ---
-  /** Epoch ms of each pane's last output (pane.output events). */
+  /** Epoch ms of the last output of each of the open project's agent panes (pane.output events),
+   * recorded at most every `stampMs` per pane. */
   const lastOutput = signal<Record<string, number>>({});
+  /** The same at full resolution, not reactive: quietness for the recheck sweep. */
+  const rawOutput = new Map<string, number>();
+  /** Fallback transcripts: each watched pane's scrollback, read by the model (1 Hz deltas). */
+  const scrollback = signal<Record<string, string>>({});
   /** Parsed prompts by pane (null entries are dropped). */
   const needsInput = signal<Record<string, NeedsInput>>({});
   const queue = signal<Record<string, QueuedPrompt>>({});
@@ -875,8 +955,21 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   const hostQueueOn = () => !!features()?.prompt_queue && !!host.agentPromptList;
 
   // --- derived ---
+  /** Panes whose output is recent (working window): the only clock-dependent part of the views, so
+   * a tick changes them only when a pane crosses the window. */
+  const recentPanes = computed<string[]>(
+    () => {
+      const now = clock();
+      const out = lastOutput();
+      return Object.keys(out).filter((p) => now - out[p] < windowMs).sort();
+    },
+    { equals: (a, b) => a.length === b.length && a.every((x, i) => x === b[i]) },
+  );
+  /** The previous views by agent id: an equal view keeps its object (consumers do not render again). */
+  let prevViews = new Map<string, AgentView>();
   const views = computed<AgentView[]>(() => {
-    const now = clock();
+    const recent = new Set(recentPanes());
+    const now = Date.now();
     const tasks = host.tasks();
     const panes = host.panes();
     const ni = needsInput();
@@ -888,7 +981,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     const f = features();
     const done = answered();
     const tools = lastTool();
-    return (host.agents() as AgentSummary[]).map((a) => {
+    const built = (host.agents() as AgentSummary[]).map((a) => {
       const pane = paneOfAgent(a, panes, host.projectRoot?.(), host.paneSession?.());
       const task = taskOfAgent(a, tasks);
       const paneId = pane?.id ?? null;
@@ -931,6 +1024,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         lastOutputAt,
         now,
         workingWindowMs: windowMs,
+        recentOutput: paneId !== null && recent.has(paneId),
         hostState,
         answered: a.name in done,
       });
@@ -955,9 +1049,18 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       };
       const tx = hostTx()[a.id];
       const last = tx?.supported ? lastToolLine(tx.items) : (tools[a.id] ?? null);
-      return { ...base, activity: activityOf(base, pane, last, tasks) };
+      return { ...base, activity: activityOf(base, pane, last, tasks) } as AgentView;
     });
-  });
+    const next = new Map<string, AgentView>();
+    const list = built.map((v) => {
+      const old = prevViews.get(v.id);
+      const keep = old && sameView(old, v) ? old : v;
+      next.set(v.id, keep);
+      return keep;
+    });
+    prevViews = next;
+    return list;
+  }, { equals: sameRefs });
 
   const liveAgentViews = computed<AgentView[]>(() => {
     const gone = new Set((host.agents() as AgentSummary[]).filter((a) => a.status === "gone").map((a) => a.name));
@@ -1000,7 +1103,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       held,
       askedAt,
     });
-  });
+  }, { equals: (a, b) => a.length === b.length && a.every((x, i) => sameFields(x, b[i])) });
   const attentionCount = computed(() => attentionCountOf(items()));
 
   // --- needs-input detection ---
@@ -1093,19 +1196,38 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     return (host.agents() as AgentSummary[]).map((a) => paneOfAgent(a, panes, host.projectRoot?.(), host.paneSession?.())?.id).filter((x): x is string => !!x);
   };
 
+  /** Reads `pane` now (a new prompt shows at once, perf C2) and again once its output is quiet
+   * (the box may still be drawing). */
+  function checkNowAndQuiet(pane: string): void {
+    if (running && host.online()) void checkPane(pane);
+    scheduleCheck(pane);
+  }
+
   function onEvents(events: JgEvent[], at: number): void {
     let out: Record<string, number> | null = null;
+    // Only the open project's agent panes are recorded and parsed: not the board TUI pane, not
+    // other projects' panes (perf C6).
+    let mine: Set<string> | null = null;
+    const isMine = (pane: string) => (mine ??= new Set(agentPaneIds())).has(pane);
     for (const e of events) {
       if (e.type === "pane_change" && e.pane && e.what === "output") {
-        out ??= { ...lastOutput() };
-        out[e.pane] = at;
+        if (!isMine(e.pane)) continue;
+        rawOutput.set(e.pane, at);
+        const cur = (out ?? lastOutput())[e.pane];
+        if (cur === undefined || at - cur >= stampMs) {
+          out ??= { ...lastOutput() };
+          out[e.pane] = at;
+        }
         scheduleCheck(e.pane);
       } else if (e.type === "pane_change" && e.pane && e.what === "program_status_changed") {
+        if (!isMine(e.pane)) continue;
         // A new program_status: an earlier answer no longer hides it (older hosts).
         if (!features()?.agent_state) clearAnswered(agentOfPane(e.pane));
         scheduleCheck(e.pane, 0);
       } else if (e.type === "agent_status" && e.pane) {
-        scheduleCheck(e.pane);
+        if (!isMine(e.pane)) continue;
+        if (NEEDS_STATUS.has(e.status ?? "")) checkNowAndQuiet(e.pane);
+        else scheduleCheck(e.pane);
       } else if (e.type === "host" && (e.what === "confirm_pending" || e.what === "confirm_resolved")) {
         // confirms are the store's; the views recompute from them.
       } else if (e.type === "agent_transcript" && e.agent) {
@@ -1122,6 +1244,11 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       } else if (e.type === "agent_state" && e.agent) {
         // A new state: an earlier answer no longer hides anything.
         clearAnswered(nameOf(e.agent));
+        // A new prompt: its labels come from the screen, read now rather than after quietMs.
+        if (e.state === "needs_input") {
+          const pane = views().find((v) => v.id === e.agent || v.name === e.agent)?.pane;
+          if (pane) checkNowAndQuiet(pane);
+        }
       }
     }
     if (out) {
@@ -1159,13 +1286,12 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
    */
   function sweepPanes(now: number): string[] {
     const out = new Set(Object.keys(needsInput()));
-    const last = lastOutput();
     const panes = host.panes() as Pane[];
     for (const v of views()) {
       if (!v.pane || v.needsInput || out.has(v.pane)) continue;
       const ps = panes.find((p) => p.id === v.pane)?.program_status ?? null;
       const waits = blockedOnPrompt(ps) || v.hostState === "needs_input";
-      const at = last[v.pane];
+      const at = rawOutput.get(v.pane);
       const quiet = (v.busy || v.state === "working") && (at == null || now - at >= quietMs);
       if (waits || quiet) out.add(v.pane);
     }
@@ -1332,7 +1458,10 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   /** Marks the agent's pane as just written to (it is working until output says otherwise). */
   function paneStamp(agent: string): Record<string, number> {
     const v = views().find((x) => x.name === agent);
-    return v?.pane ? { [v.pane]: Date.now() } : {};
+    if (!v?.pane) return {};
+    const now = Date.now();
+    rawOutput.set(v.pane, now);
+    return { [v.pane]: now };
   }
 
   /** Hides the host's needs_input for `agent` until its state changes (0.50), and its pane's
@@ -1464,6 +1593,51 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     }
   }
 
+  // --- scrollback transcripts (no agent_transcript): 1 Hz deltas, perf C3 ---
+  const sbWatchers = new Map<string, number>();
+  const sbReading = new Set<string>();
+  let sbTimer: ReturnType<typeof setInterval> | undefined;
+
+  /** Reads `pane`'s scrollback: the last `sbDeltaLines` merged onto what is kept, else (first read,
+   * no overlap) the last `sbLines`. */
+  async function readScrollback(pane: string): Promise<void> {
+    if (sbReading.has(pane) || !host.online()) return;
+    sbReading.add(pane);
+    try {
+      const have = scrollback()[pane];
+      let text: string | null = null;
+      if (have !== undefined) text = mergeScrollback(have, await host.paneRead(pane, sbDeltaLines));
+      if (text === null) text = await host.paneRead(pane, sbLines);
+      text = lastLines(text, sbLines);
+      if (sbWatchers.has(pane) && scrollback()[pane] !== text) scrollback.set({ ...scrollback(), [pane]: text });
+    } catch {
+      // Quiet: the next poll tries again (a pane that went away leaves with its agent).
+    } finally {
+      sbReading.delete(pane);
+    }
+  }
+
+  /** Polls `pane`'s scrollback for `transcript` until the returned function is called. */
+  function watchScrollback(pane: string): () => void {
+    sbWatchers.set(pane, (sbWatchers.get(pane) ?? 0) + 1);
+    void readScrollback(pane);
+    sbTimer ??= setInterval(() => {
+      for (const p of sbWatchers.keys()) void readScrollback(p);
+    }, sbPollMs);
+    let done = false;
+    return () => {
+      if (done) return;
+      done = true;
+      const n = (sbWatchers.get(pane) ?? 1) - 1;
+      if (n > 0) sbWatchers.set(pane, n);
+      else sbWatchers.delete(pane);
+      if (sbWatchers.size === 0 && sbTimer !== undefined) {
+        clearInterval(sbTimer);
+        sbTimer = undefined;
+      }
+    };
+  }
+
   // --- 0.50 activity line of unwatched agents ---
   /** Cursor after the last page read, per agent id. */
   const actCursor = new Map<string, string>();
@@ -1563,7 +1737,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         // supported: false (pi, opencode): the pane's scrollback, as on older hosts.
       }
       if (!v?.pane) return [];
-      const text = host.paneText()[v.pane];
+      // The model's own 1 Hz read; else what another watcher (a terminal view) polled.
+      const text = scrollback()[v.pane] ?? host.paneText()[v.pane];
       if (text === undefined) return [];
       let c = transcripts.get(v.pane);
       if (!c || c.harness !== v.harness) {
@@ -1582,7 +1757,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     watchTranscript(agent: string): () => void {
       const v = views().find((x) => x.name === agent || x.id === agent);
       if (!v) return () => undefined;
-      if (!features()?.transcript || !host.agentTranscript) return v.pane ? host.watchPane(v.pane) : () => undefined;
+      if (!features()?.transcript || !host.agentTranscript) return v.pane ? watchScrollback(v.pane) : () => undefined;
       // 0.50: fetch from the host; agent.transcript events fetch the rest. A harness the host
       // cannot read falls back to polling the pane.
       const id = v.id;
@@ -1590,7 +1765,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       let stopped = false;
       let stopPane: (() => void) | null = null;
       void fetchTranscript(id).then(() => {
-        if (!stopped && hostTx()[id]?.supported === false && v.pane) stopPane = host.watchPane(v.pane);
+        if (!stopped && hostTx()[id]?.supported === false && v.pane) stopPane = watchScrollback(v.pane);
       });
       return () => {
         if (stopped) return;
@@ -1741,6 +1916,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     clearModel(): void {
       batch(() => {
         lastOutput.set({});
+        scrollback.set({});
         needsInput.set({});
         firstSeen.set({});
         leaseRequests.set([]);
@@ -1751,6 +1927,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         queue.set(Object.fromEntries(Object.entries(queue()).filter(([, q]) => q.hostId == null)));
       });
       transcripts.clear();
+      rawOutput.clear();
       actCursor.clear();
       actAt.clear();
       actDirty.clear();

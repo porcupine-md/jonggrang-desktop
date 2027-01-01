@@ -67,6 +67,8 @@ const ACTIONS: MenuEntry[] = [
 
 export function LivePane(props: LivePaneProps) {
   const c = props.c;
+  // Draws the pane: the controller's feed streams (or polls) while this page is mounted.
+  cleanup(c.attach());
   const composeOpen = signal(false);
   const mapOpen = signal(false);
   const draft = signal("");

@@ -34,6 +34,7 @@ import {
   pendingToolTarget,
   QUESTION_HOLD_MS,
   questionChoices,
+  mergeScrollback,
   structuredPromptOf,
   transcriptItemsOf,
 } from "./agentModel";
@@ -51,7 +52,7 @@ async function until(cond: () => boolean, ms = 3000): Promise<void> {
 }
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function v4(extra: { workingWindowMs?: number; quietMs?: number } = {}) {
+async function v4(extra: { workingWindowMs?: number; quietMs?: number; scrollbackPollMs?: number } = {}) {
   const mock = MockBackend.v4();
   const notices: AgentNotice[] = [];
   const badges: number[] = [];
@@ -62,6 +63,7 @@ async function v4(extra: { workingWindowMs?: number; quietMs?: number } = {}) {
       tickMs: 20,
       recheckMs: 60,
       workingWindowMs: extra.workingWindowMs ?? 300,
+      scrollbackPollMs: extra.scrollbackPollMs,
       notify: (n) => notices.push(n),
       setBadge: (n) => badges.push(n),
     },
@@ -367,9 +369,9 @@ test("paneOfAgent: with the open project's root, another project's pane of the s
 
 // ---------------------------------------------------------------- 0.50 host
 
-async function v50() {
+async function v50(model: { quietMs?: number; recheckMs?: number } = {}) {
   const mock = MockBackend.v50();
-  const store = createStore(mock, { ...FAST, model: { quietMs: 30, tickMs: 20, recheckMs: 60, workingWindowMs: 300, notify: () => undefined, setBadge: () => undefined } });
+  const store = createStore(mock, { ...FAST, model: { quietMs: 30, tickMs: 20, recheckMs: 60, workingWindowMs: 300, notify: () => undefined, setBadge: () => undefined, ...model } });
   store.start();
   await until(() => store.machines().length === 1);
   await store.connect("devbox", "app");
@@ -794,5 +796,84 @@ test("v6 F8: a re-read right after an answer that still shows the same box does 
   await store.checkNeedsInput("w1:p1");
   expect(store.agentView("lead")?.needsInput).toBe(null);
   expect(store.trustWaiting()).toEqual([]);
+  store.stop();
+});
+
+// ---------------------------------------------------------------- perf C2 C3 C6 (design/v6-PERF.md)
+
+test("perf C3: mergeScrollback continues the kept scrollback from a window of the last lines", () => {
+  const lines = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => `line ${from + i}`);
+  const bottom = ["", "> _", "status: working"];
+  const prev = [...lines(0, 40), ...bottom.map((l) => l + " old"), ...Array(5).fill("~")].join("\n");
+  // The window repeats lines up to prev's stable part (above the 8 volatile bottom lines) and goes on.
+  const win = [...lines(20, 48), ...bottom].join("\n");
+  const merged = mergeScrollback(prev, win)!;
+  expect(merged.split("\n")).toEqual([...lines(0, 48), ...bottom]);
+  // More new output than the window holds (no overlap), a clear, or a redraw above the bottom: null.
+  expect(mergeScrollback(prev, [...lines(100, 130), ...bottom].join("\n"))).toBe(null);
+  expect(mergeScrollback(prev, ["fresh", ...bottom].join("\n"))).toBe(null);
+  expect(mergeScrollback(prev, [...lines(20, 30), "rewritten", ...lines(31, 48)].join("\n"))).toBe(null);
+  // Too little kept text, or a blank anchor: read it whole.
+  expect(mergeScrollback("a\nb", "a\nb\nc")).toBe(null);
+  expect(mergeScrollback([...lines(0, 4), ...Array(12).fill("")].join("\n"), "x")).toBe(null);
+});
+
+test("perf C3: a scrollback transcript reads 400 lines once, then 100-line deltas at 1 Hz", async () => {
+  const { store, mock } = await v4({ scrollbackPollMs: 1000 });
+  const reads = () => mock.callsOf("paneRead").filter((a) => a[0] === "w1:p4" && a[2] !== true);
+  const before = reads().length;
+  const stop = store.watchTranscript("worker-3");
+  await until(() => store.transcript("worker-3").length > 0);
+  mock.appendPane("w1:p4", "\n● Bash(npm test)\n  ⎿  Error: Exit code 1\n");
+  await until(() => store.transcript("worker-3").some((i) => i.type === "tool" && i.name === "Bash"));
+  await sleep(1200);
+  const mine = reads().slice(before);
+  expect(mine[0][1]).toBe(400);
+  expect(mine.slice(1).every((a) => a[1] === 100 || a[1] === 400)).toBe(true);
+  expect(mine.some((a) => a[1] === 100)).toBe(true);
+  // ≈1 Hz, not the store's 4 Hz visible-pane poll (the old path: store.watchPane).
+  const span = mine.length;
+  expect(span).toBeLessThanOrEqual(6);
+  stop();
+  const n = reads().length;
+  await sleep(1200);
+  expect(reads().length).toBe(n);
+  store.stop();
+});
+
+test("perf C6: views keep their objects when nothing changed; other panes' output is neither recorded nor parsed", async () => {
+  const { store, mock } = await v4();
+  mock.outputEvents = true;
+  // The board TUI's pane (no agent's): the mock's panes are all agents', so its event names a new id.
+  const other = { id: "w1:p99" };
+  expect(store.agentViews().some((v) => v.pane === other.id)).toBe(false);
+  await sleep(150);
+  const a = store.agentViews();
+  const screens = () => mock.callsOf("paneRead").filter((x) => x[0] === other.id).length;
+  const n = screens();
+  mock.emit({ type: "pane_change", what: "output", pane: other.id, tab: null, workspace: null, project: null, raw: {} });
+  mock.emit({ type: "pane_change", what: "program_status_changed", pane: other.id, tab: null, workspace: null, project: null, raw: {} });
+  await sleep(200);
+  expect(store.lastOutput()[other.id]).toBe(undefined);
+  expect(screens()).toBe(n);
+  // Ticks and unrelated events rebuild nothing: the same list, the same objects.
+  expect(store.agentViews()).toBe(a);
+  // An agent pane's output is recorded (at most once per stamp interval).
+  mock.appendPane("w1:p4", "\n● Read(src/a.ts)\n");
+  await until(() => store.lastOutput()["w1:p4"] !== undefined);
+  const w3 = store.agentView("worker-3");
+  const unchanged = store.agentViews().filter((v) => v.name !== "worker-3");
+  expect(unchanged.every((v) => a.includes(v))).toBe(true);
+  expect(w3?.lastOutputAt).toBe(store.lastOutput()["w1:p4"]);
+  store.stop();
+});
+
+test("perf C2: a new needs_input is parsed at once, not after quietMs", async () => {
+  const { store, mock } = await v50({ quietMs: 5000, recheckMs: 60_000 });
+  await sleep(100);
+  const screens = () => mock.callsOf("paneRead").filter((a) => a[0] === "w1:p4" && a[2] === true).length;
+  const n = screens();
+  mock.setAgentState("worker-3", "needs_input", { text: "Allow Bash(npm test)?", answer_keys: ["y", "n"] });
+  await until(() => screens() > n, 1500);
   store.stop();
 });

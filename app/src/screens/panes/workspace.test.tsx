@@ -79,7 +79,7 @@ test("approval buttons: Deny (esc) first, the first yes amber, exact keys", () =
   };
   expect(answerButtons(n)).toEqual([
     { key: "Escape", label: "Deny", hint: "esc", role: "deny" },
-    { key: "2", label: "Always allow rm", hint: "2", role: "other" },
+    { key: "2", label: "Always allow rm", hint: "2", role: "other", allows: ["rm"] },
     { key: "1", label: "Allow once", hint: "1", role: "once" },
   ]);
 });
@@ -263,4 +263,22 @@ test("desktop: read-only hides the composer and the approval card", async () => 
   await app.press("id:hook-readonly");
   await app.waitUntil(() => !app.shows("id:composer"));
   expect(app.shows("id:approval-card")).toBe(false);
+});
+
+test("perf C3: the Conversation tab neither streams nor polls the pane at 4 Hz; the Terminal tab streams it", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:conversation");
+  await app.waitFor("id:tx-user");
+  await new Promise((r) => setTimeout(r, 1500));
+  const lines = () => app.texts("id:reads").join("\n").split("\n");
+  // No live feed of worker-1's pane behind the conversation (it used to poll 400 lines at 4 Hz).
+  expect(lines().filter((c) => c.startsWith('paneStream["w1:p2"'))).toEqual([]);
+  // The scrollback transcript (a 0.49 host) reads it itself: 400 lines once, then 100-line deltas at 1 Hz.
+  const scroll = lines().filter((c) => c.startsWith('paneRead["w1:p2",') && !c.endsWith(",true]"));
+  expect(scroll.length).toBeGreaterThan(0);
+  expect(scroll.length).toBeLessThanOrEqual(4);
+  expect(scroll.every((c) => /^paneRead\["w1:p2",(400|100)(,null)?\]$/.test(c))).toBe(true);
+  await app.press("id:tab-terminal");
+  await app.waitFor("id:workspace-terminal");
+  await app.waitUntil(() => lines().some((c) => c.startsWith('paneStream["w1:p2"')));
 });
