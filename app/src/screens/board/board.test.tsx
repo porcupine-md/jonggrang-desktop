@@ -4,7 +4,8 @@
 // reviews, leases, log). Plus the pure models.
 import { expect, open, test } from "nsh/test";
 import type { AgentView, Board, TaskSummary } from "../../store";
-import { type Card, cardState, columnOf, columnsOf, footMeta, gateOf, headerLine, NO_FILTER, openDeps, sortCards } from "./kanbanModel";
+import { type Card, cardState, columnOf, columnsOf, footMeta, gateOf, headerLine, listGroupsOf, NO_FILTER, openDeps, sortCards, sortRows, stepRow, visibleRowIds } from "./kanbanModel";
+import { parseBoardViews } from "../../settings";
 import { contextMeter } from "../agent";
 import { counts, diffBoards, groupTasks, laneLine, progress, reviewRows, taskSince, taskStatus } from "./model";
 
@@ -485,4 +486,161 @@ test("context meter: clamps past 100% and keeps the host's numbers in the toolti
   expect(contextMeter(0.42)).toEqual({ fill: 0.42, label: "42%", tip: null });
   expect(contextMeter(1.26, 252000)).toEqual({ fill: 1, label: "100%+", tip: "host reports 252k / 200k budget" });
   expect(contextMeter(1.26)).toEqual({ fill: 1, label: "100%+", tip: "host reports 126% of its budget" });
+});
+
+// ---------------------------------------------------------------- list mode (desktop)
+
+const VIEW_KEY = "jonggrang.boardView";
+
+test("list mode model: groups in column order with counts, sorts, J/K steps", () => {
+  const b = board();
+  const groups = listGroupsOf({ tasks: b.tasks, leases: [], views: [], reviewQueue: null, filter: NO_FILTER, showOlder: false });
+  expect(groups.map((g) => g.spec.id)).toEqual(["queued", "doing", "review", "blocked", "done"]);
+  expect(groups.map((g) => g.count)).toEqual([2, 1, 1, 0, 1]);
+  const byId = listGroupsOf({ tasks: b.tasks, leases: [], views: [], reviewQueue: null, filter: NO_FILTER, showOlder: false }, "id");
+  expect(byId[0].rows.map((r) => r.task.id)).toEqual(["b", "c"]);
+  const cards = [
+    { task: { id: "a", title: "A" } },
+    { task: { id: "b", title: "B", assignee: "zed" } },
+    { task: { id: "c", title: "C", assignee: "amy" } },
+  ] as unknown as Card[];
+  expect(sortRows(cards, "assignee").map((c) => c.task.id)).toEqual(["c", "b", "a"]);
+  const ids = visibleRowIds(groups, { queued: true });
+  expect(ids).toEqual(["e", "d", "a"]);
+  expect(stepRow(ids, null, 1)).toBe("e");
+  expect(stepRow(ids, null, -1)).toBe("a");
+  expect(stepRow(ids, "d", 1)).toBe("a");
+  expect(stepRow(ids, "a", 1)).toBe("a");
+  expect(stepRow([], null, 1)).toBe(null);
+  expect(parseBoardViews('{"app":"list","x":"grid"}')).toEqual({ app: "list" });
+  expect(parseBoardViews("not json")).toEqual({});
+});
+
+test("list mode: the switch and V / mod+shift+L toggle it, remembered per project", async () => {
+  const app = await open(ENTRY, DESKTOP);
+  await app.waitFor("id:board-card-login-form");
+  expect(app.shows("id:board-view-kanban")).toBe(true);
+  expect(app.shows("id:board-list")).toBe(false);
+  expect(app.shows("id:board-sort")).toBe(false);
+  await app.press("id:board-view-list");
+  await app.waitFor("id:board-row-login-form");
+  expect(app.shows("id:board-columns")).toBe(false);
+  expect(app.shows("id:board-sort")).toBe(true);
+  await app.waitUntil(() => (app.storage()[VIEW_KEY] ?? "").includes('"list"'));
+  expect(JSON.parse(app.storage()[VIEW_KEY])).toEqual({ app: "list" });
+  await app.keyboard.press("v");
+  await app.waitFor("id:board-card-login-form");
+  expect(app.shows("id:board-list")).toBe(false);
+  await app.keyboard.press("mod+shift+l");
+  await app.waitFor("id:board-row-login-form");
+  // A relaunch opens the project in the view it was left in; another project keeps Kanban.
+  const again = await open(ENTRY, { ...DESKTOP, storage: { [VIEW_KEY]: JSON.stringify({ app: "list" }) } });
+  await again.waitFor("id:board-row-login-form");
+  expect(again.shows("id:board-columns")).toBe(false);
+  const other = await open(ENTRY, { ...DESKTOP, storage: { [VIEW_KEY]: JSON.stringify({ elsewhere: "list" }) } });
+  await other.waitFor("id:board-card-login-form");
+  expect(other.shows("id:board-list")).toBe(false);
+  // The phone keeps its own list whatever the setting says.
+  const phone = await open(ENTRY, { width: 390, height: 844, storage: { [VIEW_KEY]: JSON.stringify({ app: "list" }) } });
+  await phone.waitFor("id:board-task-login-form");
+  expect(phone.shows("id:board-list")).toBe(false);
+});
+
+test("list mode: rows grouped by state with the kanban's counts; rows carry the card's facts", async () => {
+  const app = await open("./board.v4.entry.tsx", { ...DESKTOP, storage: { [VIEW_KEY]: JSON.stringify({ app: "list" }) } });
+  await app.waitFor("id:board-row-billing");
+  const want: Record<string, string> = { queued: "1", doing: "4", review: "1", blocked: "1", done: "1" };
+  for (const [g, n] of Object.entries(want)) expect(app.texts(`id:board-list-group-${g}-count`).join("")).toBe(n);
+  expect(app.layout("id:board-list-group-queued")!.y).toBeLessThan(app.layout("id:board-list-group-doing")!.y);
+  expect(app.layout("id:board-list-group-blocked")!.y).toBeLessThan(app.layout("id:board-list-group-done")!.y);
+  expect(app.texts("id:board-list-group-doing").join(" ")).toContain("Invoice totals");
+  expect(app.layout("id:board-row-billing")!.height).toBe(36);
+  expect(app.texts("id:board-row-billing-status").join("")).toBe("Failed");
+  expect(app.accessibility("id:board-row-billing-gate")!.label).toBe("gate fail");
+  expect(app.texts("id:board-row-search").join(" ")).toContain("↳ after api-routes");
+  expect(app.texts("id:board-row-docs-status").join("")).toBe("Blocked");
+  expect(app.shows("id:board-row-docs-mark")).toBe(true);
+  // Collapse a group from its header.
+  await app.press("id:board-list-group-doing-toggle");
+  await app.waitUntil(() => !app.shows("id:board-row-billing"));
+  expect(app.texts("id:board-list-group-doing-count").join("")).toBe("4");
+  await app.press("id:board-list-group-doing-toggle");
+  await app.waitFor("id:board-row-billing");
+  // Sort menu: by id within each group.
+  await app.press("id:board-sort-button");
+  await app.press("id:board-sort-id");
+  await app.waitUntil(() => app.texts("id:board-sort-button").join("") === "Sort: id");
+  expect(app.layout("id:board-row-api-routes")!.y).toBeLessThan(app.layout("id:board-row-signup")!.y);
+  // Hover ⋯ retries the failed gate through the confirm.
+  expect(app.shows("id:board-row-billing-menu-button")).toBe(false);
+  await app.hover("id:board-row-billing");
+  await app.press("id:board-row-billing-menu-button");
+  await app.press("id:board-row-billing-menu-retry");
+  expect(app.texts("id:board-dialog-title").join("")).toBe("Retry billing?");
+});
+
+test("list mode: filter, chips and New task apply to both views", async () => {
+  const app = await open("./board.v4.entry.tsx", DESKTOP);
+  await app.waitFor("id:board-card-billing");
+  await app.type("id:board-filter", "invoice");
+  await app.waitUntil(() => !app.shows("id:board-card-login-form"));
+  await app.press("id:board-view-list");
+  await app.waitFor("id:board-row-billing");
+  expect(app.shows("id:board-row-login-form")).toBe(false);
+  expect(app.texts("id:board-list-group-doing-count").join("")).toBe("1");
+  expect(app.texts("id:board-list-group-queued").join(" ")).toContain("No matching tasks");
+  await app.clear("id:board-filter");
+  await app.waitFor("id:board-row-login-form");
+  await app.press("id:board-mine");
+  await app.waitUntil(() => !app.shows("id:board-row-login-form"));
+  expect(app.shows("id:board-row-api-auth")).toBe(true);
+  await app.press("id:board-view-kanban");
+  await app.waitFor("id:board-card-api-auth");
+  expect(app.shows("id:board-card-login-form")).toBe(false);
+  await app.press("id:board-mine");
+  await app.press("id:board-view-list");
+  await app.waitFor("id:board-row-login-form");
+  await app.press("id:board-add-task");
+  expect(app.texts("id:board-dialog-title").join("")).toBe("New Task");
+  await app.type("id:board-dialog-field-title", "Release notes");
+  await app.type("id:board-dialog-field-id", "release-notes");
+  await app.press("id:board-dialog-confirm");
+  await app.waitFor("id:board-row-release-notes");
+});
+
+test("list mode: J/K move, enter opens the task, X selects, click opens", async () => {
+  const app = await open("./board.v4.entry.tsx", { ...DESKTOP, storage: { [VIEW_KEY]: JSON.stringify({ app: "list" }) } });
+  await app.waitFor("id:board-row-search");
+  await app.keyboard.press("j");
+  await app.keyboard.press("j");
+  await app.keyboard.press("k");
+  await app.keyboard.press("enter");
+  await app.waitFor("id:board-detail-pane");
+  await app.waitUntil(() => app.texts("id:task-detail").join(" ").includes("search"));
+  await app.keyboard.press("j");
+  await app.keyboard.press("x");
+  await app.waitFor("id:board-list-picked");
+  expect(app.texts("id:board-list-picked-count").join("")).toBe("1 selected");
+  expect(app.shows("id:board-row-login-form-picked")).toBe(true);
+  await app.press("id:board-list-picked-clear");
+  await app.waitUntil(() => !app.shows("id:board-list-picked"));
+  await app.press("id:board-row-api-auth");
+  await app.waitUntil(() => app.texts("id:task-detail").join(" ").includes("Token endpoint."));
+});
+
+test("list mode: the empty board and the loading skeleton", async () => {
+  const empty = await open("./board.empty.entry.tsx", { ...DESKTOP, storage: { [VIEW_KEY]: JSON.stringify({ app: "list" }) } });
+  await empty.waitFor("id:board-start");
+  expect(empty.shows("id:board-list")).toBe(true);
+  for (const g of ["queued", "doing", "review", "blocked", "done"]) {
+    expect(empty.texts(`id:board-list-group-${g}-count`).join("")).toBe("0");
+    expect(empty.shows(`id:board-list-group-${g}-empty`)).toBe(true);
+  }
+  const loading = await open("./board.loading.entry.tsx", { ...DESKTOP, storage: { [VIEW_KEY]: JSON.stringify({ app: "list" }) } });
+  await loading.waitFor("id:board-loading");
+  expect(loading.shows("id:board-start")).toBe(false);
+  expect(loading.shows("id:board-loading-done")).toBe(true);
+  await loading.waitFor("id:board-row-login-form");
+  expect(loading.shows("id:board-loading")).toBe(false);
+  expect(loading.texts("id:board-list-group-done-count").join("")).toBe("2");
 });

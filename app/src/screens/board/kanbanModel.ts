@@ -243,3 +243,59 @@ export const SUGGESTIONS = [
     prompt: "Turn the next milestone in @docs/ROADMAP.md into tasks.",
   },
 ];
+
+// ---------------------------------------------------------------- list view (desktop)
+
+/** The list view's sort (header menu): board order in each state group (default),
+ * last updated first, by id, or by assignee (unassigned last). Rows stay grouped by state. */
+export type ListSort = "state" | "updated" | "id" | "assignee";
+
+export const LIST_SORTS: { id: ListSort; label: string }[] = [
+  { id: "state", label: "State" },
+  { id: "updated", label: "Updated" },
+  { id: "id", label: "Id" },
+  { id: "assignee", label: "Assignee" },
+];
+
+export function sortRows(cards: readonly Card[], by: ListSort): Card[] {
+  if (by === "state") return [...cards];
+  if (by === "assignee") {
+    return cards
+      .map((c, n) => ({ c, n, a: c.task.assignee ?? "" }))
+      .sort((x, y) => (x.a === "" ? 1 : 0) - (y.a === "" ? 1 : 0) || x.a.localeCompare(y.a) || x.n - y.n)
+      .map((x) => x.c);
+  }
+  return sortCards(cards, by);
+}
+
+export interface ListGroup {
+  spec: ColumnSpec;
+  /** The rows shown (Done: the newest DONE_VISIBLE unless `showOlder`). */
+  rows: Card[];
+  /** Every matching task in the group (the header count). */
+  count: number;
+  /** Done only: rows hidden behind "Show N older". */
+  older: number;
+}
+
+/** The list's groups, in column order (Queued · Doing · Review · Blocked · Done), each sorted. */
+export function listGroupsOf(i: KanbanInput, by: ListSort = "state"): ListGroup[] {
+  return columnsOf(i).map((col) => {
+    // Done is newest first from columnsOf; only an explicit sort reorders it.
+    const rows = col.spec.id === "done" && by === "state" ? col.cards : sortRows(col.cards, by);
+    return { spec: col.spec, rows, count: col.cards.length + col.older, older: col.older };
+  });
+}
+
+/** The rows J/K walk: the shown rows of the expanded groups, top to bottom. */
+export function visibleRowIds(groups: readonly ListGroup[], collapsed: Record<string, boolean>): string[] {
+  return groups.flatMap((g) => (collapsed[g.spec.id] ? [] : g.rows.map((r) => r.task.id)));
+}
+
+/** J/K: the next (+1) or previous (-1) row id from `cur`; the first/last row when `cur` is not shown. */
+export function stepRow(ids: readonly string[], cur: string | null, dir: 1 | -1): string | null {
+  if (ids.length === 0) return null;
+  const at = cur ? ids.indexOf(cur) : -1;
+  if (at < 0) return dir === 1 ? ids[0] : ids[ids.length - 1];
+  return ids[Math.min(ids.length - 1, Math.max(0, at + dir))];
+}

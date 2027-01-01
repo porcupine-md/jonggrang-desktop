@@ -3,10 +3,11 @@
 // are never dragged. New work goes to the lead as a prompt (store.newTask); the
 // header's New task is the full task_add form. Read-only mode hides every action.
 import { cleanup, effect, type InputRef, keymap, Scroll, signal, Text, untracked, View } from "nsh";
-import { Button as BaseButton, Input } from "nsh/base";
+import { Input } from "nsh/base";
 import type { AgentView, Store } from "../../store";
 import { composerFocusRequest, shortcutLabel } from "../../shell/menu";
-import { ActionButton, ConfirmDialog, type ConfirmSpec, HarnessIcon, Icon, type IconName, KeyChip, Label, Menu, Pill, Spinner } from "../../ui";
+import { boardViewFor, type BoardView, loadBoardViews, setBoardView } from "../../settings";
+import { ActionButton, ConfirmDialog, type ConfirmSpec, HarnessIcon, Icon, type IconName, KeyChip, Label, Menu, Pill } from "../../ui";
 import { Composer } from "../agent/Composer";
 import { RecipientChip, RecipientMenu, recipientsOf } from "../agent/Recipient";
 import type { ScreenProps } from "../types";
@@ -20,6 +21,9 @@ import {
   type Gate,
   gateOf,
   footMeta,
+  LIST_SORTS,
+  listGroupsOf,
+  type ListSort,
   headerLine,
   sortCards,
   type SortBy,
@@ -29,7 +33,9 @@ import {
   REVIEW_NOTE,
   SUGGESTIONS,
 } from "./kanbanModel";
+import { CardStatus, ChipButton, EscapeKey, GateMark, IconButton, ViewSwitch } from "./parts";
 import { TaskDetail } from "./TaskDetail";
+import { TaskList, TaskListSkeleton } from "./TaskList";
 import { Code, Empty } from "./v3";
 
 export interface KanbanProps extends ScreenProps {
@@ -76,6 +82,27 @@ export function KanbanBoard(props: KanbanProps) {
       filter: filter(),
       showOlder: showOlder(),
     });
+  // Kanban | List (desktop and tablet), remembered per project.
+  void loadBoardViews();
+  const view = () => boardViewFor(project());
+  const setView = (v: BoardView) => void setBoardView(untracked(project), v);
+  const toggleView = () => setView(untracked(view) === "kanban" ? "list" : "kanban");
+  keymap.bind("mod+shift+l", toggleView, { when: "always" });
+  keymap.bind("v", toggleView, { when: "notEditing" });
+  const listSort = signal<ListSort>("state");
+  const groups = () =>
+    listGroupsOf(
+      {
+        tasks: tasks(),
+        leases: store.board()?.leases ?? [],
+        views: views(),
+        reviewQueue: store.reviewQueue(),
+        userLanes: store.userLanes(),
+        filter: filter(),
+        showOlder: showOlder(),
+      },
+      listSort(),
+    );
   const emptyBoard = () => tasks().filter((t) => t.status !== "cancelled").length === 0;
   const needsYouCount = () => {
     const all = columnsOf({ tasks: tasks(), leases: [], views: views(), reviewQueue: store.reviewQueue(), userLanes: store.userLanes(), filter: { ...NO_FILTER, needsYou: true }, showOlder: true });
@@ -116,6 +143,16 @@ export function KanbanBoard(props: KanbanProps) {
     <View testID="board-header" class="flex-row flex-wrap items-center gap-2 border-b border-hairline px-4 py-2.5">
       <Label testID="board-title" size="lg" tone="strong" medium>Board</Label>
       <Label testID="board-summary" size="sm" tone="muted">{headerLine(project(), tasks(), views())}</Label>
+      <ViewSwitch
+        testID="board-view"
+        label={`Board view (${shortcutLabel("mod+shift+l")} or V)`}
+        segments={[
+          { id: "kanban", label: "Kanban", icon: "kanban" },
+          { id: "list", label: "List", icon: "menu" },
+        ]}
+        value={view()}
+        onChange={(v) => setView(v as BoardView)}
+      />
       <View class="flex-1" />
       <If when={store.mode() === "read-only"}>
         <Pill testID="board-readonly" label="Read-only" />
@@ -165,6 +202,14 @@ export function KanbanBoard(props: KanbanProps) {
         active={filter().mine}
         onPress={() => setFilter({ mine: !filter().mine })}
       />
+      <If when={view() === "list"}>
+        <Menu
+          testID="board-sort"
+          trigger={<ChipButton testID="board-sort-button" label={`Sort: ${LIST_SORTS.find((x) => x.id === listSort())!.label.toLowerCase()}`} chevron />}
+          items={LIST_SORTS.map((x) => ({ id: x.id, label: x.label, checked: listSort() === x.id }))}
+          onSelect={(id) => listSort.set(id as ListSort)}
+        />
+      </If>
       <If when={store.canAct()}>
         <ActionButton testID="board-add-task" label="New task" icon="plus" keyHint="N" kind="primary" size="sm" onPress={() => run(A.addTask(store))} />
       </If>
@@ -521,6 +566,23 @@ export function KanbanBoard(props: KanbanProps) {
     </Scroll>
   );
 
+  // ------------------------------------------------------------ list view
+
+  const listView = (empty: boolean) => (
+    <TaskList
+      store={store}
+      groups={groups}
+      tasks={tasks}
+      empty={empty}
+      filtered={filtered}
+      current={current}
+      openTask={openTask}
+      run={run}
+      showOlder={showOlder}
+      setShowOlder={(v) => showOlder.set(v)}
+    />
+  );
+
   // ------------------------------------------------------------ ⌘L dock (to the lead)
 
   // ⌘L on the Board docks a composer to the lead at the bottom; Esc in it (empty) closes it.
@@ -571,10 +633,20 @@ export function KanbanBoard(props: KanbanProps) {
         {header}
         <View class="flex-1 flex-row">
           <View class="flex-1 flex-col">
-            <If when={store.statusLoaded()} else={skeleton}>
-              <If when={emptyBoard() && !filtered()} else={columnsRow(false)}>
-                {columnsRow(true)}
-                {startBox}
+            <If when={view() === "kanban"}>
+              <If when={store.statusLoaded()} else={skeleton}>
+                <If when={emptyBoard() && !filtered()} else={columnsRow(false)}>
+                  {columnsRow(true)}
+                  {startBox}
+                </If>
+              </If>
+            </If>
+            <If when={view() === "list"}>
+              <If when={store.statusLoaded()} else={<TaskListSkeleton />}>
+                <If when={emptyBoard() && !filtered()} else={listView(false)}>
+                  {listView(true)}
+                  {startBox}
+                </If>
               </If>
             </If>
             {dockSlot}
@@ -592,84 +664,5 @@ export function KanbanBoard(props: KanbanProps) {
       </If>
       <ConfirmDialog testID="board-dialog" spec={dialog()} onClose={() => dialog.set(null)} />
     </View>
-  );
-}
-
-/** Gate result as an icon and "gate" (never colour alone): green circle-check, red circle-x, blue spinner. */
-function GateMark(props: { gate: Gate; testID?: string }) {
-  return (
-    <View testID={props.testID} accessibilityLabel={`gate ${props.gate}`} class="flex-row items-center gap-1">
-      <If when={props.gate === "running"}>
-        <View class="h-[14px] w-[14px] items-center justify-center">
-          <Spinner testID={props.testID ? `${props.testID}-spinner` : undefined} size={11} label="" />
-        </View>
-      </If>
-      <If when={props.gate !== "running"}>
-        <Icon
-          testID={props.testID ? `${props.testID}-icon` : undefined}
-          name={props.gate === "pass" ? "circle-check" : "circle-x"}
-          tone={props.gate === "pass" ? "green" : "red"}
-          size={14}
-        />
-      </If>
-      <Label size="sm" tone="faint">gate</Label>
-    </View>
-  );
-}
-
-/** The assignee's status on a card foot: a pill for needs-you / failed / blocked, the spinner while working. */
-function CardStatus(props: { state: string; testID?: string }) {
-  return (
-    <View testID={props.testID} accessibilityLabel={props.state} class="flex-row items-center">
-      <If when={props.state === "needs-you"}>
-        <Pill label="Needs you" tone="amber" />
-      </If>
-      <If when={props.state === "failed"}>
-        <Pill label="Failed" tone="red" />
-      </If>
-      <If when={props.state === "blocked"}>
-        <View class="h-[18px] flex-row items-center rounded-[4px] bg-tone-violet-bg px-1.5">
-          <Text class="font-sans text-[11px] leading-[14px] font-medium text-tone-violet">Blocked</Text>
-        </View>
-      </If>
-      <If when={props.state === "working"}>
-        <Spinner size={10} />
-      </If>
-    </View>
-  );
-}
-
-/** A header chip (raised, h-22): optional chevron for a menu, a tinted active state, dimmed at zero. */
-function ChipButton(props: { label: string; chevron?: boolean; active?: boolean; tone?: "amber" | "blue"; dim?: boolean; onPress?: () => void; testID?: string }) {
-  const box = () => (props.active ? (props.tone === "amber" ? "bg-tone-amber-bg" : "bg-primary/20") : "bg-raised hover:bg-surface1");
-  const text = () => (props.active ? (props.tone === "amber" ? "text-tone-amber" : "text-tone-blue") : props.dim ? "text-faint" : "text-strong");
-  return (
-    <BaseButton
-      testID={props.testID}
-      accessibilityLabel={props.label}
-      selected={props.active}
-      onPress={props.onPress}
-      class={`h-[22px] flex-row items-center gap-1 rounded-[6px] px-2 ${box()}`}
-    >
-      <Text class={`font-sans text-[12px] leading-[16px] font-medium ${text()}`}>{props.label}</Text>
-      <If when={props.chevron}>
-        <Icon testID={props.testID ? `${props.testID}-chevron` : undefined} name="chevron-down" size={12} tone="muted" />
-      </If>
-    </BaseButton>
-  );
-}
-
-/** Binds Esc while mounted (a focused native input keeps Escape from its own onKeyDown). */
-function EscapeKey(props: { onEscape: () => void }) {
-  keymap.bind("escape", () => props.onEscape(), { when: "always" });
-  return <View />;
-}
-
-/** A 22pt ghost button with one line icon (card and column ⋯). */
-function IconButton(props: { icon: IconName; label: string; testID?: string }) {
-  return (
-    <BaseButton testID={props.testID} accessibilityLabel={props.label} class="h-[22px] w-[22px] items-center justify-center rounded-[6px] hover:bg-surface1">
-      <Icon name={props.icon} size={14} tone="muted" />
-    </BaseButton>
   );
 }
