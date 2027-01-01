@@ -560,11 +560,14 @@ function ProjectRow(props: { store: Store; project: Project; where: string | nul
         <View class={`h-[7px] w-[7px] rounded-full ${running() ? "bg-tone-green" : "bg-faint"}`} />
         <Label size="sm" tone={running() ? "green" : "faint"}>{running() ? "running" : "stopped"}</Label>
       </View>
-      <If when={props.active}>
-        <View testID={`firstrun-project-${name()}-chosen`} accessibilityLabel="chosen">
-          <Icon name="check" size={14} tone="blue" />
-        </View>
-      </If>
+      {/* The check mark's room is kept on every row, so choosing one shifts nothing (BB-28). */}
+      <View class="w-[14px] items-center">
+        <If when={props.active}>
+          <View testID={`firstrun-project-${name()}-chosen`} accessibilityLabel="chosen">
+            <Icon name="check" size={14} tone="blue" />
+          </View>
+        </If>
+      </View>
     </BaseButton>
   );
 }

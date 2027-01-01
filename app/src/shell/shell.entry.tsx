@@ -45,6 +45,8 @@ const hooks: Record<string, () => void> = {
     void store.refreshMachines();
   },
   "hook-block-w1": () => backend.emit({ type: "agent_status", pane: "w1:p2", status: "blocked" }),
+  // worker-2 starts a turn: a later done is a real finish (BB-10 toasts only those).
+  "hook-work-w2": () => backend.emit({ type: "agent_status", pane: "w1:p3", status: "working" }),
   "hook-done-w2": () => backend.emit({ type: "agent_status", pane: "w1:p3", status: "done" }),
   // Read-only device mode (host layout edits disabled).
   "hook-readonly": () => backend.setConn({ mode: "read-only" }),

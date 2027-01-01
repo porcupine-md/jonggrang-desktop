@@ -5,6 +5,7 @@
 import { cleanup, effect, signal, Text, untracked, View } from "nsh";
 import { Toast as BaseToast, ToastStack } from "nsh/base";
 import type { Store } from "../store";
+import { resolveAgentStatus, type AgentStatus } from "../ui/tokens";
 import type { NavItem, ShellApi } from "../screens";
 import { inboxCounts, isNeedsYou, observeStatuses, paneOf } from "../screens/inbox/model";
 import { ActionButton, Banner, IconButton, Pill, TEXT_SIZE, TONE_BORDER, TONE_TEXT, V3_RADIUS, type BannerTone } from "../ui";
@@ -16,9 +17,19 @@ import { currentProjectName } from "./status";
 export const TOAST_MS = 6000;
 export const TOAST_MAX = 2;
 
-/** Desktop: the stack's top edge (pt), below the 48pt header and one banner row (the Board's
- * "N agents wait for a trust prompt" ends near 100pt): a toast never covers a banner's button. */
-export const TOAST_TOP = 112;
+/** Desktop: the stack's bottom edge (pt) at the bottom left, just above the sidebar's 40pt
+ * footer. At the top right it covered the Board's column headers, banner buttons and the
+ * inspector's task description (BB-10); the sidebar's lower end is usually empty, and the error
+ * toasts keep the bottom right. */
+export const TOAST_BOTTOM = 48;
+
+/**
+ * Whether an agent's status change is a finish worth a toast: done after it was seen working
+ * since connect and since its last finish (a permission prompt in between still counts). A booted
+ * agent leaving the trust prompt (needs-you → done, BB-10), an idle one whose pane reads done
+ * again, or one seen for the first time is not.
+ */
+export const isRealFinish = (workedSinceFinish: boolean, status: AgentStatus): boolean => status === "done" && workedSinceFinish;
 
 /** The stack lays toasts out a toast's height (at most) plus a gap apart, collapsed too: two
  * toasts never draw on top of each other (v5 real-host round, open item 4). A needs-you toast is
@@ -78,10 +89,17 @@ export function AppToasts(props: { store: Store; shell: ShellApi; shown?: () => 
     queueMicrotask(() => untracked(() => toasts.set(toasts().filter((t) => !(t.tone === "amber" && redundant(t))))));
   });
 
+  /** Agents seen working since this stack mounted (since connect) and since their last finish. */
+  const worked = new Set<string>();
   effect(() => {
     store.agents();
     store.panes();
-    const changed = observeStatuses(store);
+    const changed = observeStatuses(store).filter((c) => isNeedsYou(c.status) || isRealFinish(worked.has(c.name), c.status));
+    for (const a of untracked(() => store.agents())) {
+      const st = untracked(() => resolveAgentStatus(paneOf(store, a), a.status));
+      if (st === "working") worked.add(a.name);
+      else if (st === "done" || st === "idle") worked.delete(a.name);
+    }
     if (changed.length === 0) return;
     untracked(() => {
       const visible = store.visiblePanes();
@@ -129,11 +147,11 @@ export function AppToasts(props: { store: Store; shell: ShellApi; shown?: () => 
     <If when={toasts().length > 0}>
       <ToastStack
         testID="app-toasts"
-        placement={mobile() ? "topCenter" : "topRight"}
+        placement={mobile() ? "topCenter" : "bottomLeft"}
         motion={stackMotion(TOAST_H)}
         onCancel={() => toasts.set(toasts().slice(0, -1))}
-        style={mobile() ? undefined : { top: TOAST_TOP }}
-        class={`absolute ${mobile() ? "top-14 left-3 right-3" : "right-3 w-80"}`}
+        style={mobile() ? undefined : { bottom: TOAST_BOTTOM }}
+        class={`absolute ${mobile() ? "top-14 left-3 right-3" : "left-2 w-80"}`}
       >
         <Each of={toasts()}>
           {(t) => (

@@ -2,6 +2,7 @@
 // skip First run and go straight back in when its silent checks pass (firstrun relaunchCheck).
 import { Storage } from "nsh";
 import type { LastOpened } from "../screens/firstrun";
+import type { ViewId } from "../screens";
 
 /** Storage key of the last opened `{machine, project}`. */
 export const LAST_OPENED_KEY = "jonggrang.lastOpened";
@@ -31,4 +32,25 @@ export function saveLastOpened(last: LastOpened): void {
   if (v === saved) return;
   saved = v;
   Storage.setItem(LAST_OPENED_KEY, v).catch(() => undefined);
+}
+
+/** Storage key of the last desktop view (Board, Inbox…): a dev reload or a restart with the
+ * connection still up comes back to it instead of the Inbox (BB-29). */
+export const LAST_VIEW_KEY = "jonggrang.lastView";
+const VIEW_IDS: readonly ViewId[] = ["inbox", "activity", "board", "files", "memory", "machines"];
+
+/** A stored view id, or null when missing or not a view. */
+export const parseLastView = (v: string | null | undefined): ViewId | null => (VIEW_IDS as readonly string[]).includes(v ?? "") ? (v as ViewId) : null;
+
+export function loadLastView(): Promise<ViewId | null> {
+  return Storage.getItem(LAST_VIEW_KEY).then(parseLastView, () => null);
+}
+
+let savedView: string | null = null;
+
+/** Stores the view shown (skipped when unchanged). */
+export function saveLastView(view: ViewId): void {
+  if (view === savedView) return;
+  savedView = view;
+  Storage.setItem(LAST_VIEW_KEY, view).catch(() => undefined);
 }

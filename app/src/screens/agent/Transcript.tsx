@@ -332,7 +332,7 @@ export function TranscriptList(props: TranscriptListProps) {
     queueMicrotask(() => scroll?.scrollToEnd({ animated: false }));
   });
   return (
-    <Scroll testID={props.testID ?? "conversation"} ref={(r) => (scroll = r)} class="flex-1" contentClass="flex-grow justify-end gap-3 px-6 py-4">
+    <Scroll testID={props.testID ?? "conversation"} ref={(r) => (scroll = r)} class="flex-1" contentClass="justify-end gap-3 px-6 py-4">
       <If when={onlyRaw(props.items)}>
         <View testID="live-terminal-notice" class="flex-row items-center gap-2 rounded-md border border-hairline bg-surface px-3 py-2">
           <Icon name="square-terminal" size={14} tone="blue" />

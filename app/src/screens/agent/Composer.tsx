@@ -10,7 +10,7 @@
 // A send to another agent leaves the view where it is and shows "Sent to X ·
 // View". `mini` is the split's one-line composer. ⌘L (shell/menu.ts
 // composerFocusRequest) focuses the input.
-import { cleanup, effect, type InputRef, type JSX, keymap, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, effect, type InputRef, type JSX, keymap, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { clearDelivered, DELIVERED_MAX_MS, deliveredTo, type DeliveredPrompt, draftKey, draftOf, markDelivered, pickedUp, type QueuedPrompt, setDraft, type Store } from "../../store";
 import { ActionButton, errorText, Icon, IconButton, Label, Menu, type MenuEntry } from "../../ui";
@@ -333,7 +333,8 @@ export function Composer(props: ComposerProps) {
   );
   const sending = signal(false);
   const error = signal<string | null>(null);
-  const picks = signal<string[]>([]);
+  /** The last file listing for an `@query` (written only when the listing arrives). */
+  const fetched = signal<{ q: string; list: string[] } | null>(null);
   // The recipient: the one picked for this view's agent, else the first (a new view agent, as
   // when the workspace shows another agent, readdresses the draft).
   const first = () => props.recipient ?? props.agent;
@@ -392,21 +393,23 @@ export function Composer(props: ComposerProps) {
     const q = m[1].toLowerCase();
     return names().filter((n) => n.toLowerCase().startsWith(q) && n !== to());
   };
+  // Files for the current `@query`: a listing for an older query shows nothing. The effect only
+  // starts the listing; the signal is written when it arrives (never inside the effect's run).
+  const picks = computed(() => {
+    const q = mentionQuery(draft());
+    const f = fetched();
+    return q != null && props.files && f?.q === q ? f.list : [];
+  });
   effect(() => {
     const q = mentionQuery(draft());
-    if (q == null || !props.files) {
-      picks.set([]);
-      return;
-    }
+    if (q == null || !props.files) return;
     const slash = q.lastIndexOf("/");
     const dir = slash >= 0 ? q.slice(0, slash) : "";
     const rest = q.slice(slash + 1).toLowerCase();
     props
       .files(dir)
-      .then((list) => {
-        if (mentionQuery(draft()) === q) picks.set(list.filter((p) => p.split("/").pop()!.toLowerCase().startsWith(rest)).slice(0, 8));
-      })
-      .catch(() => picks.set([]));
+      .then((list) => fetched.set({ q, list: list.filter((p) => p.split("/").pop()!.toLowerCase().startsWith(rest)).slice(0, 8) }))
+      .catch(() => fetched.set({ q, list: [] }));
   });
 
   const slash = () => {

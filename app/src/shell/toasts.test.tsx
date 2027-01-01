@@ -1,8 +1,8 @@
-// Needs-you toasts (v6-inbox-polish): below the header and banner row, at most two, and gone when
+// Needs-you toasts (v6-inbox-polish, BB-10): bottom left above the sidebar footer, at most two, and gone when
 // the Inbox (or the Board's trust banner) on screen already shows their item.
 import { expect, open, test } from "nsh/test";
 import type { NavItem } from "../screens";
-import { nextToasts, shownOnScreen, stackMotion, TOAST_H, TOAST_MAX, TOAST_TOP, type AppToast } from "./Toasts";
+import { nextToasts, shownOnScreen, stackMotion, TOAST_H, TOAST_MAX, TOAST_BOTTOM, isRealFinish, type AppToast } from "./Toasts";
 
 const ENTRY = "./shell.entry.tsx";
 const DESKTOP = { width: 1440, height: 900, platform: "linux" } as const;
@@ -32,7 +32,13 @@ test("shownOnScreen: the Inbox shows every needs-you item; the Board only the tr
   expect(shownOnScreen("w1", [], ["w1"])).toBe(false);
 });
 
-test("desktop: the toast stack starts below the header and a banner row; none on the Inbox", async () => {
+test("isRealFinish: done only after working since the last finish (Trust all is not a finish, BB-10)", () => {
+  expect(isRealFinish(true, "done")).toBe(true);
+  expect(isRealFinish(false, "done")).toBe(false);
+  expect(isRealFinish(true, "idle")).toBe(false);
+});
+
+test("desktop: toasts sit at the bottom left above the sidebar footer, clear of headers; none on the Inbox", async () => {
   const app = await open(ENTRY, DESKTOP);
   await app.press("id:hook-connect");
   await app.waitFor("id:side-agent-worker-1");
@@ -42,13 +48,19 @@ test("desktop: the toast stack starts below the header and a banner row; none on
   await app.press("id:hook-block-w1");
   await app.wait(500);
   expect(app.shows("id:app-toast-worker-1")).toBe(false);
-  // On the Board a needs-you toast shows, below the Board's banner row (Trust all stays clickable).
+  // On the Board a toast shows at the bottom left, clear of the header, banner row and column headers.
   await app.keyboard.press("mod+shift+b");
   await app.waitFor("id:screen-board");
+  await app.press("id:hook-work-w2");
+  await app.wait(300);
   await app.press("id:hook-done-w2");
   await app.waitFor("id:app-toast-worker-2");
   const l = app.layout("id:app-toasts");
   expect(l).not.toBe(null);
-  expect(l!.y).toBeGreaterThanOrEqual(TOAST_TOP);
-  expect(TOAST_TOP).toBeGreaterThanOrEqual(48 + 52);
+  expect(l!.x).toBeLessThan(40);
+  expect(l!.y).toBeGreaterThan(900 / 2);
+  expect(l!.y + l!.height).toBeLessThanOrEqual(900 - TOAST_BOTTOM + 1);
+  // The sidebar footer (machines, settings) stays uncovered.
+  const footer = app.layout("id:side-footer")!;
+  expect(l!.y + l!.height).toBeLessThanOrEqual(footer.y);
 });

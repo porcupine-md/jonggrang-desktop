@@ -13,6 +13,7 @@ import { AddMachine } from "./AddMachine";
 import { connLine, connProblem, day, machineSlug, isStdio, machineKind, machineMeta, machineTarget, sortMachines, transportTag } from "./model";
 import { AgentLineRow, IconButton, MoreDots, ServerIcon, StdioProblem, TransportTag } from "./parts";
 import { agentLines, ago, isOpenProject, projectGroups, projectMeta } from "./rows";
+import { ThemeSetting } from "../../settings";
 
 export function MachinesScreen(props: ScreenProps) {
   const store = props.store;
@@ -76,6 +77,15 @@ export function MachinesScreen(props: ScreenProps) {
           <If when={store.machines().length > 0 && !pairing()}>
             <View class="flex-row pt-1">
               <ActionButton testID="machines-pair" label="Add machine…" kind="ghost" size={touch() ? "lg" : "md"} onPress={() => pairing.set(true)} />
+            </View>
+          </If>
+          {/* Desktop Settings (⌘,, the palette, ≡, the sidebar footer open this page): the phone has its own sheet (openSettings). */}
+          <If when={!props.shell.openSettings}>
+            <View testID="machines-settings" class="flex-col gap-2 pt-4">
+              <Label size="sm" tone="muted" medium>Settings</Label>
+              <InsetCard padded>
+                <ThemeSetting testID="machines-theme" />
+              </InsetCard>
             </View>
           </If>
         </View>

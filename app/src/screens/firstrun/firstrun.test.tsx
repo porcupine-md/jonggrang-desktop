@@ -68,6 +68,14 @@ test("v6 F9: the project just started is first and chosen, running/stopped shown
   // (The first "tally" is the step's detail; then the rows in order.)
   const rows = app.texts().filter((t) => ["tally", "app", "feat-test"].includes(t));
   expect(rows).toEqual(["tally", "tally", "app", "feat-test", "feat-test"]);
+  // BB-28: choosing a row shifts nothing: its count and state stay where the other rows' are.
+  const stateX = (p: string) => app.layout(`id:firstrun-project-${p}-state`)!.x;
+  const before = { tally: stateX("tally"), app: stateX("app") };
+  expect(before.app).toBe(before.tally);
+  await app.press("id:firstrun-project-app");
+  await app.waitFor("id:firstrun-project-app-chosen");
+  expect(stateX("app")).toBe(before.app);
+  expect(stateX("tally")).toBe(before.tally);
   // New project…: a folder name builds the command (bad names: the model test above).
   await app.press("id:firstrun-project-new");
   expect(app.shows("id:firstrun-new-cmd")).toBe(false);

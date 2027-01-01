@@ -8,7 +8,7 @@
 // it / Always allow / No) whose backdrop stops below the header. Plain lines
 // soft-wrap to the phone's width; box rows stay whole and scroll sideways.
 // Display controls and agent actions are in the title's menu.
-import { cleanup, Clipboard, effect, signal, Text, View } from "nsh";
+import { cleanup, Clipboard, computed, effect, signal, Text, View } from "nsh";
 import { Button as BaseButton, Input, type TerminalRef } from "nsh/base";
 import type { Store } from "../../store";
 import {
@@ -91,14 +91,16 @@ export function LivePane(props: LivePaneProps) {
   const title = () => c.task()?.title ?? c.label();
   const subtitle = () => [c.label(), project(), machine()].filter(Boolean).join(" · ");
   /** When this view first saw the current question (the banner's age; the pane gives no time). */
-  const askedAt = signal<number | null>(null);
+  // A computed over plain state, not an effect writing a signal (that re-ran the graph inside a run).
   let askedQ: string | null = null;
-  effect(() => {
+  let askedT: number | null = null;
+  const askedAt = computed(() => {
     const q = c.question();
     if (q !== askedQ) {
       askedQ = q;
-      askedAt.set(q ? Date.now() : null);
+      askedT = q ? Date.now() : null;
     }
+    return askedT;
   });
   const now = signal(Date.now());
   const timer = setInterval(() => now.set(Date.now()), 30000);

@@ -155,13 +155,19 @@ interface PaneToolsState {
  * (desktop pane header, phone title menu), never over the terminal's text.
  */
 export function createPaneTools() {
-  const state = signal<PaneToolsState>({ fontSize: 13, base: 13, fitting: false, wrapping: false });
+  // The PaneView attaches a getter once (not an effect pushing copies, which wrote a signal inside
+  // an effect on every change): state() follows the view's own computeds.
+  const source = signal<{ get: () => PaneToolsState } | null>(null);
+  const idle: PaneToolsState = { fontSize: 13, base: 13, fitting: false, wrapping: false };
+  const state = computed(() => source()?.get() ?? idle);
   const setSize = (size: number) => {
     paneDisplay.fit.set(false);
     paneDisplay.step.set(Math.round(clamp(size, FONT_MIN, FONT_MAX)) - state().base);
   };
   return {
     state,
+    /** PaneView only: where state() reads from. */
+    attach: (get: () => PaneToolsState) => untracked(() => source.set({ get })),
     fontSize: () => state().fontSize,
     fitting: () => state().fitting,
     wrapping: () => state().wrapping,
@@ -214,10 +220,7 @@ export function PaneView(props: PaneViewProps) {
     wrapping() ? room().w : Math.max(room().w, Math.ceil((cols() + SLACK_COLS) * CELL_EM * CELL_SLACK * fontSize())),
   );
 
-  effect(() => {
-    const st = { fontSize: fontSize(), base: base(), fitting: fitting(), wrapping: wrapping() };
-    props.tools?.state.set(st);
-  });
+  props.tools?.attach(() => ({ fontSize: fontSize(), base: base(), fitting: fitting(), wrapping: wrapping() }));
 
   effect(() => {
     const t = term();

@@ -8,7 +8,7 @@ import { agentAge, agentEntries, idleActivity } from "./status";
 import { stackMotion, TOAST_GAP, TOAST_H, ERROR_TOAST_H } from "./Toasts";
 import { backgroundLine } from "../screens/machines/MachinesScreen";
 import { activityTone, KNOWN_SPACES_KEY, shortPath, SIDEBAR_WIDTH, sortAgentViews } from "./Sidebar";
-import { LAST_OPENED_KEY, parseLastOpened } from "./lastOpened";
+import { LAST_OPENED_KEY, LAST_VIEW_KEY, parseLastOpened, parseLastView } from "./lastOpened";
 import { keyFallbacks, needsKeyFallback } from "./menu";
 
 const ENTRY = "./shell.entry.tsx";
@@ -273,6 +273,8 @@ test("desktop: needs-you and done toasts on any screen", async () => {
   // Amber, not red: the toast is a v3 Banner with a "Needs you" pill (red is only for failures).
   expect(app.texts("id:app-toast-worker-1").join(" ")).toContain("Needs you");
 
+  await app.press("id:hook-work-w2");
+  await app.wait(300);
   await app.press("id:hook-done-w2");
   await app.waitFor("id:app-toast-worker-2");
   expect(app.texts("id:app-toast-worker-2").join(" ")).toContain("worker-2 finished");
@@ -291,6 +293,8 @@ test("phone: toast over any tab, red count on the Inbox tab (no done chip)", asy
   await app.press("id:hook-connect");
   await app.press("id:bottom-machines");
   await app.waitUntil(() => app.shows("id:screen-machines"));
+  await app.press("id:hook-work-w2");
+  await app.wait(300);
   await app.press("id:hook-done-w2");
   await app.waitFor("id:app-toast-worker-2");
   expect(app.shows("id:bottom-inbox-done")).toBe(false);
@@ -552,6 +556,8 @@ test("desktop sidebar: agents keep a stable order (needs you / failed first, the
   const order = () => [...names].sort((a, b) => app.layout(`id:side-agent-${a}`)!.y - app.layout(`id:side-agent-${b}`)!.y);
   const before = order();
   // worker-2 finishes: done does not move it.
+  await app.press("id:hook-work-w2");
+  await app.wait(300);
   await app.press("id:hook-done-w2");
   await app.waitFor("id:app-toast-worker-2");
   expect(order()).toEqual(before);
@@ -656,4 +662,58 @@ test("v5 open items 4 and 7: idle worker line, toasts never overlap, the quiet b
   // A plain message (not one errors.ts rewrites, as it does "candi is not running" since v6-session-scope).
   expect(backgroundLine({ text: "pane stream lagged", at: now, count: 1 }, now)).toBe("Background: pane stream lagged · now");
   expect(backgroundLine({ text: "pane stream lagged", at: now - 180_000, count: 3 }, now)).toBe("Background: pane stream lagged · 3× · 3m");
+});
+
+test("BB-09: Settings opens from Ctrl+, the palette, the ≡ menu and the sidebar footer", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  const back = async () => {
+    await app.keyboard.press("mod+shift+b");
+    await app.waitFor("id:screen-board");
+    expect(app.shows("id:screen-machines")).toBe(false);
+  };
+  await back();
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:goto");
+  await app.type("id:goto", "settings");
+  await app.press("id:goto >> text:Settings…");
+  await app.waitFor("id:screen-machines");
+  // ≡: the popup menu carries Settings… (where no menu can show, ≡ opens Settings itself).
+  await back();
+  await app.press("id:side-menu");
+  expect((app.menu() ?? []).map((m) => m.label)).toContain("File > Settings…");
+  await app.chooseMenuItem("File > Settings…");
+  await app.waitFor("id:screen-machines");
+  await back();
+  await app.press("id:side-footer-machines");
+  await app.waitFor("id:screen-machines");
+  expect(app.shows("id:machines-theme")).toBe(true);
+  await back();
+  await app.keyboard.press("mod+,");
+  await app.waitFor("id:screen-machines");
+});
+
+test("BB-10: no finished toast for an agent that never worked (leaving a prompt is not a finish)", async () => {
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  await app.keyboard.press("mod+shift+b");
+  await app.waitFor("id:screen-board");
+  // worker-2 waits on a prompt (needs you), then its pane reads done: Trust all, no turn ran.
+  await app.press("id:hook-done-w2");
+  await app.wait(600);
+  expect(app.shows("id:app-toast-worker-2")).toBe(false);
+});
+
+test("BB-29: the desktop view shown is kept for a reload (only view ids are read back)", async () => {
+  expect(parseLastView("board")).toBe("board");
+  expect(parseLastView("agent")).toBe(null);
+  expect(parseLastView(null)).toBe(null);
+  const app = await open(ENTRY, { width: 1400, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  await app.keyboard.press("mod+shift+b");
+  await app.waitFor("id:screen-board");
+  await app.waitUntil(() => app.storage()[LAST_VIEW_KEY] === "board");
 });

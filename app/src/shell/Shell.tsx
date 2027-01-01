@@ -12,7 +12,7 @@ import type { PaneHostApi } from "../screens/panes";
 import { FirstRun, relaunchCheck, type LastOpened } from "../screens/firstrun";
 import { machineKind } from "../screens/machines/model";
 import { ActionButton, Banner, Label, Logo } from "../ui";
-import { loadLastOpened, saveLastOpened } from "./lastOpened";
+import { loadLastOpened, loadLastView, saveLastOpened, saveLastView } from "./lastOpened";
 import { setInboxTaskOpener } from "../screens/inbox";
 import { DesktopBody, MainArea, OverlayPanel, selectedKey, ShellToolbar, StatusBar } from "./Desktop";
 import { InspectorPanel } from "./InspectorPanel";
@@ -36,6 +36,12 @@ export interface ShellProps {
  * test entries that connect the mock directly.
  */
 export const shellEntered = signal(false);
+
+/** Runs `fn` once the current effect run is over (effects that must write a signal use it). */
+const afterRun = (fn: () => void) => void Promise.resolve().then(fn);
+
+/** A popup menu that closed sooner than this (ms) never showed: ≡ opens Settings instead. */
+export const POPUP_DEAD_MS = 150;
 
 export function Shell(props: ShellProps) {
   const store = props.store;
@@ -66,11 +72,20 @@ export function Shell(props: ShellProps) {
   const startOnMachines = !store.online();
   const nav = createNav(startOnMachines ? { kind: "view", view: "machines" } : { kind: "view", view: "inbox" });
   if (store.conn().machine !== null) shellEntered.set(true);
+  // Already connected when the shell starts (a dev reload, BB-29): back to the last view shown,
+  // unless the user has moved on meanwhile. A cold launch goes through relaunch → Board instead.
+  if (shellEntered() && !startOnMachines) {
+    const start = nav.selection();
+    void loadLastView().then((v) => {
+      if (v && untracked(nav.selection) === start) nav.open({ kind: "view", view: v }, "replace");
+    });
+  }
   // The inbox's Open review / Gate log open the task drawer (§3.4), not the inspector.
   setInboxTaskOpener(openTaskDrawer);
   // Dropping the connection (no machine at all) routes the desktop back to First run.
+  // (Written after the run: a signal write inside an effect re-runs the graph from inside it.)
   effect(() => {
-    if (store.conn().machine === null && untracked(shellEntered)) shellEntered.set(false);
+    if (store.conn().machine === null && untracked(shellEntered)) afterRun(() => store.conn().machine === null && shellEntered.set(false));
   });
 
   // ------------------------------------------------ relaunch (skip First run when the last project is fine)
@@ -151,6 +166,11 @@ export function Shell(props: ShellProps) {
     firstRunMachine.set(store.conn().machine);
     shellEntered.set(false);
   };
+  // The view shown, for a reload (BB-29). Storage, not a signal: nothing re-runs.
+  effect(() => {
+    const sel = nav.selection();
+    if (shellEntered() && layout() === "desktop" && sel?.kind === "view") untracked(() => saveLastView(sel.view));
+  });
   // Remember what is open for the next launch.
   effect(() => {
     if (!shellEntered() || !store.online()) return;
@@ -231,7 +251,7 @@ export function Shell(props: ShellProps) {
   effect(() => {
     const sel = nav.selection();
     const name = layout() !== "mobile" && sel?.kind === "agent" ? sel.name : null;
-    untracked(() => store.setFocusedAgent(name));
+    afterRun(() => store.setFocusedAgent(name));
   });
 
   // ---------------------------------------------------------------- agents (§4)
@@ -276,6 +296,9 @@ export function Shell(props: ShellProps) {
     overlays.openPalette();
     splitNext.set(axis);
   };
+
+  /** Settings (⌘,, the palette, ≡ without a menu): the Machines page, which carries Appearance on desktop. */
+  const openSettings = () => shell.open({ kind: "view", view: "machines" }, "pin");
 
   const toggleSidebar = () => (layout() === "tablet" ? tabletSidebar.set(!tabletSidebar()) : nav.toggleSidebar());
 
@@ -324,6 +347,7 @@ export function Shell(props: ShellProps) {
       focusComposer: requestComposerFocus,
       machines: () => store.machines().map((m) => m.name),
       openMachine: (name) => shell.open({ kind: "machine", name }, "pin"),
+      settings: openSettings,
       approve: task && store.canAct() ? () => void store.reviewApprove(task.id).catch(() => {}) : null,
       interrupt: pane && store.canAct() ? () => void store.paneKeys(pane, ["esc"]).catch(() => {}) : null,
     };
@@ -338,11 +362,30 @@ export function Shell(props: ShellProps) {
       // No application menu on this platform (phones): the UI still works.
     }
   });
-  const popupMenu = () => void Menu.popup(buildMenu(cmds())).catch(() => {});
+  /**
+   * ≡: the application menu as a popup. Where no menu can show (no menu support, or Xvfb with no
+   * window manager, where the popup closes at once having shown nothing, BB-09) it opens Settings
+   * instead, so the button is never dead. No one picks an item within POPUP_DEAD_MS.
+   */
+  const popupMenu = () => {
+    const at = Date.now();
+    let p: Promise<void>;
+    try {
+      p = Menu.popup(buildMenu(cmds()));
+    } catch {
+      return openSettings();
+    }
+    void p.then(
+      () => {
+        if (Date.now() - at < POPUP_DEAD_MS) openSettings();
+      },
+      () => openSettings(),
+    );
+  };
   // Linux: menu shortcuts GTK's accelerators miss (Ctrl+Shift+/), and the sheet's Ctrl+/ alias.
   // Bound while the shell renders, so they go away with it.
   try {
-    keys.bind(keyFallbacks(() => buildMenu(cmds()), { shortcuts: () => overlays.openShortcuts() }), { when: "always" });
+    keys.bind(keyFallbacks(() => buildMenu(cmds()), { shortcuts: () => overlays.openShortcuts(), settings: openSettings }), { when: "always" });
   } catch {
     // No keyboard shortcuts on this platform: the menu (or nothing) covers them.
   }

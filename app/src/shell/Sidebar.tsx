@@ -653,20 +653,27 @@ export function Sidebar(props: SidebarProps) {
       <ConfirmDialog testID="side-add-agent-dialog" spec={addDialog()} onClose={() => addDialog.set(null)} />
 
       {/* Footer: connection, transport · latency (the last host_info round trip), settings. */}
-      <View testID="side-footer" class="h-10 flex-row items-center gap-2 border-t border-hairline px-4">
-        <View
-          testID="side-conn-dot"
-          accessibilityLabel={connLabel()}
-          class={`h-[7px] w-[7px] rounded-full ${machine() ? (store.online() ? "bg-tone-green" : "bg-tone-amber") : "bg-faint"}`}
-        />
-        <Label testID="side-conn-machine" tone="text" truncate>{machine() ?? "Not connected"}</Label>
-        <If when={footerTransport()}>
-          <Label testID="side-conn-transport" size="sm" tone="faint" truncate>{footerTransport()!}</Label>
-        </If>
-        <If when={machine() && !store.online()}>
-          <Pill testID="side-conn-offline" label="reconnecting" tone="amber" />
-        </If>
-        <View class="flex-1" />
+      <View testID="side-footer" class="h-10 flex-row items-center gap-2 border-t border-hairline px-2">
+        {/* The connection line opens Machines too (BB-09), like the gear. */}
+        <BaseButton
+          testID="side-footer-machines"
+          accessibilityLabel={`${machine() ?? "Not connected"}: machines and settings`}
+          onPress={() => props.open(machinesView)}
+          class={`h-8 min-w-0 flex-1 flex-row items-center gap-2 px-2 ${V3_RADIUS.row} hover:bg-raised`}
+        >
+          <View
+            testID="side-conn-dot"
+            accessibilityLabel={connLabel()}
+            class={`h-[7px] w-[7px] rounded-full ${machine() ? (store.online() ? "bg-tone-green" : "bg-tone-amber") : "bg-faint"}`}
+          />
+          <Label testID="side-conn-machine" tone="text" truncate>{machine() ?? "Not connected"}</Label>
+          <If when={footerTransport()}>
+            <Label testID="side-conn-transport" size="sm" tone="faint" truncate>{footerTransport()!}</Label>
+          </If>
+          <If when={machine() && !store.online()}>
+            <Pill testID="side-conn-offline" label="reconnecting" tone="amber" />
+          </If>
+        </BaseButton>
         <IconButton testID="side-settings" icon="gear" tone="muted" label="Machines and settings" size="sm" selected={sel(machinesView)} onPress={() => props.open(machinesView)} />
       </View>
     </View>

@@ -83,7 +83,7 @@ function menuShortcuts(items: MenuItem[]): { shortcut: string; item: MenuItem & 
  * choosing the same item (when enabled) through `menu()` at press time, plus the sheet's
  * Ctrl+/ alias on Linux. Bind them with `{ when: "always" }`, as menu items choose.
  */
-export function keyFallbacks(menu: () => MenuItem[], c: Pick<MenuCommands, "shortcuts">, mac = isMac()): Record<string, () => void> {
+export function keyFallbacks(menu: () => MenuItem[], c: Pick<MenuCommands, "shortcuts" | "settings">, mac = isMac()): Record<string, () => void> {
   const out: Record<string, () => void> = {};
   for (const { shortcut } of menuShortcuts(menu())) {
     if (!needsKeyFallback(shortcut, mac)) continue;
@@ -93,6 +93,9 @@ export function keyFallbacks(menu: () => MenuItem[], c: Pick<MenuCommands, "shor
     };
   }
   if (!mac) out[SHORTCUTS.shortcutsAlt()] = () => c.shortcuts();
+  // Ctrl+, is a menu accelerator, but Linux shows the menu only as a popup, and under Xvfb (no
+  // window manager) the accelerator never fired (BB-09): bind it here too. Opening is idempotent.
+  if (!mac && c.settings) out[SHORTCUTS.settings()] = () => c.settings?.();
   return out;
 }
 
@@ -185,6 +188,8 @@ export interface MenuCommands {
   splitDown(): void;
   /** ⌘\\ (BB-05): the agents-only "Split with…" picker; without it, Split Right's palette. */
   splitAgent?(): void;
+  /** Settings… (⌘,): the desktop's settings page (Machines, with Appearance). */
+  settings?(): void;
   closeTab(): void;
   closeSplit(): void;
   canSplit(): boolean;
@@ -221,17 +226,22 @@ const VIEWS: [ViewId, string][] = [
   ["memory", "Memory"],
 ];
 
+/** Settings… on ⌘, (macOS: the app menu; Linux: File). It also joins the ⌘K palette as a command. */
+const settingsItem = (c: MenuCommands): MenuItem | false =>
+  !!c.settings && { label: "Settings…", shortcut: SHORTCUTS.settings(), onSelect: c.settings };
+
 export function buildMenu(c: MenuCommands): MenuItem[] {
   const S = SHORTCUTS;
   return [
     isMac() && {
       label: "Jonggrang",
-      submenu: [{ role: "about" }, { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "showAll" }, { type: "separator" }, { role: "quit" }],
+      submenu: [{ role: "about" }, { type: "separator" }, settingsItem(c), { type: "separator" }, { role: "hide" }, { role: "hideOthers" }, { role: "showAll" }, { type: "separator" }, { role: "quit" }],
     },
     {
       label: "File",
       submenu: [
         { label: "Pair Machine…", onSelect: () => c.showView("machines") },
+        !isMac() && settingsItem(c),
         { type: "separator" },
         { label: "Close Tab", shortcut: S.closeTab(), disabled: c.tabCount() < 2, onSelect: c.closeTab },
         { type: "separator" },
