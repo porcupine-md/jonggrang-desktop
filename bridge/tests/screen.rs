@@ -192,6 +192,26 @@ fn claude_real_worker_banner_and_running() {
     assert!(matches!(items.last(), Some(Item::Status { working: true, .. })));
 }
 
+/// Claude Code's live area while a command runs (real, 2027-01): the
+/// `Running …` head sits indented under the last message, the command carries
+/// a timer, and the spinner has a `⎿ Tip:` under it.
+#[test]
+fn claude_live_running_command() {
+    let text = "● Here is how it reads:\n\n  Running cd /home/me/app; sleep 3; jo… · 2s\n  ⎿  $ cd /home/me/app; sleep 3; jonggrang pane read p1 (3s)\n     (ctrl+b to run in background)\n\n✢ Frolicking… (2m 32s · ↓ 5.0k tokens)\n  ⎿  Tip: Size a workflow in your prompt\n";
+    let items = parse_transcript(text, "claude");
+    assert_eq!(items.len(), 3, "{items:#?}");
+    assert!(matches!(&items[0], Item::Assistant { text } if text == "Here is how it reads:"), "{items:#?}");
+    assert!(matches!(&items[1], Item::Tool { name, target: Some(t), output, .. }
+        if name == "Bash" && t == "cd /home/me/app; sleep 3; jonggrang pane read p1"), "{items:#?}");
+    assert!(matches!(&items[2], Item::Status { working: true, .. }), "{items:#?}");
+    // The `· summary` hint after a message is dropped.
+    let items = parse_transcript("● One line\n  and its wrap. \u{b7}\u{a0} summary\n", "claude");
+    assert!(matches!(&items[..], [Item::Assistant { text }] if text == "One line\nand its wrap."), "{items:#?}");
+    // Inside a tool's output a `Running …` line stays output.
+    let items = parse_transcript("● Bash(cargo test)\n  ⎿  Running 3 tests…\n     ok\n", "claude");
+    assert!(matches!(&items[..], [Item::Tool { output, .. }] if output.len() == 2), "{items:#?}");
+}
+
 #[test]
 fn claude_tree_glyph_results() {
     let items = parse_transcript("● Bash(ls)\n  └ a.txt\n  └ b.txt\n", "claude");

@@ -44,3 +44,42 @@ Open app. The update pill in 02/03 comes from the dev host's hot reload, not fro
 - `pane.mark_seen` fails on this host (jonggrang 0.49 over an older candi). An API gap note for the
   jonggrang2 team: the operator should report `unsupported:` rather than forward a method candi lacks.
 - `context_tokens` / `context_budget` are in `jonggrang status --json` but not in the SDK's AgentSummary.
+
+## Round 2 (after v4-transcript-real, v4-firstrun-polish, jonggrang-path)
+
+Same method: Xvfb `:146`, `nsh run --port 8946`, no JG_MOCK, host jonggrang 0.49.0. App storage was isolated with
+`XDG_DATA_HOME=<scratch>` so that the first launch really was a first run and the relaunch read only what it
+had saved (the user's `~/.local/share/dev.jonggrang.app` was not touched). nsh run was stopped by its
+saved process group and started again to relaunch. No agent pane was typed into. Shots are in `round2/`.
+
+| Shot | What it shows | Verdict |
+|---|---|---|
+| 01-first-run-capped | First run: five most active projects + "Show all 15"; "jonggrang found 0.49.0 · ~/.local/bin/jonggrang"; Agent logins and Open app now fit above the fold | Matches |
+| 02-relaunch-first-frame | Second launch, 0.7 s in: already in jonggrang-desktop (no First run)… | **Bug (reported)**: until team_status arrives the board shows the empty-project onboarding, "no tasks yet" and "No lead agent on this team" |
+| 03-relaunch-into-project | …and 8 s in: board with 106 tasks, the live agents | Matches |
+| 04-board | Board after First run → Open app | Matches |
+| 05-conversation-lead | Lead: assistant messages, a Recap, "Called jonggrang…" rows, a Hook card, `[Link]` mail as a jonggrang system card | Matches |
+| 06-conversation-reviewer | Reviewer: "Review request" system cards, activity rows, messages; opens at the bottom | Matches; meter reads 126 % (see below) |
+| 07-conversation-worker-busy | A working worker (this agent) before the fix below | Live area leaked: `Running cmd… · 5s` glued to the previous message, the `$ cmd` and `(ctrl+b to run in background)` as a raw block, `Tip: …` as a raw block, a trailing "· summary" on messages |
+| 08-conversation-worker-fixed | The same after the fix: the running command is a Bash card, the spinner is the Working status line, no tip, no "· summary"; header title ellipsised before the state pill | Matches |
+
+### Fixed in this task
+
+- `bridge/src/screen.rs` (Claude Code's current live area): an indented `Running cmd… · 2s` head is an
+  activity that the following `⎿ $ cmd` turns into one Bash card (the live `(3s)` timer is stripped from the
+  command); `(ctrl+b to run in background)` is footer; a `⎿` line right under the working spinner (Tip) is
+  dropped; the `· summary` hint after a message's last line is dropped. Tested in
+  `bridge/tests/screen.rs` (`claude_live_running_command`).
+- Agent header (`Workspace.tsx`): the task title now shrinks and ellipsises; the id and the state pill
+  keep their size (before, a long title ran under the "Working" pill).
+
+### For the lead
+
+- **Relaunch flash**: the board draws the empty-project onboarding before the first team_status (02). It
+  needs a loading state (skeleton or nothing) until the project's status has loaded once.
+- **Context meter over 100 %**: the host reports `context_used` 1.26 for the reviewer
+  (252 k tokens / `context_budget` 200 k): the budget is wrong for a 1M-context model. The app shows what the
+  host says; a jonggrang2 fix (budget per model) or clamping the bar is a decision.
+- **Wrapped lines**: transcript text keeps the terminal's soft wraps as hard line breaks (06: "a test covers
+  the / found, not-found…"). Unwrapping needs the pane width or a heuristic in `parse_claude`.
+- A done card whose assignee was forgotten shows the agent id (`a31`) instead of its old name (03, v4-shell-wiring).

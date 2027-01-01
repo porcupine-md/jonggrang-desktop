@@ -56,7 +56,7 @@ export function StatePill(props: { state: AgentState; testID?: string }) {
   const p = () => STATE_PILL[props.state];
   const glyph = () => ({ "needs-you": "●", failed: "✖", blocked: "◆", working: "◐", idle: "○", done: "✓" })[props.state];
   return (
-    <Text testID={props.testID} class={`rounded-[4px] px-1.5 text-[12px] leading-[18px] ${PILL_BOX[p().tone]}`}>{`${glyph()} ${p().label}`}</Text>
+    <Text testID={props.testID} class={`shrink-0 rounded-[4px] px-1.5 text-[12px] leading-[18px] ${PILL_BOX[p().tone]}`}>{`${glyph()} ${p().label}`}</Text>
   );
 }
 
@@ -229,9 +229,9 @@ export function AgentPanel(props: PanelProps) {
             accessibilityLabel={`Task ${task()!.id}`}
             onPress={() => openTask(task()!.id)}
             class="shrink flex-row items-center gap-1.5 rounded-md bg-surface px-2 h-7 hover:bg-raised">
-            <Text class="font-mono text-[12.5px] leading-[16px] text-strong">{task()!.id}</Text>
+            <Text class="shrink-0 font-mono text-[12.5px] leading-[16px] text-strong">{task()!.id}</Text>
             <If when={!props.split}>
-              <Text class="text-[12.5px] leading-[16px] text-muted-foreground line-clamp-1">{task()!.title}</Text>
+              <Text class="shrink text-[12.5px] leading-[16px] text-muted-foreground line-clamp-1">{task()!.title}</Text>
             </If>
           </BaseButton>
         </If>

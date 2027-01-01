@@ -194,6 +194,7 @@ fn is_footer_status(t: &str) -> bool {
         || t.contains("shift+tab to cycle")
         || t.starts_with("? for shortcuts")
         || t.contains("esc to interrupt")
+        || t.contains("ctrl+b to run in background")
         || is_pi_usage(t)
 }
 
@@ -725,6 +726,10 @@ fn parse_claude(text: &str) -> Vec<Item> {
     let mut blank = false;
     let mut banner_line = 0;
     for raw in text.lines() {
+        // Claude's `· summary` hint after a message's last line (a no-break space
+        // follows the dot).
+        let raw = raw.trim_end();
+        let raw = raw.strip_suffix("·\u{a0} summary").or_else(|| raw.strip_suffix("·\u{a0}summary")).unwrap_or(raw);
         let l = raw.trim_end();
         let t = l.trim_start();
         let indent = l.chars().count() - t.chars().count();
@@ -760,6 +765,13 @@ fn parse_claude(text: &str) -> Vec<Item> {
         if items.is_empty() && indent >= 2 {
             continue;
         }
+        // A running command's live head (`  Running cd …; jo… · 2s`), indented under
+        // the last message: its own item, so the `⎿ $ cmd` after it becomes a Bash card.
+        if indent >= 2 && is_running_head(t) && !(open && matches!(items.last(), Some(Item::Tool { .. }))) {
+            items.push(Item::Activity { text: t.to_string() });
+            open = true;
+            continue;
+        }
         // Harness notices (`⚠ Your login expires…`, `✘ Auto-update failed…`, often
         // right-aligned above the input box): dropped. Not a Status either: the
         // app shows only the last status, and a notice must not hide the spinner.
@@ -788,6 +800,10 @@ fn parse_claude(text: &str) -> Vec<Item> {
         }
         if let Some(rest) = t.strip_prefix('⎿').or_else(|| t.strip_prefix('└')) {
             let rest = rest.trim();
+            // `⎿ Tip: …` under the working spinner: a harness hint, not output.
+            if matches!(items.last(), Some(Item::Status { working: true, .. })) {
+                continue;
+            }
             if open || matches!(items.last(), Some(Item::Activity { .. })) {
                 promote_to_tool(&mut items, rest);
                 open = open || matches!(items.last(), Some(Item::Tool { .. }));
@@ -882,11 +898,18 @@ fn promote_to_tool(items: &mut Vec<Item>, result: &str) {
     };
     let low = head.to_ascii_lowercase();
     if let Some(cmd) = result.strip_prefix("$ ") {
+        let cmd = strip_elapsed(cmd.trim());
         // `Running cmd…` only repeats the command the tool shows.
-        if low.starts_with("running ") && matches!(items.last(), Some(Item::Assistant { .. })) {
+        let repeats = head
+            .strip_prefix("Running ")
+            .map(|h| h.split(" · ").next().unwrap_or(h).trim_end_matches('…'))
+            .is_some_and(|h| cmd.starts_with(h));
+        if low.starts_with("running ")
+            && (matches!(items.last(), Some(Item::Assistant { .. })) || repeats)
+        {
             items.pop();
         }
-        items.push(new_tool("Bash", Some(cmd.trim().to_string())));
+        items.push(new_tool("Bash", Some(cmd.to_string())));
         return;
     }
     let first = low.split_whitespace().next().unwrap_or("");
@@ -896,6 +919,29 @@ fn promote_to_tool(items: &mut Vec<Item>, result: &str) {
     let name = if low.contains("hook") { "Hook" } else { "Tool" };
     items.pop();
     items.push(new_tool(name, Some(head)));
+}
+
+/// A running command's live head: `Running cd /x; make… · 2s`.
+fn is_running_head(t: &str) -> bool {
+    t.starts_with("Running ") && t.contains('…') && !is_prose(t)
+}
+
+/// Drops the live timer Claude appends to a running command: `make test (3s)`.
+fn strip_elapsed(cmd: &str) -> &str {
+    if let Some(i) = cmd.rfind(" (") {
+        let inner = &cmd[i + 2..];
+        if let Some(inner) = inner.strip_suffix(')') {
+            let timer = !inner.is_empty()
+                && inner.chars().any(|c| c.is_ascii_digit())
+                && inner.split_whitespace().all(|w| {
+                    w.trim_end_matches(['s', 'm', 'h']).chars().all(|c| c.is_ascii_digit() || c == '.')
+                });
+            if timer {
+                return cmd[..i].trim_end();
+            }
+        }
+    }
+    cmd
 }
 
 /// A harness notice line: `⚠ Your login expires in 2 days · run /login`,
@@ -1107,6 +1153,14 @@ mod tests {
         tool_metrics(&mut t, "Added 4 lines, removed 1 line");
         let Item::Tool { added, removed, .. } = t else { panic!() };
         assert_eq!((added, removed), (Some(4), Some(1)));
+    }
+
+    #[test]
+    fn elapsed_suffix() {
+        assert_eq!(strip_elapsed("make test (3s)"), "make test");
+        assert_eq!(strip_elapsed("sleep 90 (1m 30s)"), "sleep 90");
+        assert_eq!(strip_elapsed("echo (a b)"), "echo (a b)");
+        assert_eq!(strip_elapsed("ls"), "ls");
     }
 
     #[test]
