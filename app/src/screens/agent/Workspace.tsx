@@ -9,15 +9,15 @@
 import { Clipboard, cleanup, computed, effect, type KeyEvent, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { AgentState, Store } from "../../store";
-import { ConfirmDialog, type ConfirmSpec, HarnessIcon, Label, Menu, type MenuEntry } from "../../ui";
+import { ConfirmDialog, type ConfirmSpec, HarnessIcon, Icon, IconButton, type IconName, KeyChip, Label, Menu, type MenuEntry, StatePill as KitStatePill } from "../../ui";
 import type { NavItem } from "../types";
 import { AgentView } from "../panes/AgentView";
 import { createPaneController } from "../panes/controller";
-import { stopSpec } from "../panes/model";
+import { stopSpec, tildePath } from "../panes/model";
 import { HeaderButton } from "../panes/PaneIcons";
 import { ApprovalCard, PromptBar } from "./ApprovalCard";
 import { Composer, QueuedChip } from "./Composer";
-import { type Density, density, railOpen, setTabOf, STATE_PILL, tabOf, type WorkspaceTab } from "./model";
+import { type Density, density, railOpen, setTabOf, tabOf, type WorkspaceTab } from "./model";
 import { Rail } from "./Rail";
 import { TranscriptList } from "./Transcript";
 
@@ -35,15 +35,6 @@ export interface WorkspaceProps {
   item: NavItem;
 }
 
-const PILL_BOX: Record<string, string> = {
-  amber: "bg-tone-amber-bg text-tone-amber",
-  red: "bg-tone-red-bg text-tone-red",
-  blue: "bg-primary/20 text-tone-blue",
-  violet: "bg-tone-violet-bg text-tone-violet",
-  green: "bg-tone-green/20 text-tone-green",
-  neutral: "bg-raised text-muted-foreground",
-};
-
 /** The tokens in the agent's context window (team_status `context_tokens`). Not `usage`: that is the
  * session's running total (input, cache reads, ...) and read "135364k / 309429k" on a real host. */
 export function contextTokens(summary: Record<string, unknown> | undefined): number | null {
@@ -51,30 +42,29 @@ export function contextTokens(summary: Record<string, unknown> | undefined): num
   return typeof t === "number" && t >= 0 ? t : null;
 }
 
-/** The §2 status as a pill (glyph + colour). */
+/** The §2 status as a pill: tinted text, no glyph (v5 §1.1; the kit's StatePill). */
 export function StatePill(props: { state: AgentState; testID?: string }) {
-  const p = () => STATE_PILL[props.state];
-  const glyph = () => ({ "needs-you": "●", failed: "✖", blocked: "◆", working: "◐", idle: "○", done: "✓" })[props.state];
-  return (
-    <Text testID={props.testID} class={`shrink-0 rounded-[4px] px-1.5 text-[12px] leading-[18px] ${PILL_BOX[p().tone]}`}>{`${glyph()} ${p().label}`}</Text>
-  );
+  return <KitStatePill testID={props.testID} state={props.state} />;
 }
 
-/** Conversation | Terminal segmented tabs. */
-function Segmented(props: { tab: WorkspaceTab; onTab: (t: WorkspaceTab) => void; compact?: boolean }) {
-  const seg = (id: WorkspaceTab, label: string) => (
+/** Conversation | Terminal segmented tabs, each with its icon; icon-only when `iconOnly` (narrow split). */
+function Segmented(props: { tab: WorkspaceTab; onTab: (t: WorkspaceTab) => void; compact?: boolean; iconOnly?: boolean }) {
+  const seg = (id: WorkspaceTab, label: string, icon: IconName) => (
     <BaseButton
       testID={`tab-${id}`}
       accessibilityLabel={`${label} (${id === "conversation" ? "⌘J" : "⌘T"})`}
       onPress={() => props.onTab(id)}
-      class={`rounded-md px-2.5 ${props.compact ? "h-6" : "h-7"} items-center justify-center ${props.tab === id ? "bg-raised" : "hover:bg-raised/50"}`}>
-      <Text class={`text-[13px] leading-[16px] ${props.tab === id ? "text-strong" : "text-muted-foreground"}`}>{label}</Text>
+      class={`flex-row gap-1.5 rounded-md px-2.5 ${props.compact ? "h-6" : "h-7"} items-center justify-center ${props.tab === id ? "bg-raised" : "hover:bg-raised/50"}`}>
+      <Icon testID={`tab-${id}-icon`} name={icon} size={14} tone={props.tab === id ? "strong" : "muted"} />
+      <If when={!props.iconOnly}>
+        <Text class={`text-[13px] leading-[16px] ${props.tab === id ? "text-strong" : "text-muted-foreground"}`}>{label}</Text>
+      </If>
     </BaseButton>
   );
   return (
-    <View testID="workspace-tabs" class="flex-row items-center gap-0.5 rounded-lg bg-surface p-0.5">
-      {seg("conversation", "Conversation")}
-      {seg("terminal", "Terminal")}
+    <View testID="workspace-tabs" class="shrink-0 flex-row items-center gap-0.5 rounded-lg border border-hairline bg-surface p-0.5">
+      {seg("conversation", "Conversation", "message-square")}
+      {seg("terminal", "Terminal", "square-terminal")}
     </View>
   );
 }
@@ -92,6 +82,13 @@ interface PanelProps extends WorkspaceProps {
   keys?: { handle?: (e: KeyEvent) => boolean };
 }
 
+/** A small tooltip box. */
+const Tip = (props: { text: string }) => (
+  <View class="rounded-sm border border-border bg-popover px-2 py-1">
+    <Text class="text-[12px] leading-[16px] text-popover-foreground">{props.text}</Text>
+  </View>
+);
+
 /** One agent: header, body and composer. */
 export function AgentPanel(props: PanelProps) {
   const s = props.store;
@@ -102,6 +99,8 @@ export function AgentPanel(props: PanelProps) {
   const tab = () => tabOf(name());
   const confirm = signal<ConfirmSpec | null>(null);
   const editDraft = signal<string | null>(null);
+  /** The panel's width: a narrow split panel draws icon-only tabs. */
+  const width = signal(0);
   const now = signal(Date.now());
   const clock = setInterval(() => now.set(Date.now()), 15000);
   cleanup(() => clearInterval(clock));
@@ -218,9 +217,9 @@ export function AgentPanel(props: PanelProps) {
       onPress={props.onFocus}
       class={`flex-1 flex-col bg-background ${props.split ? `rounded-lg border ${props.focused ? "border-tone-blue" : "border-hairline"}` : ""}`}>
       {/* Header */}
-      <View testID="workspace-header" class={`${props.split ? "h-11" : "h-[52px]"} flex-row items-center gap-2.5 border-b border-hairline px-4`}>
+      <View testID="workspace-header" onLayout={(e) => width.set(e.bounds.size.width)} class={`${props.split ? "h-11" : "h-[52px]"} flex-row items-center gap-2.5 border-b border-hairline px-4`}>
         <HarnessIcon testID="workspace-harness" harness={harness()} size={20} />
-        <Label testID="workspace-name" size="lg" tone="strong">{name()}</Label>
+        <Label testID="workspace-name" size="lg" tone="strong" truncate class="shrink">{name()}</Label>
         <If when={!props.split}>
           <Label size="sm" tone="muted">{[view()?.role ?? c.agent()?.role, harness()].filter(Boolean).join(" · ")}</Label>
         </If>
@@ -230,6 +229,7 @@ export function AgentPanel(props: PanelProps) {
             accessibilityLabel={`Task ${task()!.id}`}
             onPress={() => openTask(task()!.id)}
             class="shrink flex-row items-center gap-1.5 rounded-md bg-surface px-2 h-7 hover:bg-raised">
+            <Icon testID="workspace-task-icon" name="square-check" size={14} tone="muted" />
             <Text class="shrink-0 font-mono text-[12.5px] leading-[16px] text-strong">{task()!.id}</Text>
             <If when={!props.split}>
               <Text class="shrink text-[12.5px] leading-[16px] text-muted-foreground line-clamp-1">{task()!.title}</Text>
@@ -240,24 +240,28 @@ export function AgentPanel(props: PanelProps) {
           <StatePill testID="workspace-status" state={view()!.state} />
         </If>
         <View class="flex-1" />
-        <Segmented tab={tab()} onTab={setTab} compact={props.split} />
+        <Segmented tab={tab()} onTab={setTab} compact={props.split} iconOnly={props.split && width() > 0 && width() < 480} />
         <If when={!props.split}>
-          <If when={splitTargets().length > 0 && props.onSplit}>
+          <If
+            when={splitTargets().length > 0 && props.onSplit}
+            else={
+              <View tooltip={<Tip text="No other agent has a pane to split with" />}>
+                <IconButton testID="workspace-split" icon="split" label="Split with… (no other agent has a pane)" size="sm" tone="muted" disabled />
+              </View>
+            }>
             <Menu
               testID="workspace-split-menu"
-              trigger={<HeaderButton testID="workspace-split" icon="split" label="Split with… (⌘\\)" />}
+              trigger={<IconButton testID="workspace-split" icon="split" label={"Split with… (⌘\\)"} size="sm" tone="muted" />}
               items={splitTargets()}
               onSelect={(id) => props.onSplit?.(id)}
             />
           </If>
-          <HeaderButton testID="workspace-rail" icon="grid" label={railOpen() ? "Hide the right rail" : "Show the right rail"} onPress={() => railOpen.set(!railOpen())} />
+          <IconButton testID="workspace-rail" icon="inspector" size="sm" tone="muted" selected={railOpen()} label={railOpen() ? "Hide the right rail" : "Show the right rail"} onPress={() => railOpen.set(!railOpen())} />
           <Menu testID="workspace-menu" trigger={<HeaderButton testID="workspace-more" icon="more" label="More" />} items={more()} onSelect={onMenu} />
         </If>
         <If when={props.split}>
           <HeaderButton testID="split-maximize" icon="zoom" label="Maximise" onPress={props.onMaximize} />
-          <BaseButton testID="split-close" accessibilityLabel="Close" onPress={props.onClose} class="h-6 w-6 items-center justify-center rounded-[4px] hover:bg-raised">
-            <Text class="text-[13px] leading-[16px] text-muted-foreground">✕</Text>
-          </BaseButton>
+          <IconButton testID="split-close" icon="close" label="Close" size="sm" tone="muted" onPress={props.onClose} />
         </If>
       </View>
 
@@ -279,7 +283,7 @@ export function AgentPanel(props: PanelProps) {
             <TranscriptList items={s.transcript(name())} density={density()} agent={name()} onDiff={(f) => task() && openTask(task()!.id, { tab: "changes", file: f })} onOpenTerminal={() => setTab("terminal")} />
             <View class="gap-2 px-6 pb-4">
               <If when={needs()}>
-                <ApprovalCard agent={name()} needs={needs()!} since={since()} now={now()} onAnswer={answer} />
+                <ApprovalCard agent={name()} needs={needs()!} since={since()} now={now()} cwd={c.pane()?.cwd ? tildePath(c.pane()!.cwd!) : null} onAnswer={answer} />
               </If>
               <If when={queued()}>
                 <QueuedChip
@@ -356,7 +360,8 @@ export function Workspace(props: WorkspaceProps) {
         </View>
         <View testID="split-status" class="h-7 flex-row items-center gap-3 border-t border-hairline px-4">
           <Label size="sm" tone="muted">{`Split · ${nameOf(props.item)} | ${nameOf(second())}`}</Label>
-          <Label size="sm" tone="faint">⌘\ split · ⌘⌥←→ move focus</Label>
+          <KeyChip testID="split-key-split" keys={"⌘\\"} label="split" />
+          <KeyChip testID="split-key-focus" keys="⌘⌥←→" label="move focus" />
           <View class="flex-1" />
           <Label testID="split-team" size="sm" tone="muted">{team()}</Label>
         </View>

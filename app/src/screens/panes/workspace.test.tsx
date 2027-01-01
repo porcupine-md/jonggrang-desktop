@@ -2,7 +2,17 @@
 // header, conversation from the transcript, approval card keys, queued chip,
 // composer, right rail, Terminal tab with the prompt bar, split.
 import { expect, open, test } from "nsh/test";
-import { answerButtons, changedFiles, checksOf, mentionQuery, mentionsOf, onlyRaw, shownItems, systemPrompt, toolMeta } from "../agent";
+import {
+  answerButtons,
+  changedFiles,
+  checksOf,
+  mentionQuery,
+  mentionsOf,
+  onlyRaw,
+  shownItems,
+  systemPrompt,
+  toolMeta,
+} from "../agent";
 import type { NeedsInput, TranscriptItem } from "../../store";
 
 const ENTRY = "./workspace.entry.tsx";
@@ -79,7 +89,10 @@ test("desktop: header, conversation from the transcript, approval card sends the
   await app.waitFor("id:agent-workspace");
   expect(app.texts("id:workspace-name")).toContain("worker-1");
   expect(app.texts("id:workspace-task").join(" ")).toContain("login-form");
-  await app.waitUntil(() => app.texts("id:workspace-status").join("").includes("Needs you"));
+  // v5: the pill is text only, no glyph.
+  await app.waitUntil(() => app.texts("id:workspace-status").join("") === "Needs you");
+  expect(app.shows("id:workspace-task-icon")).toBe(true);
+  expect(app.shows("id:tab-conversation-icon")).toBe(true);
   // The transcript: the user prompt, the claim divider, assistant text, the Bash card.
   await app.waitFor("id:tx-user");
   expect(app.shows("id:tx-divider")).toBe(true);
@@ -89,6 +102,9 @@ test("desktop: header, conversation from the transcript, approval card sends the
   expect(app.texts("id:approval-title").join("")).toBe("worker-1 wants to run a command");
   expect(app.texts("id:approval-command").join("")).toContain("rm -rf target/ node_modules/.cache");
   expect(app.shows("id:approval-raw")).toBe(false);
+  expect(app.shows("id:approval-icon")).toBe(true);
+  // The mock pane has no cwd, so the reason line stands alone (a real pane appends "· cwd ~/…").
+  expect(app.texts("id:approval-reason").join("")).toBe("Clear the stale build cache before re-running the login tests");
   await app.press("id:approval-raw-toggle");
   expect(app.shows("id:approval-raw")).toBe(true);
   await app.press("id:approval-1");
@@ -234,6 +250,8 @@ test("desktop: split of two with a blue focus; maximise and close", async () => 
   expect(app.texts("id:workspace-name")).toEqual(["worker-1", "worker-3"]);
   expect(app.texts("id:split-team").join("")).toContain("working");
   expect(app.shows("id:agent-rail")).toBe(false);
+  expect(app.texts("id:split-key-split").join("")).toContain("split");
+  expect(app.texts("id:split-key-focus").join("")).toContain("move focus");
   await app.press("id:split-close >> nth=1");
   await app.waitUntil(() => !app.shows("id:split-status"));
   expect(app.shows("id:agent-panel")).toBe(true);

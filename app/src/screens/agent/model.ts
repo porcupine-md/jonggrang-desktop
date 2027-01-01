@@ -3,6 +3,7 @@
 // `@` mentions in the composer, and the changed-files stat of a task diff.
 import { signal } from "nsh";
 import type { AgentState, TranscriptItem } from "../../store";
+import type { IconName } from "../../ui";
 
 export type WorkspaceTab = "conversation" | "terminal";
 export type Density = "summary" | "normal" | "verbose";
@@ -32,29 +33,55 @@ export function toolKind(t: ToolItem): ToolKind {
   return "tool";
 }
 
-/** The verb of a tool card (`Read`, `Bash`, `mem_search`). */
+/** The verb of a tool card (`Read`, `Bash`, `mem_search`): the host's `mcp__jonggrang__task_next` and
+ * the screen's `jonggrang - task_next (MCP)` both give `task_next`. */
 export function toolVerb(t: ToolItem): string {
-  const m = /^(?:[\w-]+\s+-\s+)?([\w.:-]+)/.exec(t.name.trim());
-  return m ? m[1] : t.name;
+  const n = t.name.trim();
+  const mcp = /^mcp__[\w-]+?__([\w.:-]+)$/.exec(n);
+  if (mcp) return mcp[1];
+  const m = /^(?:[\w-]+\s+-\s+)?([\w.:-]+)/.exec(n);
+  return m ? m[1] : n;
+}
+
+/** The line icon of a tool card (v5 §1.2). */
+export function toolIcon(t: ToolItem): IconName {
+  const v = toolVerb(t).toLowerCase();
+  if (v === "read" || v === "notebookread") return "file-text";
+  if (v === "write") return "file-plus";
+  if (toolKind(t) === "edit" || v === "notebookedit") return "file-pen";
+  if (toolKind(t) === "bash") return "square-terminal";
+  if (v === "grep" || v === "glob" || v === "ls" || v.includes("search")) return "search";
+  return "wrench";
+}
+
+/** One coloured part of a tool card's meta: `+24` green, `−6` red, the rest muted. */
+export interface MetaPart {
+  text: string;
+  tone: "muted" | "green" | "red";
+}
+
+/** toolMeta in parts, so the +/− counts can be coloured. */
+export function toolMetaParts(t: ToolItem): MetaPart[] {
+  const out: MetaPart[] = [];
+  const sep = () => out.length && out.push({ text: " · ", tone: "muted" });
+  const plain = (text: string) => (sep(), out.push({ text, tone: "muted" }));
+  if (t.exit_code != null) plain(`exit ${t.exit_code}`);
+  const summary = summaryLine(t);
+  if (t.exit_code != null && summary) plain(summary);
+  if (t.added != null || t.removed != null) {
+    if (t.added || t.removed) sep();
+    if (t.added) out.push({ text: `+${t.added}`, tone: "green" });
+    if (t.added && t.removed) out.push({ text: " ", tone: "muted" });
+    if (t.removed) out.push({ text: `−${t.removed}`, tone: "red" });
+  } else if (t.lines != null) plain(`${t.lines} lines`);
+  if (t.elapsed) plain(t.elapsed);
+  return out;
 }
 
 export const toolFailed = (t: ToolItem): boolean => t.ok === false || (t.exit_code != null && t.exit_code !== 0);
 
 /** The right-hand meta of a tool card: `212 lines`, `+24 −6`, `exit 1 · 6 failed · 4.1s`. */
-export function toolMeta(t: ToolItem): string {
-  const parts: string[] = [];
-  if (t.exit_code != null) parts.push(`exit ${t.exit_code}`);
-  const summary = summaryLine(t);
-  if (t.exit_code != null && summary) parts.push(summary);
-  if (t.added != null || t.removed != null) {
-    const d: string[] = [];
-    if (t.added) d.push(`+${t.added}`);
-    if (t.removed) d.push(`−${t.removed}`);
-    if (d.length) parts.push(d.join(" "));
-  } else if (t.lines != null) parts.push(`${t.lines} lines`);
-  if (t.elapsed) parts.push(t.elapsed);
-  return parts.join(" · ");
-}
+export const toolMeta = (t: ToolItem): string => toolMetaParts(t).map((p) => p.text).join("");
 
 /** A test runner's count line ("6 failed", "16 passed") from the output, if any. */
 function summaryLine(t: ToolItem): string | null {
@@ -87,9 +114,14 @@ export function shownItems(items: TranscriptItem[], d: Density): Shown[] {
   for (const it of items) {
     const sys = it.type === "user" ? systemPrompt(it.text) : null;
     if (sys) out.push({ kind: "system", item: it, ...sys });
-    else if (it.type === "user" || it.type === "assistant" || it.type === "raw") out.push({ kind: it.type, item: it, text: it.text });
+    else if (it.type === "raw" && isDiffBlock(it.text)) {
+      if (d !== "summary") out.push({ kind: "tool", item: derived(it, () => diffTool(it))!, tool: "edit", failed: false, expanded: d === "verbose" });
+    } else if (it.type === "user" || it.type === "assistant" || it.type === "raw") out.push({ kind: it.type, item: it, text: it.text });
     else if (it.type === "activity") {
-      if (d !== "summary") out.push({ kind: "divider", item: it, text: it.text });
+      if (d === "summary") continue;
+      const calls = derived(it, () => activityTool(it.text));
+      if (calls) out.push({ kind: "tool", item: calls, tool: "tool", failed: false, expanded: d === "verbose" });
+      else out.push({ kind: "divider", item: it, text: it.text });
     } else if (it.type === "status") {
       if (it === lastStatus && it.working) out.push({ kind: "status", item: it });
     } else {
@@ -104,6 +136,73 @@ export function shownItems(items: TranscriptItem[], d: Density): Shown[] {
     }
   }
   return out;
+}
+
+/**
+ * Claude Code's collapsed rows ("Called jonggrang 3 times, ran 1 shell command") as one compact tool
+ * card: `jonggrang · 3 calls`, the rest as its target. Null for any other activity line (a divider).
+ * The calls themselves are not on screen (ctrl+o detail), so one card stands for the group.
+ */
+export function activityTool(text: string): ToolItem | null {
+  const t = text.trim().replace(/[.…]+$/, "");
+  const m = /^(Called|Ran|Read|Searched|Searching|Wrote|Edited|Listed|Reading|Running|Calling)\b(.*)$/i.exec(t);
+  if (!m) return null;
+  const parts = t.split(/,\s*|\s+and\s+/).filter(Boolean);
+  const first = /^Call(?:ed|ing) ([\w.-]+)(?: (\d+) times?)?/i.exec(parts[0]);
+  const word = m[1];
+  const name = first ? first[1] : word[0].toUpperCase() + word.slice(1).toLowerCase();
+  const n = first ? Number(first[2] ?? 1) : null;
+  const rest = first ? parts.slice(1) : [parts[0].slice(word.length).trim(), ...parts.slice(1)].filter(Boolean);
+  return {
+    type: "tool",
+    name,
+    target: rest.join(", ") || null,
+    output: [],
+    elapsed: n != null ? `${n} call${n === 1 ? "" : "s"}` : null,
+  };
+}
+
+/** A raw block that is diff output (`12 + foo`, `13 - bar` lines): drawn as a collapsed Edit card. */
+export function isDiffBlock(text: string): boolean {
+  const lines = text.split("\n").filter((l) => l.trim());
+  const diff = lines.filter((l) => /^\s*\d+\s*[+-] /.test(l)).length;
+  return diff >= 2 && diff >= lines.length / 2;
+}
+
+function diffTool(it: Extract<TranscriptItem, { type: "raw" }>): ToolItem {
+  const lines = it.text.replace(/\s+$/, "").split("\n");
+  let added = 0;
+  let removed = 0;
+  for (const l of lines) {
+    if (/^\s*\d+\s*\+ /.test(l)) added++;
+    else if (/^\s*\d+\s*- /.test(l)) removed++;
+  }
+  return { type: "tool", name: "Edit", target: null, output: lines, added, removed };
+}
+
+/** Cards derived from a store item keep one identity per item (the expansion is keyed on it). */
+const derivedCache = new WeakMap<object, ToolItem | null>();
+function derived(src: object, make: () => ToolItem | null): ToolItem | null {
+  if (!derivedCache.has(src)) derivedCache.set(src, make());
+  return derivedCache.get(src)!;
+}
+
+/** Raw blocks longer than this are capped, with a "Show all N lines" toggle. */
+export const RAW_CAP = 12;
+
+/**
+ * Per-item expansion the user toggled (tool cards, capped raw blocks), keyed by the store's item
+ * object so it survives re-renders of the list; `expandRev` makes readers reactive.
+ */
+const expandedMap = new WeakMap<object, boolean>();
+const expandRev = signal(0);
+export function isExpanded(item: object, fallback: boolean): boolean {
+  expandRev();
+  return expandedMap.get(item) ?? fallback;
+}
+export function toggleExpanded(item: object, fallback: boolean): void {
+  expandedMap.set(item, !isExpanded(item, fallback));
+  expandRev.set(expandRev() + 1);
 }
 
 /**

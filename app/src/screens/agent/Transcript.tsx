@@ -3,13 +3,28 @@
 // as right-hand bubbles, assistant text, one-line tool cards (Diff ↗ on Edit
 // and Write, failed Bash red and expanded), agent message cards (teal bar).
 // When the parser finds nothing but raw text there is a "Live terminal"
-// notice with a link to the Terminal tab. TranscriptItemView is reused by the
+// notice with a link to the Terminal tab. v5 §1.2: line icons, tool cards
+// toggle their output tail on click, coloured +/−, Claude Code's "Called …"
+// rows as one compact card, raw blocks capped at RAW_CAP lines. TranscriptItemView is reused by the
 // task drawer's Conversation tab.
 import { effect, Scroll, type ScrollRef, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { TranscriptItem } from "../../store";
-import { Label } from "../../ui";
-import { type Density, onlyRaw, type Shown, shownItems, toolMeta, toolVerb, type ToolItem, type ToolKind } from "./model";
+import { Icon, Label, Spinner } from "../../ui";
+import {
+  type Density,
+  isExpanded,
+  onlyRaw,
+  RAW_CAP,
+  type Shown,
+  shownItems,
+  toggleExpanded,
+  toolIcon,
+  toolMetaParts,
+  toolVerb,
+  type ToolItem,
+  type ToolKind,
+} from "./model";
 
 export interface TranscriptItemProps {
   /** One shown item (from `shownItems`), or a raw transcript item (drawn at normal density). */
@@ -66,15 +81,11 @@ export function TranscriptItemView(props: TranscriptItemProps) {
         </View>
       );
     case "raw":
-      return (
-        <View testID="tx-raw" class="rounded-md bg-surface px-3 py-2">
-          <Text class="font-mono text-[12px] leading-[17px] text-muted-foreground">{s.text.replace(/\s+$/, "")}</Text>
-        </View>
-      );
+      return <RawBlock item={s.item} text={s.text} />;
     case "status":
       return (
         <View testID="tx-status" class="flex-row items-center gap-2 py-1">
-          <Text class="text-[13px] leading-[16px] text-tone-blue">◐</Text>
+          <Spinner testID="tx-status-spinner" size={12} label="" />
           <Text class="text-[12px] leading-[16px] text-muted-foreground">
             {["Working", s.item.elapsed, s.item.tokens].filter(Boolean).join(" · ")}
           </Text>
@@ -91,38 +102,72 @@ export function TranscriptItemView(props: TranscriptItemProps) {
   }
 }
 
-const TOOL_GLYPH: Record<ToolKind, string> = { divider: "·", message: "✉", edit: "✎", bash: "$", tool: "▤" };
+const META_TONE = { muted: "text-muted-foreground", green: "text-tone-green", red: "text-tone-red" } as const;
+
+/** A raw block: capped at RAW_CAP lines with a "Show all N lines" toggle. */
+function RawBlock(props: { item: TranscriptItem; text: string }) {
+  const lines = () => props.text.replace(/\s+$/, "").split("\n");
+  const long = () => lines().length > RAW_CAP;
+  const open = () => isExpanded(props.item, false);
+  return (
+    <View testID="tx-raw" class="gap-1 rounded-md bg-surface px-3 py-2">
+      <Text class="font-mono text-[12px] leading-[17px] text-muted-foreground">{long() && !open() ? lines().slice(0, RAW_CAP).join("\n") : lines().join("\n")}</Text>
+      <If when={long()}>
+        <BaseButton
+          testID="tx-raw-toggle"
+          accessibilityLabel={open() ? "Show less" : `Show all ${lines().length} lines`}
+          onPress={() => toggleExpanded(props.item, false)}
+          class="self-start rounded-[4px] px-1 hover:bg-raised">
+          <Text class="text-[12px] leading-[16px] text-tone-blue">{open() ? "Show less" : `Show all ${lines().length} lines`}</Text>
+        </BaseButton>
+      </If>
+    </View>
+  );
+}
 
 function ToolCard(props: { item: ToolItem; tool: ToolKind; failed: boolean; expanded: boolean; onDiff?: (path: string) => void }) {
   const t = props.item;
-  const meta = toolMeta(t);
+  const meta = toolMetaParts(t);
   const tail = t.output.slice(-6);
   const red = props.failed;
+  const open = () => isExpanded(t, props.expanded);
   return (
     <View
       testID={red ? "tx-tool-failed" : "tx-tool"}
       class={`rounded-md border ${red ? "border-tone-red bg-tone-red-bg" : "border-hairline bg-surface"}`}>
-      <View class="h-[34px] flex-row items-center gap-2 px-3">
-        <Text class="text-[11px] leading-[14px] text-faint">{props.expanded ? "⌄" : "›"}</Text>
-        <Text class={`font-mono text-[12px] leading-[16px] ${red ? "text-tone-red" : "text-muted-foreground"}`}>{TOOL_GLYPH[props.tool]}</Text>
-        <Text class={`text-[13px] leading-[18px] font-semibold ${red ? "text-tone-red" : "text-strong"}`}>{toolVerb(t)}</Text>
-        <Text testID="tx-tool-target" class="flex-1 font-mono text-[12.5px] leading-[18px] text-foreground line-clamp-1">
-          {t.target ?? ""}
-        </Text>
-        <If when={meta}>
-          <Text class={`font-mono text-[12px] leading-[16px] ${red ? "text-tone-red" : "text-muted-foreground"}`}>{meta}</Text>
-        </If>
+      <View class="h-[34px] flex-row items-center gap-2 pr-3">
+        <BaseButton
+          testID="tx-tool-row"
+          accessibilityLabel={`${toolVerb(t)} ${t.target ?? ""}`.trim()}
+          selected={open()}
+          onPress={() => toggleExpanded(t, props.expanded)}
+          class="h-[34px] flex-1 flex-row items-center gap-2 rounded-md pl-3 hover:bg-raised/40">
+          <Icon testID="tx-tool-chevron" name={open() ? "chevron-down" : "chevron"} size={12} tone="faint" />
+          <Icon testID="tx-tool-icon" label={toolIcon(t)} name={toolIcon(t)} size={14} tone={red ? "red" : "muted"} />
+          <Text class={`text-[13px] leading-[18px] font-semibold ${red ? "text-tone-red" : "text-strong"}`}>{toolVerb(t)}</Text>
+          <Text testID="tx-tool-target" class="flex-1 font-mono text-[12.5px] leading-[18px] text-foreground line-clamp-1">
+            {t.target ?? ""}
+          </Text>
+          <If when={meta.length > 0}>
+            <View testID="tx-tool-meta" class="flex-row items-center">
+              <Each of={meta}>
+                {(m) => <Text class={`font-mono text-[12px] leading-[16px] ${red ? "text-tone-red" : META_TONE[m().tone]}`}>{m().text}</Text>}
+              </Each>
+            </View>
+          </If>
+      </BaseButton>
         <If when={props.tool === "edit" && t.target && props.onDiff}>
           <BaseButton
             testID="tx-diff"
             accessibilityLabel={`Diff ${t.target}`}
             onPress={() => props.onDiff?.(t.target!)}
-            class="rounded-[4px] px-1 hover:bg-raised">
-            <Text class="text-[12px] leading-[16px] text-tone-blue">Diff ↗</Text>
+            class="flex-row items-center gap-0.5 rounded-[4px] px-1 hover:bg-raised">
+            <Text class="text-[12px] leading-[16px] text-tone-blue">Diff</Text>
+            <Icon name="arrow-up-right" size={12} tone="blue" />
           </BaseButton>
         </If>
       </View>
-      <If when={props.expanded && tail.length > 0}>
+      <If when={open() && tail.length > 0}>
         <View testID="tx-tool-output" class="px-3 pb-2.5 pl-8">
           <Text class={`font-mono text-[12px] leading-[18px] ${red ? "text-tone-red" : "text-muted-foreground"}`}>{tail.join("\n")}</Text>
         </View>
@@ -134,17 +179,20 @@ function ToolCard(props: { item: ToolItem; tool: ToolKind; failed: boolean; expa
 /** link_send as a card: teal bar, `agent → to`, the text. */
 function MessageCard(props: { item: ToolItem; agent?: string }) {
   const t = props.item;
-  const to = /to[=:]\s*"?([\w@*-]+)/.exec(t.target ?? "")?.[1] ?? t.target ?? "";
-  const body = /message[=:]\s*"?([\s\S]*?)"?$/.exec(t.target ?? "")?.[1] ?? t.output.join("\n");
+  // The screen parser's target reads `to: "x", message: "…"`; a 0.50 host's is the message's first line.
+  const to = /\bto[=:]\s*"?([\w@*-]+)/.exec(t.target ?? "")?.[1] ?? null;
+  const body = /message[=:]\s*"?([\s\S]*?)"?$/.exec(t.target ?? "")?.[1] ?? (to ? null : t.target) ?? t.output.join("\n");
   return (
     <View testID="tx-message" class="flex-row overflow-hidden rounded-md border border-hairline bg-surface">
       <View class="w-[3px] bg-tone-teal" />
       <View class="flex-1 gap-1 px-3 py-2">
         <View class="flex-row items-center gap-1.5">
-          <Text class="text-[12px] leading-[16px] text-tone-teal">✉</Text>
+          <Icon testID="tx-message-icon" name="mail" size={14} tone="teal" />
           <Label size="sm" tone="strong" medium>{props.agent ?? "agent"}</Label>
-          <Label size="sm" tone="faint">→</Label>
-          <Label size="sm" tone="strong" medium>{to}</Label>
+          <If when={to}>
+            <Label size="sm" tone="faint">→</Label>
+            <Label testID="tx-message-to" size="sm" tone="strong" medium>{to ?? ""}</Label>
+          </If>
           <Label size="sm" tone="faint">message</Label>
         </View>
         <Text class="text-[13px] leading-[19px] text-foreground">{body}</Text>
@@ -175,7 +223,7 @@ export function TranscriptList(props: TranscriptListProps) {
     <Scroll testID={props.testID ?? "conversation"} ref={(r) => (scroll = r)} class="flex-1" contentClass="flex-grow justify-end gap-3 px-6 py-4">
       <If when={onlyRaw(props.items)}>
         <View testID="live-terminal-notice" class="flex-row items-center gap-2 rounded-md border border-hairline bg-surface px-3 py-2">
-          <Text class="text-[12px] leading-[16px] text-tone-blue">▣</Text>
+          <Icon name="square-terminal" size={14} tone="blue" />
           <Label size="sm" tone="muted" class="flex-1">Live terminal: this agent's output has no structured transcript.</Label>
           <If when={props.onOpenTerminal}>
             <BaseButton testID="live-terminal-link" accessibilityLabel="Open the Terminal tab" onPress={() => props.onOpenTerminal?.()} class="rounded-[4px] px-1 hover:bg-raised">

@@ -3,10 +3,10 @@
 // needs-input state (parsed from the pane screen, API gap 32) and send the
 // exact key the CLI expects (`approve(agent, key)` → pane_keys). Lease
 // requests use the same card shape.
-import { signal, Text, View } from "nsh";
+import { type KeyEvent, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { InputOption, LeaseRequest, NeedsInput } from "../../store";
-import { ActionButton, Label } from "../../ui";
+import { ActionButton, Icon, Label } from "../../ui";
 
 /** An option as a button: short label, key hint, role. */
 export interface AnswerButton {
@@ -50,25 +50,53 @@ const KeyHint = (props: { text: string; tone?: string }) => (
   <Text class={`rounded-[3px] px-1 font-mono text-[10px] leading-[14px] ${props.tone ?? "bg-raised text-muted-foreground"}`}>{props.text}</Text>
 );
 
-function AnswerButtons(props: { buttons: AnswerButton[]; onAnswer: (key: string) => void; prefix: string; size?: "sm" | "md" }) {
+/** v5 §1.3 button looks: Deny red on red-bg, "Always …" ghost, the others outlined, Allow once amber. */
+export type AnswerStyle = "deny" | "ghost" | "outline" | "primary";
+export const answerStyle = (b: AnswerButton): AnswerStyle =>
+  b.role === "deny" ? "deny" : b.role === "once" ? "primary" : /^always\b/i.test(b.label) ? "ghost" : "outline";
+
+const STYLE_BOX: Record<AnswerStyle, string> = {
+  deny: "bg-tone-red-bg hover:bg-tone-red/20",
+  ghost: "hover:bg-raised",
+  outline: "border border-hairline bg-background hover:bg-raised",
+  primary: "bg-tone-amber",
+};
+const STYLE_TEXT: Record<AnswerStyle, string> = { deny: "text-tone-red", ghost: "text-strong", outline: "text-strong", primary: "text-on-tone" };
+
+function AnswerButtonView(props: { b: AnswerButton; onAnswer: (key: string) => void; prefix: string; size?: "sm" | "md" }) {
+  const st = () => answerStyle(props.b);
   return (
-    <View class="flex-row items-center gap-2">
-      <Each of={props.buttons}>
-        {(b) => (
-          <BaseButton
-            testID={`${props.prefix}-${b().role === "deny" ? "deny" : b().hint}`}
-            accessibilityLabel={`${b().label} (${b().hint})`}
-            onPress={() => props.onAnswer(b().key)}
-            class={`flex-row items-center gap-1.5 rounded-md px-2.5 ${props.size === "sm" ? "h-6" : "h-7"} ${
-              b().role === "deny" ? "bg-tone-red-bg" : b().role === "once" ? "bg-tone-amber" : "bg-raised hover:bg-surface1"
-            }`}>
-            <Text class={`text-[13px] leading-[16px] ${b().role === "deny" ? "text-tone-red" : b().role === "once" ? "text-on-tone" : "text-strong"}`}>{b().label}</Text>
-            <KeyHint text={b().hint} tone={b().role === "once" ? "bg-on-tone/20 text-on-tone" : undefined} />
-          </BaseButton>
-        )}
-      </Each>
+    <BaseButton
+      testID={`${props.prefix}-${props.b.role === "deny" ? "deny" : props.b.hint}`}
+      accessibilityLabel={`${props.b.label} (${props.b.hint})`}
+      onPress={() => props.onAnswer(props.b.key)}
+      class={`flex-row items-center gap-1.5 rounded-md px-2.5 ${props.size === "sm" ? "h-6" : "h-7"} ${STYLE_BOX[st()]}`}>
+      <Text class={`text-[13px] leading-[16px] ${STYLE_TEXT[st()]}`}>{props.b.label}</Text>
+      <KeyHint text={props.b.hint} tone={st() === "primary" ? "bg-on-tone/20 text-on-tone" : undefined} />
+    </BaseButton>
+  );
+}
+
+/** Deny on the left, a spacer, then the other answers (the amber one last). */
+function AnswerButtons(props: { buttons: AnswerButton[]; onAnswer: (key: string) => void; prefix: string; size?: "sm" | "md"; spread?: boolean }) {
+  const deny = () => props.buttons.filter((b) => b.role === "deny");
+  const rest = () => props.buttons.filter((b) => b.role !== "deny");
+  return (
+    <View class={`flex-row items-center gap-2 ${props.spread ? "flex-1" : ""}`}>
+      <Each of={deny()}>{(b) => <AnswerButtonView b={b()} onAnswer={props.onAnswer} prefix={props.prefix} size={props.size} />}</Each>
+      <If when={props.spread}>
+        <View class="flex-1" />
+      </If>
+      <Each of={rest()}>{(b) => <AnswerButtonView b={b()} onAnswer={props.onAnswer} prefix={props.prefix} size={props.size} />}</Each>
     </View>
   );
+}
+
+/** The key a focused card answers for a pressed digit (1/2/3 pick that option; esc denies), else null. */
+export function answerKeyFor(buttons: AnswerButton[], key: string): string | null {
+  if (key === "Escape") return buttons.find((b) => b.role === "deny")?.key ?? null;
+  if (/^[1-9]$/.test(key)) return buttons.find((b) => b.key === key || b.hint === key)?.key ?? null;
+  return null;
 }
 
 export interface ApprovalCardProps {
@@ -77,6 +105,8 @@ export interface ApprovalCardProps {
   /** When the app first saw it (epoch ms), for "waiting 1m". */
   since?: number | null;
   now: number;
+  /** The pane's working directory, appended to the reason ("· cwd ~/code/app"). */
+  cwd?: string | null;
   onAnswer: (key: string) => void;
 }
 
@@ -93,21 +123,35 @@ export function ApprovalCard(props: ApprovalCardProps) {
   const title = () =>
     n().kind === "permission" ? `${props.agent} wants to run a command` : n().kind === "yes_no" ? `${props.agent} asks` : `${props.agent} asks you`;
   const body = () => n().command ?? n().question;
+  const reason = () => [n().reason ?? (n().kind === "permission" ? n().question : null), props.cwd ? `cwd ${props.cwd}` : null].filter(Boolean).join(" · ");
+  const onKeyDown = (e: KeyEvent) => {
+    if (e.modifiers.platform || e.modifiers.control || e.modifiers.alt) return;
+    // esc bubbles to the panel, which denies already: the card takes only the digits.
+    if (e.key === "Escape") return;
+    const k = answerKeyFor(answerButtons(n()), e.key);
+    if (k) props.onAnswer(k);
+  };
   return (
-    <View testID="approval-card" class="gap-2.5 rounded-lg border border-tone-amber bg-tone-amber-bg px-3.5 py-3">
+    <View
+      testID="approval-card"
+      focusable
+      accessibilityLabel={title()}
+      onKeyDown={onKeyDown}
+      class="gap-2.5 rounded-lg border border-tone-amber bg-tone-amber-bg px-3.5 py-3 focus:border-primary">
       <View class="flex-row items-center gap-2">
-        <Text class="text-[13px] leading-[16px] text-tone-amber">⚠</Text>
+        <Icon testID="approval-icon" name="shield-alert" size={14} tone="amber" />
         <Label testID="approval-title" tone="strong" medium>{title()}</Label>
         <Label size="sm" tone="muted">{[n().title, waited(props.since, props.now)].filter(Boolean).join(" · ")}</Label>
         <View class="flex-1" />
-        <BaseButton testID="approval-raw-toggle" accessibilityLabel="Raw prompt" onPress={() => raw.set(!raw())} class="rounded-[4px] px-1 hover:bg-raised">
-          <Text class="text-[12px] leading-[16px] text-muted-foreground">{raw() ? "Raw prompt ⌃" : "Raw prompt ⌄"}</Text>
+        <BaseButton testID="approval-raw-toggle" accessibilityLabel="Raw prompt" onPress={() => raw.set(!raw())} class="flex-row items-center gap-1 rounded-[4px] px-1 hover:bg-raised">
+          <Text class="text-[12px] leading-[16px] text-muted-foreground">Raw prompt</Text>
+          <Icon name={raw() ? "chevron" : "chevron-down"} size={12} tone="muted" />
         </BaseButton>
       </View>
       <View class="gap-1 rounded-md bg-background px-3 py-2">
         <Text testID="approval-command" class="font-mono text-[13px] leading-[19px] text-strong">{n().kind === "permission" && n().command ? `$ ${n().command}` : body()}</Text>
-        <If when={n().reason || (n().kind === "permission" && n().question)}>
-          <Label size="sm" tone="muted">{n().reason ?? n().question}</Label>
+        <If when={reason()}>
+          <Label testID="approval-reason" size="sm" tone="muted">{reason()}</Label>
         </If>
       </View>
       <If when={raw()}>
@@ -115,8 +159,8 @@ export function ApprovalCard(props: ApprovalCardProps) {
           <Text class="font-mono text-[12px] leading-[17px] text-muted-foreground">{n().raw_box}</Text>
         </View>
       </If>
-      <View class="flex-row items-center justify-end">
-        <AnswerButtons buttons={answerButtons(n())} onAnswer={props.onAnswer} prefix="approval" />
+      <View class="flex-row items-center">
+        <AnswerButtons buttons={answerButtons(n())} onAnswer={props.onAnswer} prefix="approval" spread />
       </View>
     </View>
   );
@@ -128,7 +172,7 @@ export function PromptBar(props: { needs: NeedsInput; onAnswer: (key: string) =>
     answerButtons(props.needs).map((b) => (props.needs.kind === "permission" ? { ...b, label: b.role === "deny" ? "No" : b.role === "once" ? "Yes" : b.label } : b));
   return (
     <View testID="prompt-bar" class="h-10 flex-row items-center gap-2 rounded-lg border border-tone-amber bg-tone-amber-bg px-3">
-      <Text class="text-[12px] leading-[16px] text-tone-amber">▣</Text>
+      <Icon testID="prompt-bar-icon" name="scan" size={14} tone="amber" />
       <Label size="sm" tone="strong" medium>{props.needs.kind === "permission" ? "Permission prompt detected in the terminal" : "Prompt detected in the terminal"}</Label>
       <Label size="sm" tone="muted" class="flex-1">keys go to the pane</Label>
       <AnswerButtons buttons={buttons()} onAnswer={props.onAnswer} prefix="prompt-bar" size="sm" />
