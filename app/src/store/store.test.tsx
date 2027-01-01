@@ -4,7 +4,7 @@
 // surface the store relies on.
 import { Jg } from "jonggrang-native";
 import { expect, test } from "nsh/test";
-import { nativePaneStream, nativePair, type PaneWatchApi, type PairApi } from "./backend";
+import { diffText, nativePaneStream, nativePair, type PaneWatchApi, type PairApi } from "./backend";
 import { applyDelta } from "./delta";
 import { createStore, EVENT_KINDS, findProject, isPairCancelled, isProjectAmbiguous, MockBackend, projectOfPane, projectWorkspace, realHostBackend, mockData, kindOf, type PendingConfirm, type AgentSummary, type AgentUsage, type Board, type JgEvent, type PaneStreamEvent } from "./index";
 
@@ -527,4 +527,10 @@ test("real host: panes map to projects by agent project, then by workspace (path
   expect(findProject(store.projects(), "/home/u/KOKO/desktop/")?.name).toBe("desktop");
   expect(isProjectAmbiguous(new Error("pass project: more than one project (or none) is in scope"))).toBe(true);
   store.stop();
+});
+
+test("diffText unwraps a real host's JSON diff reply and passes plain patches through", () => {
+  expect(diffText('{"commit":"3fdd017","diff":"diff --git a/x b/x\\n+y\\n"}')).toBe("diff --git a/x b/x\n+y\n");
+  expect(diffText("diff --git a/x b/x\n")).toBe("diff --git a/x b/x\n");
+  expect(diffText("{not json")).toBe("{not json");
 });

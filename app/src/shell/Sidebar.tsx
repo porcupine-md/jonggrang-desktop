@@ -12,7 +12,7 @@
 // seen on them before (kept in Storage).
 import { effect, Scroll, signal, Storage, Text, untracked, View, type JSX } from "nsh";
 import { Button as BaseButton } from "nsh/base";
-import type { AgentState, AgentView, Machine, Store } from "../store";
+import { liveAgents, type AgentState, type AgentView, type Machine, type Store } from "../store";
 import { itemKey, type NavItem, type OpenMode, type ShellApi } from "../screens";
 import { ItemContextMenu } from "../screens/overlays";
 import { HarnessIcon, Icon, type IconName, IconButton, Label, LetterAvatar, Pill, ProjectRow, SidebarRow, V3_RADIUS, type V3Tone } from "../ui";
@@ -311,14 +311,14 @@ export function Sidebar(props: SidebarProps) {
   /** `main · 6` for every project: branch (current, else last seen) and agent count. */
   const projectMeta = (m: string, name: string) => {
     const current = name === currentProject();
-    const n = current ? store.agents().length : projectAgents(store, name);
+    const n = current ? liveAgents(store.agents()).length : projectAgents(store, name);
     const branch = current ? (currentBranch(store) ?? knownBranch(m, name)) : knownBranch(m, name);
     return [branch, String(n)].filter(Boolean).join(" · ");
   };
   /** Projects to list under a machine that is not connected. */
   const offlineProjects = (m: string) => (connected(m) ? [] : (knownSpaces()[m] ?? []));
   /** Agents per project (the open one: its team; others: their team_status read, else agent panes). */
-  const agentsOf = (p: { name: string }) => (p.name === currentProject() ? store.agents().length : projectAgents(store, p.name));
+  const agentsOf = (p: { name: string }) => (p.name === currentProject() ? liveAgents(store.agents()).length : projectAgents(store, p.name));
   const groups = () => sortProjects(store.projects(), agentsOf, currentProject());
   /** Machines whose idle "More" group is open. */
   const moreOpen = signal<Record<string, boolean>>({});
@@ -336,7 +336,7 @@ export function Sidebar(props: SidebarProps) {
       />,
     );
   const agentItem = (name: string, pane: string | null): NavItem => ({ kind: "agent", name, pane, project: currentProject(), machine: machine() });
-  const agents = () => (store.online() || store.conn().machine ? sortAgentViews(store.agentViews()) : []);
+  const agents = () => (store.online() || store.conn().machine ? sortAgentViews(store.liveAgentViews()) : []);
 
   const inbox: NavItem = { kind: "view", view: "inbox" };
   const board: NavItem = { kind: "view", view: "board" };

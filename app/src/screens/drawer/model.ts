@@ -257,7 +257,9 @@ export function memoryNotes(raw: unknown): MemoryNote[] {
   const out: MemoryNote[] = [];
   for (const n of list) {
     if (!n || typeof n !== "object") continue;
-    const o = n as Record<string, unknown>;
+    // `jonggrang memory search --json` wraps each hit: [{ node: { id, kind, title, body, … }, … }].
+    const wrapped = (n as { node?: unknown }).node;
+    const o = (wrapped && typeof wrapped === "object" ? wrapped : n) as Record<string, unknown>;
     if (typeof o.title !== "string") continue;
     out.push({
       id: typeof o.id === "string" ? o.id : null,

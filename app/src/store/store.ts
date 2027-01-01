@@ -280,6 +280,9 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     return t.length === 0 || t.includes(tool);
   }
 
+  /** The host refused mark_seen once (its candi lacks it); the unseen flag stays app-side. */
+  let markSeenRefused = false;
+
   /** Ignores `unsupported:` (an older host); reports anything else. */
   function quiet(e: unknown): void {
     if (!isUnsupported(e)) fail(e);
@@ -888,7 +891,9 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       const p = panes().find((x) => x.id === pane);
       if (p?.unseen && online() && supports("mark_seen")) {
         patchPane(pane, (x) => ({ ...x, unseen: false }));
-        backend.markSeen({ pane }).catch(quiet);
+        // Best effort, never a toast: a 0.49 host over an older candi rejects it with
+        // "Not found: candi pane.mark_seen: … unknown variant". Stop asking after the first refusal.
+        if (!markSeenRefused) backend.markSeen({ pane }).catch(() => (markSeenRefused = true));
       }
     },
     isUnread: (pane: string) => unread().includes(pane),

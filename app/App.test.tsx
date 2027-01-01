@@ -7,10 +7,10 @@ test("phone width: bottom tabs", async () => {
   expect(app.shows("id:toolbar")).toBe(false);
 });
 
-test("desktop width: toolbar and sidebar", async () => {
+test("desktop width, no machine connected: First run, no sidebar (v4 §3.6)", async () => {
   const app = await open("./App.tsx", { width: 1200, height: 800, platform: "linux" });
-  expect(app.shows("id:toolbar")).toBe(true);
-  expect(app.shows("id:sidebar")).toBe(true);
+  expect(app.shows("id:firstrun-card")).toBe(true);
+  expect(app.shows("id:sidebar")).toBe(false);
   expect(app.shows("id:bottombar")).toBe(false);
 });
 

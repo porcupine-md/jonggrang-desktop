@@ -44,6 +44,13 @@ const PILL_BOX: Record<string, string> = {
   neutral: "bg-raised text-muted-foreground",
 };
 
+/** The tokens in the agent's context window (team_status `context_tokens`). Not `usage`: that is the
+ * session's running total (input, cache reads, ...) and read "135364k / 309429k" on a real host. */
+export function contextTokens(summary: Record<string, unknown> | undefined): number | null {
+  const t = summary?.context_tokens;
+  return typeof t === "number" && t >= 0 ? t : null;
+}
+
 /** The §2 status as a pill (glyph + colour). */
 export function StatePill(props: { state: AgentState; testID?: string }) {
   const p = () => STATE_PILL[props.state];
@@ -193,7 +200,7 @@ export function AgentPanel(props: PanelProps) {
         mini={props.split}
         model={typeof summary()?.model === "string" ? (summary()!.model as string) : null}
         contextUsed={c.agent()?.context_used ?? null}
-        tokens={(summary()?.usage as { tokens?: number } | undefined)?.tokens ?? null}
+        tokens={contextTokens(summary())}
         draft={editDraft}
         onDraftTaken={() => editDraft.set(null)}
         send={(t) => s.prompt(name(), t)}

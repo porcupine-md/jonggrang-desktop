@@ -95,6 +95,8 @@ test("model: gate failures, state pill, check strip, leases, memory, activity, c
   expect(leaseRows(task, [{ glob: "src/x/**", task: "t", holder: "w1" }])).toEqual([{ glob: "src/x/**", holder: "w1" }]);
 
   expect(memoryNotes([{ id: "m1", kind: "gotcha", title: "T", body: "B" }, { nope: 1 }])).toEqual([{ id: "m1", kind: "gotcha", title: "T", body: "B" }]);
+  // A real host wraps each hit: [{ node: { id, kind, title, body } }].
+  expect(memoryNotes([{ node: { id: "m2", kind: "fact", title: "W", body: "X" } }])).toEqual([{ id: "m2", kind: "fact", title: "W", body: "X" }]);
   expect(memoryNotes({ results: [{ title: "x" }] }).length).toBe(1);
   expect(memoryNotes("junk")).toEqual([]);
 

@@ -416,7 +416,9 @@ export function taskOfAgent(a: { name: string; task?: unknown }, tasks: TaskSumm
 }
 
 /** The pane of an agent: its `pane` field, else the pane whose agent has its name. */
-export function paneOfAgent(a: { name: string; pane?: unknown }, panes: Pane[]): Pane | null {
+export function paneOfAgent(a: { name: string; pane?: unknown; status?: string | null }, panes: Pane[]): Pane | null {
+  // A gone agent has no pane: a pane with its name belongs to another project's agent.
+  if (a.status === "gone") return null;
   if (typeof a.pane === "string") {
     const p = panes.find((x) => x.id === a.pane);
     if (p) return p;
@@ -507,6 +509,11 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       };
       return { ...base, activity: activityOf(base, pane) };
     });
+  });
+
+  const liveAgentViews = computed<AgentView[]>(() => {
+    const gone = new Set((host.agents() as AgentSummary[]).filter((a) => a.status === "gone").map((a) => a.name));
+    return gone.size ? views().filter((v) => !gone.has(v.name)) : views();
   });
 
   const items = computed<AttentionItem[]>(() =>
@@ -756,6 +763,9 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     focusedAgent,
     // derived
     agentViews: views,
+    /** agentViews without the agents that left the team (status `gone`): the sidebar and palette
+     * list these. agentViews keeps them so board cards still know a past assignee's harness. */
+    liveAgentViews,
     attention: items,
     attentionCount,
 

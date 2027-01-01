@@ -14,7 +14,7 @@ import { createStore, type Store, type StoreOptions } from "./store";
 
 export * from "./types";
 export type { Backend } from "./backend";
-export { nativeBackend, mockRequested } from "./backend";
+export { diffText, nativeBackend, mockRequested } from "./backend";
 export { isPairCancelled } from "./promise";
 export { applyDelta } from "./delta";
 export { findProject, isProjectAmbiguous, liveAgents, paneInProject, projectOfPane, projectWorkspace, type ProjectTeam } from "./scope";

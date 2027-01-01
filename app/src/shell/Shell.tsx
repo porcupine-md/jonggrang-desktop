@@ -147,7 +147,7 @@ export function Shell(props: ShellProps) {
 
   // ---------------------------------------------------------------- agents (§4)
   /** Agent rows in sidebar order. */
-  const agentList = () => sortAgentViews(store.agentViews());
+  const agentList = () => sortAgentViews(store.liveAgentViews());
   const agentItem = (name: string, pane: string | null): NavItem => ({ kind: "agent", name, pane, project: currentProjectName(store), machine: store.conn().machine });
   /** The last agent the user looked at (⌘2). */
   let lastAgent: string | null = null;

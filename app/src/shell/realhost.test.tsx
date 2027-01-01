@@ -2,9 +2,10 @@
 // projects over several sessions, tabs of several workspaces, agents in two projects, paths
 // for `project`. Regression tests for research-v4 "Lead's own real-host test" bugs 1 and 4.
 import { expect, test } from "nsh/test";
-import { createStore, realHostBackend, type Machine } from "../store";
+import { createStore, paneOfAgent, realHostBackend, type Machine } from "../store";
 import { sortProjects, transportTag } from "./Sidebar";
 import { projectAgents, projectHostTabs, shellPanes } from "./status";
+import { clipToast, ERROR_TOAST_CHARS } from "./Toasts";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 20, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 20 };
 
@@ -82,4 +83,27 @@ test("machine rows: a small transport tag, no jargon", () => {
   expect(transportTag(m({ kind: "ssh" } as Partial<Machine>))).toBe("SSH");
   expect(transportTag(m({ transport: "lite" }))).toBe("LAN");
   expect(transportTag(m({ transport: "iroh" }))).toBe("Tunnel");
+});
+
+test("real host: a gone agent is not listed and never borrows another project's pane of the same name", async () => {
+  // research's own reviewer-2 is live in another session; desktop's reviewer-2 left the team.
+  const other = { id: "w2:p7", workspace: "w2", tab: "w2:t1", title: "reviewer-2 · claude", focused: false, kind: "agent", project: "/home/u/research", agent: { name: "reviewer-2", role: "reviewer", status: "working", project: "/home/u/research" } } as never;
+  expect(paneOfAgent({ name: "reviewer-2", status: "gone" }, [other])).toBe(null);
+  expect(paneOfAgent({ name: "reviewer-2", status: "idle" }, [other])).toBe(other);
+  const { store } = await connected();
+  await store.setProject("desktop");
+  await until(() => store.board() !== null && store.agentViews().length === 4);
+  expect(store.agentView("reviewer-2")!.state).toBe("done");
+  // Sidebar, ⌘-number order and the palette list live agents only; board cards still find the harness.
+  expect(store.liveAgentViews().map((v) => v.name)).toEqual(["lead", "worker-1", "worker-2"]);
+  store.stop();
+});
+
+test("error toasts clip a long host error (serde's list of every method) to one short block", () => {
+  const long = `Not found: candi pane.mark_seen: invalid_request: unknown variant \`pane.mark_seen\`, expected one of ${"`pane.read`, ".repeat(80)}`;
+  const t = clipToast(long);
+  expect(t.length).toBe(ERROR_TOAST_CHARS);
+  expect(t.startsWith("Not found: candi pane.mark_seen")).toBe(true);
+  expect(t.endsWith("…")).toBe(true);
+  expect(clipToast("short")).toBe("short");
 });

@@ -222,7 +222,7 @@ export function paletteEntries(ctx: EntryContext): PaletteEntry[] {
   for (const c of menuCommands(ctx.menu ?? [])) command(`menu:${c.id}`, c.label, c.run, { shortcut: c.shortcut, disabled: c.disabled });
 
   // ---- Agents: sidebar order, ⌘4…⌘9 on the first six; then plain shells.
-  agentOrder(store.agentViews()).forEach((a, i) => {
+  agentOrder(store.liveAgentViews()).forEach((a, i) => {
     out.push({
       id: `agent:${a.name}`,
       label: a.name,

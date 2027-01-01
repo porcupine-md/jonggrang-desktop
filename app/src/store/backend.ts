@@ -165,6 +165,17 @@ export interface Backend {
 }
 
 const parse = <T>(text: string): T => JSON.parse(text) as T;
+/** The patch in a `diff` reply. A real host answers JSON (`{"commit": "3fdd017", "diff": "diff --git …"}`);
+ * plain patch text (older hosts, the mock) passes through unchanged. */
+export function diffText(raw: string): string {
+  if (!raw.trimStart().startsWith("{")) return raw;
+  try {
+    const o = JSON.parse(raw) as { diff?: unknown };
+    return typeof o?.diff === "string" ? o.diff : raw;
+  } catch {
+    return raw;
+  }
+}
 /** A tool reply: JSON when it parses, else the text (`(ok)`). */
 const reply = (text: string): unknown => {
   try {
@@ -314,7 +325,7 @@ export function nativeBackend(): Backend {
     tabs: async (w) => parse<{ tabs: Tab[] }>(await Jg.tabs(opt(w))).tabs,
     panes: async (w) => parse<{ panes: Pane[] }>(await Jg.panes(opt(w))).panes,
     paneRead: (p, l, s) => Jg.paneRead(p, opt(l), opt(s)),
-    diff: (t, n) => Jg.diff(opt(t), opt(n)),
+    diff: async (t, n) => diffText(await Jg.diff(opt(t), opt(n))),
     filesRead: (p, n) => Jg.filesRead(p, opt(n)),
     memorySearch: async (q, p, l) => parse(await Jg.memorySearch(opt(q), opt(p), opt(l))),
     memoryGet: async (id) => parse(await Jg.memoryGet(id)),

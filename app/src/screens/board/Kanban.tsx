@@ -345,11 +345,12 @@ export function KanbanBoard(props: KanbanProps) {
 
   // ------------------------------------------------------------ columns
 
+  // 218pt columns: five of them with gap-3 and px-4 fit the 1176pt board of a 1440pt window.
   const columnsRow = (empty: boolean) => (
     <Scroll testID="board-columns" horizontal class={empty ? "" : "flex-1"} contentClass="flex-row gap-3 px-4 pt-3">
       <Each of={columns()} key={(c) => c.spec.id}>
         {(col) => (
-          <View testID={`board-col-${col().spec.id}`} class="w-[232px] shrink-0 flex-col gap-2">
+          <View testID={`board-col-${col().spec.id}`} class="w-[218px] shrink-0 flex-col gap-2">
             <View class="h-6 flex-row items-center gap-2 px-1">
               <View class={`h-[7px] w-[7px] rounded-full ${col().spec.dot}`} />
               <Label tone="strong" medium>{col().spec.title}</Label>

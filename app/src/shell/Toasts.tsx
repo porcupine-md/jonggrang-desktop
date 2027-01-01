@@ -129,6 +129,13 @@ export function AppToasts(props: { store: Store; shell: ShellApi }) {
 
 // ---------------------------------------------------------------- errors
 
+/** The most characters an error toast draws: a host error can carry a list of hundreds of
+ * method names (serde's "unknown variant … expected one of …"), which filled the window. */
+export const ERROR_TOAST_CHARS = 240;
+
+/** An error toast's text, cut at ERROR_TOAST_CHARS with an ellipsis. */
+export const clipToast = (text: string): string => (text.length > ERROR_TOAST_CHARS ? `${text.slice(0, ERROR_TOAST_CHARS - 1).trimEnd()}…` : text);
+
 /** How long an error toast stays (ms), and how many show at once. */
 export const ERROR_TOAST_MS = 8000;
 export const ERROR_TOAST_MAX = 3;
@@ -208,7 +215,7 @@ export function ErrorToasts(props: { store: Store; shell: ShellApi }) {
               class={`flex-row items-center gap-2 rounded-(--radius) border bg-popover p-3 shadow-md ${TONE_BORDER.error}`}
             >
               <Text class={`font-mono ${TEXT_SIZE.sm} ${TONE_TEXT.error}`}>✖</Text>
-              <Text testID={`error-toast-${t().id}-text`} class={`flex-1 font-mono ${TEXT_SIZE.sm} text-popover-foreground`}>{t().text}</Text>
+              <Text testID={`error-toast-${t().id}-text`} class={`flex-1 font-mono ${TEXT_SIZE.sm} text-popover-foreground`}>{clipToast(t().text)}</Text>
               <IconButton testID={`error-toast-${t().id}-close`} icon="✕" label="Dismiss error" size="sm" onPress={() => dismiss(t().id)} />
             </BaseToast>
           )}
