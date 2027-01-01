@@ -287,18 +287,26 @@ export function DesktopBody(props: {
   inspectorDocked: boolean;
   /** Drawn over the main area (right of the sidebar): the task drawer host. */
   overlay?: JSX.Element;
+  /** The app toast stack, drawn inside the sidebar column (it takes the live sidebar width). */
+  toastStack?: JSX.Element;
+  /** The app toasts while the sidebar is hidden: an in-flow band at the top of the main area. */
+  toastBand?: JSX.Element;
 }) {
   const offline = () => props.store.conn().machine !== null && !props.store.online();
   const greyed = () => offline() || props.store.refreshStale() !== null;
   return (
     <ResizablePanelGroup testID="desktop-panels" class="flex-1" handleClass="bg-hairline" handleAccessibilityLabel="Resize panel">
       <ResizablePanel size={SIDEBAR_WIDTH} minSize={200} maxSize={400} fixed visible={props.nav.sidebarOpen()}>
-        {props.sidebar}
+        <View testID="sidebar-column" class="relative flex-1 flex-col">
+          {props.sidebar}
+          <If when={props.nav.sidebarOpen()}>{props.toastStack}</If>
+        </View>
       </ResizablePanel>
       <ResizablePanel minSize={560}>
         <View testID="desktop-main" class="relative flex-1 flex-col">
           <ReconnectBanner store={props.store} />
           <StaleBanner store={props.store} />
+          <If when={!props.nav.sidebarOpen()}>{props.toastBand}</If>
           <View testID="desktop-content" class={`flex-1 flex-col ${greyed() ? "opacity-60" : ""}`}>
             <MainArea store={props.store} nav={props.nav} shell={props.shell} />
           </View>

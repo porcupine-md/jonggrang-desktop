@@ -17,11 +17,15 @@ import { currentProjectName } from "./status";
 export const TOAST_MS = 6000;
 export const TOAST_MAX = 2;
 
-/** Desktop: the stack's bottom edge (pt) at the bottom left, just above the sidebar's 40pt
- * footer. At the top right it covered the Board's column headers, banner buttons and the
- * inspector's task description (BB-10); the sidebar's lower end is usually empty, and the error
- * toasts keep the bottom right. */
+/** Desktop: the stack's bottom edge (pt) inside the sidebar column, just above its 40pt footer.
+ * The stack lives in the sidebar panel and takes its live width (resizable 200–400) less
+ * TOAST_INSET a side, so it never reaches into the main pane (the composer, an approval card's
+ * buttons). At the top right it covered the Board's column headers, banner buttons and the
+ * inspector's task description (BB-10). With no docked sidebar (hidden, or tablet) the toasts are
+ * an in-flow band at the top of the main area instead (AppToastBand): it pushes the view down
+ * rather than covering any of it. */
 export const TOAST_BOTTOM = 48;
+export const TOAST_INSET = 8;
 
 /**
  * Whether an agent's status change is a finish worth a toast: done after it was seen working
@@ -69,8 +73,18 @@ export const toastCounts = (store: Store) => inboxCounts(store);
 
 let seq = 0;
 
-/** The toast stack over the whole shell; owns the status observer. */
-export function AppToasts(props: { store: Store; shell: ShellApi; shown?: () => readonly NavItem[] }) {
+/** The app toasts' state and actions, shared by the views that draw them (AppToastStack, AppToastBand). */
+export interface AppToastsModel {
+  toasts: () => readonly AppToast[];
+  dismiss: (id: number) => void;
+  /** Dismisses the toast and shows its agent's pane view. */
+  openAgent: (t: AppToast) => void;
+  /** Escape on the stack: the newest toast goes. */
+  cancelLast: () => void;
+}
+
+/** The toasts' state; owns the status observer. Create it once per shell (in a component body). */
+export function createAppToasts(props: { store: Store; shell: ShellApi; shown?: () => readonly NavItem[] }): AppToastsModel {
   const store = props.store;
   const toasts = signal<AppToast[]>([]);
   const timers = new Set<ReturnType<typeof setTimeout>>();
@@ -128,7 +142,6 @@ export function AppToasts(props: { store: Store; shell: ShellApi; shown?: () => 
     });
   });
 
-  const mobile = () => props.shell.layout() === "mobile";
   const openAgent = (t: AppToast) => {
     dismiss(t.id);
     props.shell.open(
@@ -142,47 +155,83 @@ export function AppToasts(props: { store: Store; shell: ShellApi; shown?: () => 
       "pin",
     );
   };
+  return { toasts, dismiss, openAgent, cancelLast: () => toasts.set(toasts().slice(0, -1)) };
+}
 
+/** One toast's v3 Banner in the UI font: title, amber "Needs you" pill (unless `narrow`), Open and close at the right. */
+function ToastBanner(props: { model: AppToastsModel; toast: AppToast; narrow?: boolean }) {
+  const t = () => props.toast;
   return (
-    <If when={toasts().length > 0}>
+    <Banner
+      testID={`app-toast-${t().agent}-body`}
+      title={t().title}
+      tone={t().tone}
+      onPress={() => props.model.openAgent(t())}
+      actions={
+        <>
+          <If when={t().tone === "amber" && !props.narrow}>
+            <Pill label="Needs you" tone="amber" />
+          </If>
+          <ActionButton testID={`app-toast-${t().agent}-open`} label="Open" size="sm" kind={t().tone === "amber" ? "attention" : "neutral"} onPress={() => props.model.openAgent(t())} />
+          <IconButton testID={`app-toast-${t().agent}-close`} icon="close" tone="muted" label="Dismiss" size="sm" onPress={() => props.model.dismiss(t().id)} />
+        </>
+      }
+    />
+  );
+}
+
+/**
+ * The floating toast stack. `sidebar`: inside the desktop sidebar panel (its parent must be
+ * `relative`), TOAST_INSET from its edges and TOAST_BOTTOM above the panel's bottom, so its width
+ * follows the live sidebar width. `mobile`: at the top, under the header.
+ */
+export function AppToastStack(props: { model: AppToastsModel; placement: "sidebar" | "mobile" }) {
+  const m = props.model;
+  const mobile = () => props.placement === "mobile";
+  return (
+    <If when={m.toasts().length > 0}>
       <ToastStack
         testID="app-toasts"
         placement={mobile() ? "topCenter" : "bottomLeft"}
         motion={stackMotion(TOAST_H)}
-        onCancel={() => toasts.set(toasts().slice(0, -1))}
-        style={mobile() ? undefined : { bottom: TOAST_BOTTOM }}
-        class={`absolute ${mobile() ? "top-14 left-3 right-3" : "left-2 w-80"}`}
+        onCancel={m.cancelLast}
+        style={mobile() ? undefined : { bottom: TOAST_BOTTOM, left: TOAST_INSET, right: TOAST_INSET }}
+        class={`absolute ${mobile() ? "top-14 left-3 right-3" : ""}`}
       >
-        <Each of={toasts()}>
+        <Each of={m.toasts()}>
           {(t) => (
             <BaseToast
               testID={`app-toast-${t().agent}`}
               accessibilityLabel={t().title}
-              swipeDirection={mobile() ? "up" : "right"}
-              onDismissRequest={() => dismiss(t().id)}
+              swipeDirection={mobile() ? "up" : "left"}
+              onDismissRequest={() => m.dismiss(t().id)}
               class={`flex-col overflow-hidden bg-background ${V3_RADIUS.row}`}
               style={{ maxHeight: TOAST_H }}
             >
-              {/* v3 Banner in the UI font: amber "Needs you" pill + title, Open and close at the right. */}
-              <Banner
-                testID={`app-toast-${t().agent}-body`}
-                title={t().title}
-                tone={t().tone}
-                onPress={() => openAgent(t())}
-                actions={
-                  <>
-                    <If when={t().tone === "amber"}>
-                      <Pill label="Needs you" tone="amber" />
-                    </If>
-                    <ActionButton testID={`app-toast-${t().agent}-open`} label="Open" size="sm" kind={t().tone === "amber" ? "attention" : "neutral"} onPress={() => openAgent(t())} />
-                    <IconButton testID={`app-toast-${t().agent}-close`} icon="close" tone="muted" label="Dismiss" size="sm" onPress={() => dismiss(t().id)} />
-                  </>
-                }
-              />
+              <ToastBanner model={m} toast={t()} narrow={!mobile()} />
             </BaseToast>
           )}
         </Each>
       </ToastStack>
+    </If>
+  );
+}
+
+/** With no docked sidebar (desktop with it hidden, tablet): the toasts as a band at the top of the
+ * main area, in the layout flow, so they cover no control (the view moves down while they show). */
+export function AppToastBand(props: { model: AppToastsModel; /** Leave room for the Show sidebar button at the main area's top left. */ clearLeft?: boolean }) {
+  const m = props.model;
+  return (
+    <If when={m.toasts().length > 0}>
+      <View testID="app-toasts" accessibilityLabel="Notifications" class={`flex-col gap-1 border-b border-hairline bg-background py-1 pr-2 ${props.clearLeft ? "pl-11" : "pl-2"}`}>
+        <Each of={m.toasts()}>
+          {(t) => (
+            <View testID={`app-toast-${t().agent}`} accessibilityLabel={t().title} class="flex-col">
+              <ToastBanner model={m} toast={t()} />
+            </View>
+          )}
+        </Each>
+      </View>
     </If>
   );
 }

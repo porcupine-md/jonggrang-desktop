@@ -270,8 +270,9 @@ test("desktop: needs-you and done toasts on any screen", async () => {
   await app.press("id:hook-block-w1");
   await app.waitFor("id:app-toast-worker-1");
   expect(app.texts("id:app-toast-worker-1").join(" ")).toContain("worker-1 needs you");
-  // Amber, not red: the toast is a v3 Banner with a "Needs you" pill (red is only for failures).
-  expect(app.texts("id:app-toast-worker-1").join(" ")).toContain("Needs you");
+  // Amber, not red: the toast is a v3 Banner (red is only for failures). In the sidebar column it is
+  // too narrow for the "Needs you" pill as well as the title, Open and close: the title says it.
+  expect(app.texts("id:app-toast-worker-1").join(" ")).not.toContain("Needs you");
 
   await app.press("id:hook-work-w2");
   await app.wait(300);

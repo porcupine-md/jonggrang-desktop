@@ -1,8 +1,11 @@
-// Needs-you toasts (v6-inbox-polish, BB-10): bottom left above the sidebar footer, at most two, and gone when
-// the Inbox (or the Board's trust banner) on screen already shows their item.
+// Needs-you toasts (v6-inbox-polish, BB-10): inside the sidebar column above its footer (a band at
+// the top of the main area when the sidebar is hidden), at most two, and gone when the Inbox (or the
+// Board's trust banner) on screen already shows their item.
 import { expect, open, test } from "nsh/test";
 import type { NavItem } from "../screens";
 import { nextToasts, shownOnScreen, stackMotion, TOAST_H, TOAST_MAX, TOAST_BOTTOM, isRealFinish, type AppToast } from "./Toasts";
+
+const V50 = "./toasts.entry.tsx";
 
 const ENTRY = "./shell.entry.tsx";
 const DESKTOP = { width: 1440, height: 900, platform: "linux" } as const;
@@ -63,4 +66,54 @@ test("desktop: toasts sit at the bottom left above the sidebar footer, clear of 
   // The sidebar footer (machines, settings) stays uncovered.
   const footer = app.layout("id:side-footer")!;
   expect(l!.y + l!.height).toBeLessThanOrEqual(footer.y);
+  // It stays inside the sidebar column.
+  const side = app.layout("id:sidebar")!;
+  expect(l!.x).toBeGreaterThanOrEqual(side.x);
+  expect(l!.x + l!.width).toBeLessThanOrEqual(side.x + side.width);
+});
+
+test("desktop agent page: a toast stays left of the composer and the approval card's answers", async () => {
+  const app = await open(V50, DESKTOP);
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  await app.press("id:side-agent-worker-1");
+  await app.waitFor("id:approval-1");
+  await app.waitFor("id:composer-box");
+  await app.press("id:hook-work-w3");
+  await app.wait(300);
+  await app.press("id:hook-done-w3");
+  await app.waitFor("id:app-toast-worker-3");
+  const l = app.layout("id:app-toasts")!;
+  const right = l.x + l.width;
+  expect(right).toBeLessThanOrEqual(app.layout("id:composer-box")!.x);
+  expect(right).toBeLessThanOrEqual(app.layout("id:approval-1")!.x);
+  expect(right).toBeLessThanOrEqual(app.layout("id:sidebar")!.x + app.layout("id:sidebar")!.width);
+});
+
+test("desktop, sidebar hidden: toasts are a band at the top of the main area, over no control", async () => {
+  const app = await open(V50, DESKTOP);
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  await app.press("id:side-agent-worker-1");
+  await app.waitFor("id:approval-1");
+  await app.press("id:hook-hide-sidebar");
+  await app.waitFor("id:show-sidebar");
+  const headerBefore = app.layout("id:workspace-header")!;
+  await app.press("id:hook-work-w3");
+  await app.wait(300);
+  await app.press("id:hook-done-w3");
+  await app.waitFor("id:app-toast-worker-3");
+  const band = app.layout("id:app-toasts")!;
+  const main = app.layout("id:desktop-main")!;
+  expect(band.y).toBeLessThan(main.y + 4);
+  // In the flow: the view starts below the band instead of under it.
+  const header = app.layout("id:workspace-header")!;
+  expect(header.y).toBeGreaterThanOrEqual(band.y + band.height - 1);
+  expect(header.y).toBeGreaterThan(headerBefore.y);
+  // The Show sidebar button stays clear of the toast's title and buttons.
+  const title = app.layout("id:app-toast-worker-3-body")!;
+  const show = app.layout("id:show-sidebar")!;
+  expect(title.x).toBeGreaterThanOrEqual(show.x + show.width);
+  await app.press("id:app-toast-worker-3-open");
+  await app.waitUntil(() => !app.shows("id:app-toast-worker-3"));
 });

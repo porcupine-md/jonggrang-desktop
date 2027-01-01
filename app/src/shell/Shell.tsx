@@ -20,7 +20,7 @@ import { buildMenu, isMac, keyFallbacks, keymap, requestComposerFocus, SHORTCUTS
 import { createMobileNav, MobileShell } from "./Mobile";
 import { createNav, type Nav } from "./nav";
 import { knownSpaces, Sidebar, sortAgentViews } from "./Sidebar";
-import { AppToasts, ErrorToasts } from "./Toasts";
+import { AppToastBand, AppToastStack, createAppToasts, ErrorToasts } from "./Toasts";
 import { INSPECTOR_DOCK_MIN, layoutFor, currentProjectName } from "./status";
 
 export interface ShellProps {
@@ -438,6 +438,9 @@ export function Shell(props: ShellProps) {
     />
   );
 
+  // Desktop / tablet: the views of the active tab (a needs-you toast they already show goes).
+  const appToasts = createAppToasts({ store, shell, shown: () => (layout() === "mobile" ? [] : (nav.activeTab()?.items ?? [])) });
+
   return (
     <View testID="shell" class="flex-1 flex-col bg-background">
       <If when={layout() === "desktop" && !shellEntered() && relaunching()}>
@@ -473,6 +476,8 @@ export function Shell(props: ShellProps) {
             inspector={<InspectorPanel store={store} item={inspectorItem()} />}
             inspectorDocked={docked()}
             overlay={<TaskDrawerHost store={store} shell={shell} />}
+            toastStack={<AppToastStack model={appToasts} placement="sidebar" />}
+            toastBand={<AppToastBand model={appToasts} clearLeft />}
           />
           <If when={nav.inspectorOpen() && !docked()}>
             <OverlayPanel side="right" testID="inspector-overlay" onClose={() => nav.inspectorOpen.set(false)}>
@@ -486,6 +491,7 @@ export function Shell(props: ShellProps) {
         <View testID="tablet" class="flex-1 flex-col">
           {toolbar(true)}
           <SessionBanner store={store} />
+          <AppToastBand model={appToasts} />
           <MainArea store={store} nav={nav} shell={shell} single />
           <StatusBar store={store} shell={shell} />
           <If when={tabletSidebar()}>
@@ -506,8 +512,9 @@ export function Shell(props: ShellProps) {
         <MobileShell store={store} shell={shell} nav={mobile} />
       </If>
 
-      {/* Desktop / tablet: the views of the active tab (a needs-you toast they already show goes). */}
-      <AppToasts store={store} shell={shell} shown={() => (layout() === "mobile" ? [] : (nav.activeTab()?.items ?? []))} />
+      <If when={layout() === "mobile"}>
+        <AppToastStack model={appToasts} placement="mobile" />
+      </If>
       <ErrorToasts store={store} shell={shell} />
       <Overlays store={store} shell={shell} menu={() => buildMenu(cmds())} commands={paletteCommands} keymap={keymap} />
     </View>
