@@ -3,7 +3,7 @@
 // the pane stream, and a plain shell pane opening in focus mode.
 import { expect, open, test } from "nsh/test";
 import { ESC_ESC_MS } from "./controller";
-import { focusBindings, LEAVE_FOCUS_KEY, parseTerminalData, PASTE_END, PASTE_START, pasteText, typingRefusal } from "./model";
+import { focusBindings, LEAVE_FOCUS_KEY, parseTerminalData, PASTE_END, PASTE_START, paneSession, pasteText, refusalHelp, REFUSAL_NOBODY, typingRefusal } from "./model";
 import { FOCUS_POLL_MS, POLL_MS } from "./stream";
 
 type App = Awaited<ReturnType<typeof open>>;
@@ -172,7 +172,9 @@ test("a host that wants a candi confirm for shell typing: focus mode stops once,
   await app.keyboard.press("up");
   await app.waitUntil(() => !app.shows("id:frame-typing"));
   await app.waitFor("id:frame-refused");
-  expect(app.texts("id:frame-refused-text").join("")).toContain("needs a confirm on the host");
+  // The mock pane id is bare (no session): the frame says where to attach without one.
+  expect(app.texts("id:frame-refused-text").join("")).toContain("no candi is attached there");
+  expect(app.texts("id:frame-refused-text").join("")).toContain("`jonggrang attach` in the project's folder");
   // The keys queued behind the refused call are dropped: at most the first call went out.
   await app.wait(100);
   expect((await calls(app)).split("|").filter(Boolean).length).toBe(1);
@@ -187,11 +189,21 @@ test("a host that wants a candi confirm for shell typing: focus mode stops once,
 });
 
 test("typingRefusal: the host's confirm refusals, with or without the code", () => {
-  expect(typingRefusal(new Error("[confirm_nobody] pane_send denied: nobody attached to confirm (…)"))).toContain("attach candi");
-  expect(typingRefusal(new Error("pane_keys denied: nobody attached to confirm (no candi client …)"))).toContain("attach candi");
+  expect(typingRefusal(new Error("[confirm_nobody] pane_send denied: nobody attached to confirm (…)"))).toBe(REFUSAL_NOBODY);
+  expect(typingRefusal(new Error("pane_keys denied: nobody attached to confirm (no candi client …)"))).toBe(REFUSAL_NOBODY);
   expect(typingRefusal(new Error("pane_send denied by the user in candi"))).toContain("denied");
   expect(typingRefusal(new Error("[confirm_timeout] pane_send denied: timed out after 120s waiting for the user's confirm in candi"))).toContain("in time");
   expect(typingRefusal(new Error("[not_found] pane_send: no pane w9:p9"))).toBe(null);
+});
+
+test("refusalHelp: names the pane's session to attach to; other refusals pass through", () => {
+  expect(paneSession("jgterm-w4/w1:p7")).toBe("jgterm-w4");
+  expect(paneSession("w1:p7")).toBe(null);
+  expect(refusalHelp(REFUSAL_NOBODY, "jgterm-w4/w1:p7")).toContain("`jonggrang attach --session jgterm-w4`");
+  expect(refusalHelp(REFUSAL_NOBODY, "jgterm-w4/w1:p7")).toContain("press a (allow this kind)");
+  expect(refusalHelp(REFUSAL_NOBODY, null)).toContain("`jonggrang attach` in the project's folder");
+  const denied = "Typing into this shell was denied on the host (candi confirm).";
+  expect(refusalHelp(denied, "s/w1:p7")).toBe(denied);
 });
 
 test("pasteText: multi-line pastes are bracketed with Return line ends", () => {

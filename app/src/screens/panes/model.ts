@@ -393,10 +393,31 @@ export function typingRefusal(e: unknown): string | null {
         : code === "confirm_denied" || /denied by the user/i.test(raw)
           ? "denied"
           : null;
-  if (kind === "nobody") return "Typing into a shell needs a confirm on the host: attach candi there and allow operator pane_send and pane_keys (a: this kind).";
-  if (kind === "timeout") return "Typing into a shell needs a confirm on the host: nobody answered it in candi in time.";
+  if (kind === "nobody") return REFUSAL_NOBODY;
+  if (kind === "timeout") return "Typing into a shell needs your OK in candi on the host: nobody answered it in time.";
   if (kind === "denied") return "Typing into this shell was denied on the host (candi confirm).";
   return null;
+}
+
+/** typingRefusal's text when no candi client is attached to answer the confirm. */
+export const REFUSAL_NOBODY = "Typing into a shell needs your OK in candi on the host, and no candi is attached there.";
+
+/** The candi session of a qualified pane id (`<session>/w1:p7`, 0.51 hosts), else null. */
+export function paneSession(id: string | null | undefined): string | null {
+  const i = id ? id.lastIndexOf("/") : -1;
+  return id && i > 0 ? id.slice(0, i) : null;
+}
+
+/**
+ * The refusal as the frame shows it: for "nobody attached", the way out spelled out
+ * for this pane's session (checked on a real host: the old "attach candi there" left
+ * the user guessing which session and what to press).
+ */
+export function refusalHelp(text: string, paneId: string | null | undefined): string {
+  if (text !== REFUSAL_NOBODY) return text;
+  const s = paneSession(paneId);
+  const attach = s ? `run \`jonggrang attach --session ${s}\`` : "run `jonggrang attach` in the project's folder";
+  return `${text} On the host ${attach}, type here again and press a (allow this kind) when candi asks.`;
 }
 
 /** Leaves focus mode (the one app shortcut kept while typing into a pane). */

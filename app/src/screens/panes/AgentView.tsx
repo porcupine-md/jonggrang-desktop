@@ -27,7 +27,7 @@ import {
 import type { NavItem } from "../types";
 import type { PaneHostApi } from "./index";
 import type { PaneController } from "./controller";
-import { focusBindings, LEAVE_FOCUS_KEY, paneItem, parseTerminalData, paneLabel, stopSpec, tildePath } from "./model";
+import { focusBindings, LEAVE_FOCUS_KEY, paneItem, parseTerminalData, paneLabel, refusalHelp, stopSpec, tildePath } from "./model";
 import { HeaderButton } from "./PaneIcons";
 import { createPaneTools, paneDisplay, PaneView } from "./PaneView";
 
@@ -263,7 +263,7 @@ export function AgentView(props: AgentViewProps) {
       <If when={props.framed && !props.bare && !typing() && c.refused()}>
         <View testID="frame-refused" class="flex-row items-center gap-2 border-b border-hairline bg-surface px-3 py-1.5">
           <Icon name="circle-alert" size={14} tone="amber" />
-          <Text testID="frame-refused-text" class="flex-1 font-sans text-[12px] leading-[16px] text-tone-amber">{c.refused() ?? ""}</Text>
+          <Text testID="frame-refused-text" class="flex-1 font-sans text-[12px] leading-[16px] text-tone-amber">{refusalHelp(c.refused() ?? "", c.pane()?.id)}</Text>
           <IconButton testID="frame-refused-close" icon="x" label="Dismiss" size="sm" tone="muted" onPress={c.dismissRefused} />
         </View>
       </If>
