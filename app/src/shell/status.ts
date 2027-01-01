@@ -1,5 +1,5 @@
 // Store data → what the shell chrome shows (status glyphs, counts, breakpoints).
-import type { Agent, Pane, Store } from "../store";
+import { findProject, paneInProject, projectWorkspace, type Agent, type Pane, type Project, type Store, type Tab } from "../store";
 import { agentStatus, resolveAgentStatus, type AgentStatus } from "../ui";
 import type { LayoutClass } from "../screens";
 
@@ -52,9 +52,50 @@ export function counts(store: Store): { working: number; needs: number; approval
   };
 }
 
-/** Plain shell panes of the connected project (no agent). */
+/** Plain shell panes (no agent) of the open project only. A host that lists no projects: all of them. */
 export function shellPanes(store: Store): Pane[] {
-  return store.panes().filter((p) => !p.agent && p.kind !== "board");
+  const shells = store.panes().filter((p) => !p.agent && p.kind !== "board");
+  const projects = store.projects();
+  if (projects.length === 0) return shells;
+  const name = currentProjectName(store);
+  if (!name) return [];
+  return shells.filter((p) => paneInProject(projects, p, name, store.session()));
+}
+
+/** The open project's record (by path first: names can repeat), or null. */
+export function currentProjectRecord(store: Store): Project | null {
+  const name = currentProjectName(store);
+  if (!name) return null;
+  const board = store.board()?.project;
+  const byBoard = findProject(store.projects(), board);
+  return byBoard?.name === name ? byBoard : findProject(store.projects(), name);
+}
+
+/**
+ * The candi tabs of the open project's workspace in this connection's session; none when no
+ * project is open or it runs in another session. A host whose projects_list gives no workspace:
+ * the workspaces whose own `project` names this project.
+ */
+export function projectHostTabs(store: Store): Tab[] {
+  const project = currentProjectRecord(store);
+  if (!project) return [];
+  const projects = store.projects();
+  let ws: Set<string>;
+  if (project.workspace) {
+    const w = projectWorkspace(project, store.session());
+    ws = new Set(w ? [w] : []);
+  } else {
+    ws = new Set(store.workspaces().filter((w) => findProject(projects, w.project) === project).map((w) => w.id));
+  }
+  return store.tabs().filter((t) => !!t.workspace && ws.has(t.workspace));
+}
+
+/** Live agents of `project` for the sidebar and Machines: its last team read, else its agent panes. */
+export function projectAgents(store: Store, name: string): number {
+  const n = store.projectAgentCount(name);
+  if (n !== null) return n;
+  const projects = store.projects();
+  return store.panes().filter((p) => p.kind === "agent" && paneInProject(projects, p, name, store.session())).length;
 }
 
 /** The project the store's board belongs to (the connection's, else the board's path). */

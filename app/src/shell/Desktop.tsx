@@ -7,14 +7,14 @@ import type { JSX } from "nsh";
 import { Button as BaseButton, ResizablePanel, ResizablePanelGroup, Tab as BaseTab, Tabs } from "nsh/base";
 import type { Store } from "../store";
 import { itemKey, itemLabel, VIEW_GLYPHS, type NavItem, type ShellApi } from "../screens";
-import { BOARD_STATUS, HarnessIcon, Icon, IconButton, iconFor, Label, Logo, Pill, StatusIndicator, TEXT_SIZE, TONE_TEXT, TONE_TOKEN, v3Status, V3_RADIUS, type Tone, type V3Status } from "../ui";
+import { BOARD_STATUS, HarnessIcon, Icon, IconButton, iconFor, Label, Logo, Menu, type MenuEntry, Pill, StatusIndicator, TEXT_SIZE, TONE_TEXT, TONE_TOKEN, v3Status, V3_RADIUS, type Tone, type V3Status } from "../ui";
 import type { Nav } from "./nav";
 import type { PaneHostApi } from "../screens/panes";
 import { SHORTCUTS, shortcutLabel } from "./menu";
-import { agentEntries, currentBranch, currentProjectName, harnessOf, v3Counts } from "./status";
+import { agentEntries, currentBranch, currentProjectName, harnessOf, projectHostTabs, v3Counts } from "./status";
 import { ItemContextMenu } from "../screens/overlays";
 import { ScreenHost } from "./ScreenHost";
-import { HostTabs, HostTabView, hostTabsOn } from "./HostLayout";
+import { HostTabs, HostTabView, hostTabsOn, openHostTab, tabLabel } from "./HostLayout";
 import { knownSpaces, SIDEBAR_WIDTH } from "./Sidebar";
 
 /** Glyph and tone of an item (split header). */
@@ -153,17 +153,87 @@ function AppTabChip(props: { store: Store; nav: Nav; shell: ShellApi; id: string
   );
 }
 
-/** The tab chips in the top bar: the app's tabs, then the host's tabs (0.48), then "+". Right-click: the item's menu. */
+/** Most tab chips the top bar draws (app + host); the rest go in the "⋯ N" overflow menu. */
+export const MAX_TAB_CHIPS = 8;
+
+/** A chip of the strip: an app tab or a host tab. */
+export type Chip = { kind: "app" | "host"; id: string };
+
+/**
+ * The first `max` chips are shown, the rest hidden; a hidden active chip takes the last shown
+ * place (so the active tab is always visible). Order is otherwise kept.
+ */
+export function capChips(chips: Chip[], max: number, isActive: (c: Chip) => boolean): { shown: Chip[]; hidden: Chip[] } {
+  if (chips.length <= max) return { shown: chips, hidden: [] };
+  const shown = chips.slice(0, max);
+  const hidden = chips.slice(max);
+  const a = hidden.findIndex(isActive);
+  if (a >= 0 && max > 0) {
+    const [active] = hidden.splice(a, 1);
+    hidden.unshift(shown.pop()!);
+    shown.push(active);
+  }
+  return { shown, hidden };
+}
+
+/** The tab chips in the top bar: the app's tabs, then the open project's host tabs (0.48), capped with an overflow menu, then "+". Right-click: the item's menu. */
 export function TabStrip(props: { store: Store; nav: Nav; shell: ShellApi }) {
+  const hostTabs = () => (hostTabsOn(props.store) ? projectHostTabs(props.store) : []);
+  const chips = () =>
+    capChips(
+      [...props.nav.appTabs().map((t) => ({ kind: "app" as const, id: t.id })), ...hostTabs().map((t) => ({ kind: "host" as const, id: t.id }))],
+      MAX_TAB_CHIPS,
+      (c) => (c.kind === "app" ? props.nav.active() === c.id && !props.nav.activeHost() : props.nav.activeHost() === c.id),
+    );
+  const shownApp = () => {
+    const ids = new Set(chips().shown.filter((c) => c.kind === "app").map((c) => c.id));
+    return props.nav.appTabs().filter((t) => ids.has(t.id));
+  };
+  const shownHost = () => chips().shown.filter((c) => c.kind === "host").map((c) => c.id);
+  const overflow = (): MenuEntry[] =>
+    chips().hidden.map((c) => {
+      if (c.kind === "host") {
+        const t = hostTabs().find((x) => x.id === c.id);
+        return { id: `host:${c.id}`, label: t ? tabLabel(t) : c.id };
+      }
+      const t = props.nav.appTabs().find((x) => x.id === c.id);
+      const first = t?.items[0];
+      return { id: `app:${c.id}`, label: first ? itemLabel(first) : c.id };
+    });
+  const pick = (id: string) => {
+    const [kind, ...rest] = id.split(":");
+    const key = rest.join(":");
+    if (kind === "app") props.nav.active.set(key);
+    else {
+      const t = hostTabs().find((x) => x.id === key);
+      if (t) openHostTab(props.store, props.nav, t);
+    }
+  };
   return (
     <View testID="tabstrip" class="flex-1 flex-row items-center gap-1">
       <Tabs accessibilityLabel="Open items" class="flex-row items-center gap-1">
-        <Each of={props.nav.appTabs()}>
+        <Each of={shownApp()}>
           {(t) => <AppTabChip store={props.store} nav={props.nav} shell={props.shell} id={t().id} items={t().items} focus={t().focus} pinned={t().pinned} />}
         </Each>
       </Tabs>
       <If when={hostTabsOn(props.store)}>
-        <HostTabs store={props.store} nav={props.nav} />
+        <HostTabs store={props.store} nav={props.nav} shown={shownHost()} />
+      </If>
+      <If when={chips().hidden.length > 0}>
+        <Menu
+          testID="tab-overflow"
+          items={overflow()}
+          onSelect={pick}
+          trigger={
+            <BaseButton
+              testID="tab-overflow-button"
+              accessibilityLabel={`${chips().hidden.length} more tabs`}
+              class={`h-7 flex-row items-center px-2 ${V3_RADIUS.row} hover:bg-surface`}
+            >
+              <Text class="font-sans text-[13px] leading-[18px] text-muted-foreground">{`⋯ ${chips().hidden.length}`}</Text>
+            </BaseButton>
+          }
+        />
       </If>
       <IconButton testID="tab-new" icon="plus" tone="muted" label="New tab" size="sm" onPress={props.shell.openPalette} />
     </View>

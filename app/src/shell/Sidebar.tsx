@@ -11,7 +11,7 @@ import { itemKey, type NavItem, type OpenMode, type ShellApi } from "../screens"
 import { ItemContextMenu } from "../screens/overlays";
 import { HarnessIcon, Icon, type IconName, IconButton, Label, ProjectRow, SidebarRow, StatusIndicator, v3Status, V3_RADIUS, type V3Status } from "../ui";
 import { CountBadge } from "./CountBadge";
-import { agentAge, agentEntries, agentTaskTitle, counts, currentBranch, currentProjectName, harnessOf, shellPanes } from "./status";
+import { agentAge, agentEntries, agentTaskTitle, counts, currentBranch, currentProjectName, harnessOf, projectAgents, shellPanes } from "./status";
 
 export interface SidebarProps {
   store: Store;
@@ -31,11 +31,21 @@ export const SIDEBAR_WIDTH = 288;
 
 // ---------------------------------------------------------------- known spaces
 
-/** "SSH" / "Local" for machines reached over stdio (tunnel and LAN rows stay as they were). */
-const stdioTag = (m: Machine): string | null => {
+/** The small transport tag of a machine row: SSH, Local, LAN (lite) or Tunnel (iroh), as Machines names them. */
+export const transportTag = (m: Machine): string | null => {
   const k = m.kind ?? m.transport;
-  return k === "ssh" ? "SSH" : k === "local" ? "Local" : null;
+  return k === "ssh" ? "SSH" : k === "local" ? "Local" : k === "lite" ? "LAN" : k === "iroh" ? "Tunnel" : null;
 };
+
+/** The connected machine's projects in sidebar order: with running agents (or open) first, the idle rest under "More". */
+export function sortProjects<P extends { name: string; path?: string }>(projects: P[], agents: (p: P) => number, current: string | null): { active: P[]; idle: P[] } {
+  const active: P[] = [];
+  const idle: P[] = [];
+  for (const p of projects) (agents(p) > 0 || p.name === current ? active : idle).push(p);
+  active.sort((a, b) => (b.name === current ? 1 : 0) - (a.name === current ? 1 : 0) || agents(b) - agents(a) || a.name.localeCompare(b.name));
+  idle.sort((a, b) => a.name.localeCompare(b.name));
+  return { active, idle };
+}
 
 /** A project seen on a machine: its name and the last branch we saw it on. */
 export interface KnownProject {
@@ -203,12 +213,32 @@ export function Sidebar(props: SidebarProps) {
   /** `main · 6` for every project: branch (current, else last seen) and agent count. */
   const projectMeta = (m: string, name: string) => {
     const current = name === currentProject();
-    const n = current ? agentEntries(store).length : store.panes().filter((p) => p.kind === "agent" && (p.project ?? p.agent?.project) === name).length;
+    const n = current ? agentEntries(store).length : projectAgents(store, name);
     const branch = current ? (currentBranch(store) ?? knownBranch(m, name)) : knownBranch(m, name);
     return [branch, String(n)].filter(Boolean).join(" · ");
   };
   /** Projects to list under a machine that is not connected. */
   const offlineProjects = (m: string) => (connected(m) ? [] : (knownSpaces()[m] ?? []));
+  /** Agents per project (the open one: its team; others: their team_status read, else agent panes). */
+  const agentsOf = (p: { name: string }) => (p.name === currentProject() ? agentEntries(store).length : projectAgents(store, p.name));
+  const groups = () => sortProjects(store.projects(), agentsOf, currentProject());
+  /** Machines whose project list the user folded. */
+  const folded = signal<Record<string, boolean>>({});
+  /** Machines whose idle "More" group is open. */
+  const moreOpen = signal<Record<string, boolean>>({});
+  const toggleMore = (m: string) => moreOpen.set({ ...moreOpen(), [m]: !moreOpen()[m] });
+  const projectRow = (m: string, p: { name: string; path?: string }) =>
+    ctx(
+      `project-${slug(p.name)}`,
+      { kind: "project", name: p.name, machine: m },
+      <ProjectRow
+        testID={`side-project-${slug(p.name)}`}
+        name={p.name}
+        meta={projectMeta(m, p.name)}
+        selected={sel({ kind: "project", name: p.name, machine: m })}
+        onPress={() => openProject(m, p.name)}
+      />,
+    );
   const agentItem = (name: string, pane: string | null): NavItem => ({ kind: "agent", name, pane, project: currentProject(), machine: machine() });
 
   const inbox: NavItem = { kind: "view", view: "inbox" };
@@ -234,64 +264,98 @@ export function Sidebar(props: SidebarProps) {
           <Each of={store.machines()}>
             {(m) => (
               <View class="flex-col gap-0.5">
-                {ctx(
-                  `machine-${slug(m().name)}`,
-                  { kind: "machine", name: m().name },
+                <View class="mt-1 flex-row items-center">
                   <BaseButton
-                    testID={`side-machine-${slug(m().name)}`}
-                    accessibilityLabel={m().name}
-                    selected={sel({ kind: "machine", name: m().name })}
-                    onPress={() => openMachine(m().name)}
-                    class={`mt-1 h-6 flex-row items-center gap-1.5 px-2 ${V3_RADIUS.row} hover:bg-surface`}
+                    testID={`side-fold-${slug(m().name)}`}
+                    accessibilityLabel={folded()[m().name] ? `Show ${m().name}'s projects` : `Hide ${m().name}'s projects`}
+                    onPress={() => folded.set({ ...folded(), [m().name]: !folded()[m().name] })}
+                    class={`h-6 w-5 items-center justify-center ${V3_RADIUS.row} hover:bg-surface`}
                   >
-                    <Label size="sm" tone="faint" medium>{m().name}</Label>
-                    <If when={stdioTag(m())}>
-                      <Label testID={`side-machine-${slug(m().name)}-tag`} size="sm" tone="faint">{`· ${stdioTag(m())}`}</Label>
-                    </If>
-                    <If when={m().mode !== "full"}>
-                      <Label size="sm" tone="faint">{`· ${m().mode}`}</Label>
-                    </If>
-                    <If when={store.conn().machine === m().name && !store.online()}>
-                      <Label size="sm" tone="faint">· offline</Label>
-                    </If>
-                  </BaseButton>,
-                )}
-                <If when={connected(m().name)}>
-                  <Each of={store.projects()}>
-                    {(p) =>
-                      ctx(
-                        `project-${slug(p().name)}`,
-                        { kind: "project", name: p().name, machine: m().name },
-                        <ProjectRow
-                          testID={`side-project-${slug(p().name)}`}
-                          name={p().name}
-                          meta={projectMeta(m().name, p().name)}
-                          selected={sel({ kind: "project", name: p().name, machine: m().name })}
-                          onPress={() => openProject(m().name, p().name)}
-                        />,
-                      )
-                    }
-                  </Each>
-                </If>
-                <Each of={offlineProjects(m().name)}>
-                  {(p) =>
-                    ctx(
-                      `project-${slug(m().name)}-${slug(p().name)}`,
-                      { kind: "project", name: p().name, machine: m().name },
-                      <View>
-                        <ProjectRow
-                          testID={`side-known-${slug(m().name)}-${slug(p().name)}`}
-                          name={p().name}
-                          meta={p().branch ? `${p().branch} — no agents` : "no agents"}
-                          onPress={() => {
-                            store.connect(m().name, p().name).catch(() => {});
-                            props.open({ kind: "project", name: p().name, machine: m().name });
-                          }}
+                    <Icon name={folded()[m().name] ? "chevron" : "chevron-down"} size={12} tone="faint" />
+                  </BaseButton>
+                  {ctx(
+                    `machine-${slug(m().name)}`,
+                    { kind: "machine", name: m().name },
+                    <BaseButton
+                      testID={`side-machine-${slug(m().name)}`}
+                      accessibilityLabel={m().name}
+                      selected={sel({ kind: "machine", name: m().name })}
+                      onPress={() => openMachine(m().name)}
+                      class={`h-6 flex-1 flex-row items-center gap-1.5 px-1 ${V3_RADIUS.row} hover:bg-surface`}
+                    >
+                      <View
+                        testID={`side-machine-${slug(m().name)}-dot`}
+                        accessibilityLabel={connected(m().name) ? "Online" : store.conn().machine === m().name ? "Offline" : "Not connected"}
+                        class={`h-[7px] w-[7px] rounded-full ${connected(m().name) ? "bg-tone-green" : store.conn().machine === m().name ? "bg-tone-amber" : "bg-faint"}`}
+                      />
+                      <Label size="sm" tone="muted" medium truncate>{m().name}</Label>
+                      <If when={transportTag(m())}>
+                        <View class="rounded-[4px] bg-surface px-1">
+                          <Label testID={`side-machine-${slug(m().name)}-tag`} size="sm" tone="faint">{transportTag(m())!}</Label>
+                        </View>
+                      </If>
+                      <If when={m().mode === "read-only"}>
+                        <Label testID={`side-machine-${slug(m().name)}-mode`} size="sm" tone="faint">read-only</Label>
+                      </If>
+                    </BaseButton>,
+                  )}
+                </View>
+                <If when={!folded()[m().name]}>
+                  <View testID={`side-projects-${slug(m().name)}`} class="flex-col gap-0.5 pl-3">
+                    <If when={connected(m().name)}>
+                      <Each of={groups().active} key={(p) => p.path ?? p.name}>
+                        {(p) => projectRow(m().name, p())}
+                      </Each>
+                      <If when={groups().idle.length > 0}>
+                        <SidebarRow
+                          testID={`side-more-${slug(m().name)}`}
+                          label={`More (${groups().idle.length})`}
+                          leading={<NavIcon icon={moreOpen()[m().name] ? "chevron-down" : "chevron"} />}
+                          onPress={() => toggleMore(m().name)}
                         />
-                      </View>,
-                    )
-                  }
-                </Each>
+                        <If when={moreOpen()[m().name]}>
+                          <View class="flex-col gap-0.5 pl-3">
+                            <Each of={groups().idle} key={(p) => p.path ?? p.name}>
+                              {(p) => projectRow(m().name, p())}
+                            </Each>
+                          </View>
+                        </If>
+                      </If>
+                    </If>
+                    {/* Not connected: the projects seen there before, with no live counts: folded under More. */}
+                    <If when={offlineProjects(m().name).length > 0}>
+                      <SidebarRow
+                        testID={`side-more-${slug(m().name)}`}
+                        label={`Seen before (${offlineProjects(m().name).length})`}
+                        leading={<NavIcon icon={moreOpen()[m().name] ? "chevron-down" : "chevron"} />}
+                        onPress={() => toggleMore(m().name)}
+                      />
+                      <If when={moreOpen()[m().name]}>
+                        <View class="flex-col gap-0.5 pl-3">
+                          <Each of={offlineProjects(m().name)}>
+                          {(p) =>
+                            ctx(
+                              `project-${slug(m().name)}-${slug(p().name)}`,
+                              { kind: "project", name: p().name, machine: m().name },
+                              <View>
+                                <ProjectRow
+                                  testID={`side-known-${slug(m().name)}-${slug(p().name)}`}
+                                  name={p().name}
+                                  meta={p().branch ? `${p().branch} — no agents` : "no agents"}
+                                  onPress={() => {
+                                    store.connect(m().name, p().name).catch(() => {});
+                                    props.open({ kind: "project", name: p().name, machine: m().name });
+                                  }}
+                                />
+                              </View>,
+                            )
+                          }
+                          </Each>
+                        </View>
+                      </If>
+                    </If>
+                  </View>
+                </If>
               </View>
             )}
           </Each>

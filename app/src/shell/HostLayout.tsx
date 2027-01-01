@@ -14,11 +14,12 @@ import type { PaneHostApi } from "../screens/panes";
 import { ConfirmDialog, resolveAgentStatus, StatusIndicator, TEXT_SIZE, v3Status, V3_RADIUS, worstStatus, type ConfirmSpec, type V3Status } from "../ui";
 import type { Nav } from "./nav";
 import { ScreenHost } from "./ScreenHost";
+import { projectHostTabs } from "./status";
 
 /** Test-ID-safe form of a host id (`w1:t1` → `w1-t1`). */
 export const slug = (id: string) => id.replace(/[^A-Za-z0-9_-]/g, "-");
 
-/** The host lists layout_get (or has not said yet): host tabs show. */
+/** The host lists layout_get (or has not said yet) and has tabs: the host-tab section shows (the open project's tabs only). */
 export const hostTabsOn = (store: Store) => store.online() && store.supports("layout_get") && store.tabs().length > 0;
 
 export const READ_ONLY_TIP = "Read-only: layout edits are disabled on this machine";
@@ -72,20 +73,27 @@ function Tip(props: { text: string }) {
   );
 }
 
-/** The host-tab section of the tab strip. */
-export function HostTabs(props: { store: Store; nav: Nav }) {
+/** Opens host tab `t`'s mirror, focused on the host's focused pane. */
+export function openHostTab(store: Store, nav: Nav, t: Tab): void {
+  const ids = tabPanes(store, t.id);
+  const panes = store.panes();
+  const focus = ids.indexOf(store.layouts()[t.id]?.focused_pane ?? "");
+  nav.openHost(t.id, ids.map((id) => paneItem(store, panes.find((p) => p.id === id), id)), Math.max(0, focus));
+}
+
+/**
+ * The host-tab section of the tab strip: the open project's candi tabs only (projectHostTabs),
+ * never other projects' or sessions'. `shown` limits it to the chips that fit (the rest are in
+ * the strip's overflow menu).
+ */
+export function HostTabs(props: { store: Store; nav: Nav; shown?: string[] }) {
   const dialog = signal<ConfirmSpec | null>(null);
   const canEdit = () => props.store.canAct();
-  const tabs = () => props.store.tabs();
-  const many = () => new Set(tabs().map((t) => t.workspace ?? "")).size > 1;
-  const wsLabel = (t: Tab) => props.store.workspaces().find((w) => w.id === t.workspace)?.label ?? t.workspace ?? "";
+  /** The project's tabs (reorder positions count all of them). */
+  const tabs = () => projectHostTabs(props.store);
+  const visible = () => (props.shown ? tabs().filter((t) => props.shown!.includes(t.id)) : tabs());
 
-  const open = (t: Tab) => {
-    const ids = tabPanes(props.store, t.id);
-    const panes = props.store.panes();
-    const focus = ids.indexOf(props.store.layouts()[t.id]?.focused_pane ?? "");
-    props.nav.openHost(t.id, ids.map((id) => paneItem(props.store, panes.find((p) => p.id === id), id)), Math.max(0, focus));
-  };
+  const open = (t: Tab) => openHostTab(props.store, props.nav, t);
   const rename = (t: Tab) => {
     if (!canEdit()) return;
     dialog.set({
@@ -111,7 +119,7 @@ export function HostTabs(props: { store: Store; nav: Nav }) {
 
   return (
     <View testID="host-tabs" class="flex-row items-center gap-1" tooltip={canEdit() ? undefined : <Tip text={READ_ONLY_TIP} />}>
-      <Each of={tabs()} key={(t) => t.id}>
+      <Each of={visible()} key={(t) => t.id}>
         {(t) => (
           <View
             testID={`htab-drop-${slug(t().id)}`}
@@ -131,11 +139,11 @@ export function HostTabs(props: { store: Store; nav: Nav }) {
                   testID={`htab-${slug(t().id)}`}
                   selected={props.nav.activeHost() === t().id}
                   onPress={() => open(t())}
-                  accessibilityLabel={`Host tab ${many() ? `${wsLabel(t())} › ` : ""}${tabLabel(t())}`}
+                  accessibilityLabel={`Host tab ${tabLabel(t())}`}
                   class={`group h-7 max-w-[220px] flex-row items-center gap-2 px-2.5 ${V3_RADIUS.row} ${props.nav.activeHost() === t().id ? "bg-raised" : "hover:bg-surface"}`}
                 >
                   <Text class={`font-sans text-[13px] leading-[18px] line-clamp-1 ${props.nav.activeHost() === t().id ? "font-medium text-strong" : "text-muted-foreground"}`}>
-                    {many() ? `${wsLabel(t())} · ${tabLabel(t())}` : tabLabel(t())}
+                    {tabLabel(t())}
                   </Text>
                   <If when={tabState(props.store, t().id) !== "idle"}>
                     <StatusIndicator testID={`htab-status-${slug(t().id)}`} status={tabState(props.store, t().id)} showIdle={false} />

@@ -456,6 +456,10 @@ test("desktop sidebar: 288 wide, branch · count on every project, offline machi
   expect(app.shows("id:side-known-mac-mini-app")).toBe(false);
   // Connect mac-mini: devbox is now offline and lists the projects seen on it, dimmed, "no agents".
   await app.press("id:side-machine-mac-mini");
+  // Folded under "Seen before (2)" so a busy host does not flood the sidebar.
+  await app.waitFor("id:side-more-devbox");
+  expect(app.texts("id:side-more-devbox").join(" ")).toContain("Seen before (2)");
+  await app.press("id:side-more-devbox");
   await app.waitFor("id:side-known-devbox-app");
   expect(app.texts("id:side-known-devbox-app").join(" ")).toContain("no agents");
   expect(app.texts("id:side-known-devbox-api").join(" ")).toContain("no agents");
