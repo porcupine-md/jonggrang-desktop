@@ -15,6 +15,8 @@ import {
   type ConfirmSpec,
   errorText,
   HarnessIcon,
+  Icon,
+  IconButton,
   Label,
   Menu,
   type MenuEntry,
@@ -34,8 +36,16 @@ export interface AgentViewProps {
   shell: PaneHostApi;
   item: NavItem;
   c: PaneController;
-  /** Inside the v4 workspace's Terminal tab: the workspace draws the composer and the prompt bar. */
+  /** Inside the v4 workspace's Terminal tab: the workspace draws the composer and the prompt bar;
+   * the bar above the terminal is the v5 frame bar (program, pane · size · cwd, copy / search / pop out). */
   framed?: boolean;
+  /** In a workspace split: the terminal alone, no bar (the split panel has its own header). */
+  bare?: boolean;
+}
+
+/** The framed bar's muted part: `pane id · cols×rows · cwd`, each when known. */
+export function frameMeta(pane: string | null | undefined, size: { cols: number; rows: number } | null, cwd: string | null | undefined): string {
+  return [pane, size && size.cols > 0 && size.rows > 0 ? `${size.cols}×${size.rows}` : null, cwd ? tildePath(cwd) : null].filter(Boolean).join(" · ");
 }
 
 export function AgentView(props: AgentViewProps) {
@@ -121,67 +131,123 @@ export function AgentView(props: AgentViewProps) {
       if (p) void Clipboard.writeText(p.id);
     }
   };
+  /** The framed bar: the pane's program (its foreground process, else what reports its status, else the harness). */
+  const program = () => {
+    const p = c.pane();
+    return p?.process?.name || p?.program_status?.app || c.agent()?.kind || (c.isAgent() ? "agent" : "shell");
+  };
+  /** The host grid while streaming (the VtScreen follows the host pane's size). */
+  const hostSize = () => {
+    if (c.feed.mode() !== "stream") return null;
+    c.feed.revision();
+    const vt = c.feed.screen();
+    return { cols: vt.cols, rows: vt.rows };
+  };
+  const copied = signal(false);
+  const copyScreen = () => {
+    void Clipboard.writeText(c.text()).then(() => {
+      copied.set(true);
+      setTimeout(() => copied.set(false), 1200);
+    });
+  };
+  /** Find in the pane's text: the query and how many lines hold it. */
+  const finding = signal(false);
+  const query = signal("");
+  const matches = () => {
+    const q = query().trim().toLowerCase();
+    return q ? c.text().split("\n").filter((l) => l.toLowerCase().includes(q)).length : 0;
+  };
+  const popOut = () => {
+    const p = c.pane();
+    if (p) props.shell.open(paneItem(p, item), "tab");
+  };
   const asking = () => !props.framed && !!c.confirm() && props.store.canAct();
   const status = () => v3Status(c.status());
 
   return (
     <View testID="agent-view" class="flex-1 flex-col bg-surface">
-      {/* One 28 pt line: identity, muted task · cwd, inline confirm, icon buttons. */}
-      <View
-        testID="agent-header"
-        tooltip={props.shell.paneId ? <HeaderTip text={`${c.label()} · pane ${props.shell.paneId}`} /> : undefined}
-        class="h-7 flex-row items-center gap-2 border-b border-hairline bg-surface pl-3 pr-1.5">
-        <If when={c.agent()?.kind}>
-          <HarnessIcon testID="agent-harness" harness={c.agent()!.kind!} />
-        </If>
-        <Label testID="agent-name" tone="strong" medium>{c.label()}</Label>
-        <If when={!asking()}>
-          <BaseButton
-            testID="agent-task"
-            accessibilityLabel={c.task() ? `Task ${c.task()!.id}` : sub()}
-            onPress={() => props.shell.inspect(item)}
-            class="shrink flex-row items-center rounded-[4px] px-1 hover:bg-raised"
-          >
-            <Label testID="agent-sub" tone="muted" truncate>{sub()}</Label>
-          </BaseButton>
-          <If when={c.approvable()}>
-            <Pill testID="agent-approval" label="Approval" tone="blue" />
-          </If>
-          <If when={status() !== "idle" && status() !== "needs-you"}>
-            <StatusIndicator testID="agent-status" status={status()} showIdle={false} />
-          </If>
-        </If>
-        <If when={asking()}>
-          <View testID="callout" class="flex-1 flex-row items-center gap-2">
-            <Pill label="Needs you" tone="amber" />
-            <Label testID="callout-text" class="flex-1" tone="text" truncate>{c.question() ?? ""}</Label>
-            <ActionButton testID="callout-yes" label="Yes" kind="attention" size="sm" onPress={() => c.answer(true)} />
-            <ActionButton testID="callout-no" label="No" kind="neutral" size="sm" onPress={() => c.answer(false)} />
-          </View>
-        </If>
-        <If when={!asking()}>
-          <View class="flex-1" />
-        </If>
-        <View testID="agent-tools" class="flex-row items-center gap-0.5">
-          <If when={splitTargets().length > 0}>
-            <Menu
-              testID="split-menu"
-              trigger={<HeaderButton testID="action-split" icon="split" label="Split right with…" />}
-              items={splitTargets()}
-              onSelect={(id) => {
-                const p = props.store.panes().find((x) => x.id === id);
-                if (p) props.shell.open(paneItem(p, item), "split");
-              }}
+      {/* v5 frame bar (30 pt): terminal icon, program, `pane · cols×rows · cwd`, copy / search / pop out. */}
+      <If when={props.framed && !props.bare}>
+        <View testID="frame-bar" class="h-[30px] flex-row items-center gap-2 border-b border-hairline bg-surface pl-3 pr-1.5">
+          <Icon name="square-terminal" size={14} tone="muted" />
+          <Text testID="frame-program" class="font-sans text-[12px] leading-[16px] font-medium text-foreground">{program()}</Text>
+          <Text testID="frame-meta" class="flex-1 font-mono text-[11.5px] leading-[15px] text-faint line-clamp-1">{frameMeta(c.pane()?.id, hostSize(), c.pane()?.cwd)}</Text>
+          <If when={finding()}>
+            <Input
+              testID="frame-find"
+              class="w-[140px] rounded-sm bg-raised px-1.5 font-mono text-[11.5px] leading-[15px] text-foreground"
+              placeholder="Find in pane"
+              value={query()}
+              onChange={(e) => query.set(e.value)}
             />
+            <Text testID="frame-find-count" class="font-sans text-[11px] leading-[14px] text-faint">{query().trim() ? `${matches()} ${matches() === 1 ? "line" : "lines"}` : ""}</Text>
           </If>
-          <If when={canAct()}>
-            <HeaderButton testID="action-zoom" icon="zoom" label="Zoom pane on host" onPress={c.zoom} />
+          <If when={copied()}>
+            <Text testID="frame-copied" class="font-sans text-[11px] leading-[14px] text-faint">Copied</Text>
           </If>
-          <If when={more().length > 0}>
-            <Menu testID="agent-menu" trigger={<HeaderButton testID="action-more" icon="more" label="More" />} items={more()} onSelect={onMenu} />
-          </If>
+          <IconButton testID="frame-copy" icon="copy" label="Copy the screen" size="sm" tone="muted" disabled={!c.pane()} onPress={copyScreen} />
+          <IconButton testID="frame-search" icon="search" label="Find in pane" size="sm" tone="muted" selected={finding()} disabled={!c.pane()} onPress={() => (finding.set(!finding()), query.set(""))} />
+          <IconButton testID="frame-popout" icon="external-link" label="Open the pane in its own tab" size="sm" tone="muted" disabled={!c.pane()} onPress={popOut} />
         </View>
-      </View>
+      </If>
+      {/* One 28 pt line: identity, muted task · cwd, inline confirm, icon buttons. */}
+      <If when={!props.framed}>
+        <View
+          testID="agent-header"
+          tooltip={props.shell.paneId ? <HeaderTip text={`${c.label()} · pane ${props.shell.paneId}`} /> : undefined}
+          class="h-7 flex-row items-center gap-2 border-b border-hairline bg-surface pl-3 pr-1.5">
+          <If when={c.agent()?.kind}>
+            <HarnessIcon testID="agent-harness" harness={c.agent()!.kind!} />
+          </If>
+          <Label testID="agent-name" tone="strong" medium>{c.label()}</Label>
+          <If when={!asking()}>
+            <BaseButton
+              testID="agent-task"
+              accessibilityLabel={c.task() ? `Task ${c.task()!.id}` : sub()}
+              onPress={() => props.shell.inspect(item)}
+              class="shrink flex-row items-center rounded-[4px] px-1 hover:bg-raised"
+            >
+              <Label testID="agent-sub" tone="muted" truncate>{sub()}</Label>
+            </BaseButton>
+            <If when={c.approvable()}>
+              <Pill testID="agent-approval" label="Approval" tone="blue" />
+            </If>
+            <If when={status() !== "idle" && status() !== "needs-you"}>
+              <StatusIndicator testID="agent-status" status={status()} showIdle={false} />
+            </If>
+          </If>
+          <If when={asking()}>
+            <View testID="callout" class="flex-1 flex-row items-center gap-2">
+              <Pill label="Needs you" tone="amber" />
+              <Label testID="callout-text" class="flex-1" tone="text" truncate>{c.question() ?? ""}</Label>
+              <ActionButton testID="callout-yes" label="Yes" kind="attention" size="sm" onPress={() => c.answer(true)} />
+              <ActionButton testID="callout-no" label="No" kind="neutral" size="sm" onPress={() => c.answer(false)} />
+            </View>
+          </If>
+          <If when={!asking()}>
+            <View class="flex-1" />
+          </If>
+          <View testID="agent-tools" class="flex-row items-center gap-0.5">
+            <If when={splitTargets().length > 0}>
+              <Menu
+                testID="split-menu"
+                trigger={<HeaderButton testID="action-split" icon="split" label="Split right with…" />}
+                items={splitTargets()}
+                onSelect={(id) => {
+                  const p = props.store.panes().find((x) => x.id === id);
+                  if (p) props.shell.open(paneItem(p, item), "split");
+                }}
+              />
+            </If>
+            <If when={canAct()}>
+              <HeaderButton testID="action-zoom" icon="zoom" label="Zoom pane on host" onPress={c.zoom} />
+            </If>
+            <If when={more().length > 0}>
+              <Menu testID="agent-menu" trigger={<HeaderButton testID="action-more" icon="more" label="More" />} items={more()} onSelect={onMenu} />
+            </If>
+          </View>
+        </View>
+      </If>
 
       <If when={!collapsed()}>
         <If

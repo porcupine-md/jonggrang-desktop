@@ -6,7 +6,7 @@
 import { type KeyEvent, signal, Text, View } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { InputOption, LeaseRequest, NeedsInput } from "../../store";
-import { ActionButton, Icon, Label } from "../../ui";
+import { ActionButton, HarnessIcon, Icon, Label } from "../../ui";
 
 /** An option as a button: short label, key hint, role. */
 export interface AnswerButton {
@@ -183,18 +183,35 @@ export function PromptBar(props: { needs: NeedsInput; onAnswer: (key: string) =>
 export interface LeaseRequestCardProps {
   req: LeaseRequest;
   canAct: boolean;
+  /** The asking agent's harness (claude, pi …): its avatar; none when unknown. */
+  harness?: string | null;
+  /** Now (epoch ms), for the request's age on the right ("2m"). */
+  now?: number;
   onRelease: (commit: boolean) => void;
   onKeep: () => void;
 }
 
-/** `<from> asks for <glob>`: the reason, Release / Release + commit / Keep. */
+/** A short age: "12s", "2m", "3h", "2d"; "" when `at` is unknown. */
+export function shortAge(at: number | null | undefined, now: number): string {
+  if (!at) return "";
+  const s = Math.max(0, Math.round((now - at) / 1000));
+  return s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s / 60)}m` : s < 86400 ? `${Math.floor(s / 3600)}h` : `${Math.floor(s / 86400)}d`;
+}
+
+/** `<avatar> <from> asks for … <age>`, the glob, the reason, Release / Release + commit / Keep. */
 export function LeaseRequestCard(props: LeaseRequestCardProps) {
   const r = () => props.req;
   return (
     <View testID="lease-request" class="gap-1.5 rounded-lg bg-surface px-3 py-2.5">
       <View class="flex-row items-center gap-1.5">
+        <If when={props.harness}>
+          <HarnessIcon testID="lease-request-harness" harness={props.harness!} name={r().from} size={16} />
+        </If>
         <Label size="sm" tone="strong" medium>{r().from}</Label>
-        <Label size="sm" tone="muted">asks for</Label>
+        <Label class="flex-1" size="sm" tone="muted">asks for</Label>
+        <If when={shortAge(r().at, props.now ?? Date.now())}>
+          <Label testID="lease-request-age" size="sm" tone="faint">{shortAge(r().at, props.now ?? Date.now())}</Label>
+        </If>
       </View>
       <Text class="font-mono text-[12.5px] leading-[17px] text-strong">{r().glob}</Text>
       <If when={r().reason}>

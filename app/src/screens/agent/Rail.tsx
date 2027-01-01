@@ -1,13 +1,16 @@
-// The workspace's right rail, 320 wide (v4-SPEC §3.1): TASK (title, goal,
-// deps, lane, the acceptance gate), CHECKS (Leases → Gate → Review → Commit;
-// a failed gate offers "Send failure to agent" and "Log"), CHANGED FILES (from
-// the task's diff), LEASE REQUESTS and LEASES. Sections without data are not
-// drawn. Lease requests have no operator call (API gap 35): Release asks the
-// holding agent to release it; Keep dismisses the request here.
-import { effect, signal, Text, untracked, View } from "nsh";
-import { Scroll } from "nsh";
+// The workspace's right rail, 320 wide (v4-SPEC §3.1, v5-GAPS §1.6): TASK
+// (title, goal, deps with ✓ once done, lane, since the claim, the acceptance
+// gate), CHECKS (the ui CheckStrip: Leases › Gate › Review › Commit with
+// "last run"; a failed gate summarises the fail count and offers "Send failure
+// to agent" and "Log"), CHANGED FILES (from the task's diff), LEASE REQUESTS
+// and LEASES. A task-less agent shows AGENT (role, harness, model, pane, cwd)
+// and RECENT TASKS (the last 3 it finished) instead. Sections without data are
+// not drawn. Lease requests have no operator call (API gap 35): Release asks
+// the holding agent to release it; Keep dismisses the request here.
+import { cleanup, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import type { LeaseRequest, Store, TaskDetail, TaskSummary } from "../../store";
-import { ActionButton, errorText, Label } from "../../ui";
+import { ActionButton, type CheckState, CheckStrip, checkSteps, errorText, Icon, Label } from "../../ui";
+import { tildePath } from "../panes/model";
 import { LeaseRequestCard } from "./ApprovalCard";
 import { type ChangedFile, changedFiles } from "./model";
 
@@ -20,19 +23,35 @@ export interface RailProps {
 }
 
 type Check = "ok" | "failed" | "pending" | "none";
-const CHECK_MARK: Record<Check, { glyph: string; tone: string }> = {
-  ok: { glyph: "✓", tone: "text-tone-green" },
-  failed: { glyph: "✖", tone: "text-tone-red" },
-  pending: { glyph: "◌", tone: "text-tone-amber" },
-  none: { glyph: "◌", tone: "text-faint" },
-};
 
-/** The check strip of a task status. */
+/** The check strip of a task status ("pending": a review in progress, drawn as the blue spinner). */
 export function checksOf(status: string | null | undefined, hasLeases: boolean): Record<"Leases" | "Gate" | "Review" | "Commit", Check> {
   const s = status ?? "";
   const gate: Check = s === "review" ? "failed" : s === "approval" || s === "done" ? "ok" : "none";
   const review: Check = s === "approval" ? "pending" : s === "done" ? "ok" : "none";
   return { Leases: hasLeases || s === "done" ? "ok" : "none", Gate: gate, Review: review, Commit: s === "done" ? "ok" : "none" };
+}
+
+/** The rail's checks as CheckStrip states: a pending review runs (blue spinner); nothing yet is pending. */
+export const STRIP_STATE: Record<Check, CheckState> = { ok: "ok", failed: "failed", pending: "running", none: "pending" };
+
+/** 24 h clock time of `ms` ("10:42"); a date ("Dec 31 10:42") when it is not today. */
+export function railClock(ms: number, now = Date.now()): string {
+  const d = new Date(ms);
+  const p = (n: number) => String(n).padStart(2, "0");
+  const t = `${p(d.getHours())}:${p(d.getMinutes())}`;
+  if (new Date(now).toDateString() === d.toDateString()) return t;
+  return `${d.toLocaleString("en-US", { month: "short" })} ${d.getDate()} ${t}`;
+}
+
+/** The failed-gate line: "Gate failed: 6 tests failed" when the log counts failures, else its last fail line. */
+export function gateFailSummary(log: string | null | undefined): string {
+  const lines = (log ?? "").split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const m = /(\d+)\s+(?:tests?\s+)?fail(?:ed|ing|ures?)\b/i.exec(lines[i]);
+    if (m && Number(m[1]) > 0) return `Gate failed: ${m[1]} ${m[1] === "1" ? "test" : "tests"} failed`;
+  }
+  return lines.filter((l) => /fail|error/i.test(l)).slice(-1)[0]?.trim() || "Gate failed";
 }
 
 const Section = (props: { title: string; right?: string; testID?: string; children: any }) => (
@@ -47,11 +66,22 @@ const Section = (props: { title: string; right?: string; testID?: string; childr
   </View>
 );
 
+/** A label over a value: the TASK trio (Deps · Lane · Since) and the AGENT rows. */
+const Field = (props: { label: string; testID?: string; children: any }) => (
+  <View class="gap-0.5">
+    <Label size="sm" tone="faint">{props.label}</Label>
+    <View testID={props.testID} class="flex-row flex-wrap items-center gap-1">{props.children}</View>
+  </View>
+);
+
 export function Rail(props: RailProps) {
   const s = props.store;
   const files = signal<ChangedFile[]>([]);
   const gateTail = signal<string | null>(null);
   const sendState = signal<string | null>(null);
+  const now = signal(Date.now());
+  const clock = setInterval(() => now.set(Date.now()), 15000);
+  cleanup(() => clearInterval(clock));
 
   const detail = (): TaskDetail | null => {
     const d = s.taskDetail();
@@ -80,7 +110,54 @@ export function Rail(props: RailProps) {
   const leases = () => (s.board()?.leases ?? []).filter((l) => (props.task && l.task === props.task.id) || (!l.task && l.holder === props.agent));
   const requests = () => s.leaseRequests().filter((r) => (props.task && r.task === props.task.id) || leases().some((l) => l.glob === r.glob));
   const checks = () => checksOf(props.task?.status, leases().length > 0);
-  const failLine = () => (gateTail() ?? "").split("\n").filter((l) => /fail|error/i.test(l)).slice(-1)[0] ?? "Gate failed";
+  const steps = () => {
+    const c = checks();
+    return checkSteps({ leases: STRIP_STATE[c.Leases], gate: STRIP_STATE[c.Gate], review: STRIP_STATE[c.Review], commit: STRIP_STATE[c.Commit] });
+  };
+  const meta = () => (props.task ? s.taskMeta(props.task.id) : null);
+  /** The gate event time: when the gate last passed (the ledger's done / approval event). */
+  const lastRun = () => {
+    const at = meta()?.doneAt;
+    return at ? railClock(at, now()) : undefined;
+  };
+  const since = () => {
+    const at = meta()?.claimedAt;
+    return at ? railClock(at, now()) : null;
+  };
+  const depDone = (id: string) => s.tasks().some((t) => t.id === id && t.status === "done");
+
+  // A task-less agent: who it is and what it finished last.
+  const view = () => s.agentView(props.agent);
+  const summary = () => s.agents().find((a) => a.name === props.agent || a.id === props.agent) as
+    | (Record<string, unknown> & { id: string; role?: string | null; kind?: string | null })
+    | undefined;
+  const pane = () => {
+    const id = view()?.pane ?? (summary()?.pane as string | null | undefined) ?? null;
+    return id ? (s.panes().find((p) => p.id === id) ?? null) : null;
+  };
+  const agentRows = (): [string, string, boolean][] => {
+    const a = summary();
+    const rows: [string, string, boolean][] = [];
+    const role = view()?.role ?? a?.role;
+    if (role) rows.push(["Role", String(role), false]);
+    const harness = view()?.harness || (a?.harness as string | undefined) || a?.kind;
+    if (harness) rows.push(["Harness", String(harness), false]);
+    if (typeof a?.model === "string" && a.model) rows.push(["Model", a.model, false]);
+    const paneId = view()?.pane ?? pane()?.id;
+    if (paneId) rows.push(["Pane", paneId, true]);
+    const cwd = pane()?.cwd;
+    if (cwd) rows.push(["Cwd", tildePath(cwd), true]);
+    return rows;
+  };
+  const recent = () => {
+    const mine = new Set([props.agent, summary()?.id].filter(Boolean) as string[]);
+    return s
+      .tasks()
+      .filter((t) => t.status === "done" && !!t.assignee && mine.has(t.assignee))
+      .map((t) => ({ t, m: s.taskMeta(t.id) }))
+      .sort((a, b) => (b.m.doneAt ?? 0) - (a.m.doneAt ?? 0))
+      .slice(0, 3);
+  };
 
   const sendFailure = async () => {
     sendState.set(null);
@@ -100,15 +177,51 @@ export function Rail(props: RailProps) {
       sendState.set(errorText(e));
     }
   };
+  const harnessOf = (name: string) => {
+    const v = s.agentView(name);
+    if (v?.harness) return v.harness;
+    const a = s.agents().find((x) => x.name === name || x.id === name);
+    return (a?.kind as string | null | undefined) ?? null;
+  };
 
   return (
     <Scroll testID="agent-rail" class="w-[320px] border-l border-hairline bg-background" contentClass="pb-6">
       <If
         when={props.task}
         else={
-          <Section title="TASK">
-            <Label size="sm" tone="muted">{`${props.agent} has no task.`}</Label>
-          </Section>
+          <View>
+            <Section testID="rail-agent" title="AGENT">
+              <Label testID="rail-no-task" size="sm" tone="muted">{`${props.agent} has no task.`}</Label>
+              <Each of={agentRows()}>
+                {(r) => (
+                  <View testID={`rail-agent-${r()[0].toLowerCase()}`} class="flex-row items-center gap-3">
+                    <Label class="w-[64px]" size="sm" tone="faint">{r()[0]}</Label>
+                    <If when={r()[2]} else={<Label class="flex-1" size="sm" tone="text" truncate>{r()[1]}</Label>}>
+                      <Text class="flex-1 font-mono text-[12.5px] leading-[17px] text-foreground line-clamp-1">{r()[1]}</Text>
+                    </If>
+                  </View>
+                )}
+              </Each>
+            </Section>
+            <If when={recent().length > 0}>
+              <Section testID="rail-recent" title="RECENT TASKS">
+                <Each of={recent()}>
+                  {(r) => (
+                    <View testID="rail-recent-task" class="flex-row items-center gap-2" onPress={() => props.openTask(r().t.id)}>
+                      <Icon name="circle-check" size={14} tone="green" />
+                      <View class="flex-1 gap-0.5">
+                        <Label size="sm" tone="text" truncate>{r().t.title}</Label>
+                        <Text class="font-mono text-[11px] leading-[14px] text-faint line-clamp-1">{[r().t.id, r().m.commit].filter(Boolean).join(" · ")}</Text>
+                      </View>
+                      <If when={r().m.doneAt}>
+                        <Label size="sm" tone="faint">{railClock(r().m.doneAt ?? 0, now())}</Label>
+                      </If>
+                    </View>
+                  )}
+                </Each>
+              </Section>
+            </If>
+          </View>
         }>
         <Section testID="rail-task" title="TASK" right={props.task?.id}>
           <Label testID="rail-task-title" size="lg" tone="strong">{props.task?.title ?? ""}</Label>
@@ -117,21 +230,32 @@ export function Rail(props: RailProps) {
           </If>
           <View class="flex-row gap-6">
             <If when={(props.task?.deps ?? []).length > 0}>
-              <View class="gap-0.5">
-                <Label size="sm" tone="faint">Deps</Label>
-                <Label size="sm" tone="text">{(props.task?.deps ?? []).join(", ")}</Label>
-              </View>
+              <Field label="Deps" testID="rail-deps">
+                <Each of={props.task?.deps ?? []}>
+                  {(d, i) => (
+                    <View testID={`rail-dep-${d()}`} class="flex-row items-center gap-0.5">
+                      <Label size="sm" tone="text">{d()}</Label>
+                      <If when={depDone(d())}>
+                        <Icon testID={`rail-dep-${d()}-done`} name="check" size={12} tone="green" label="done" />
+                      </If>
+                      <If when={i() < (props.task?.deps ?? []).length - 1}>
+                        <Label size="sm" tone="text">,</Label>
+                      </If>
+                    </View>
+                  )}
+                </Each>
+              </Field>
             </If>
             <If when={typeof props.task?.lane === "string"}>
-              <View class="gap-0.5">
-                <Label size="sm" tone="faint">Lane</Label>
+              <Field label="Lane">
                 <Label size="sm" tone="text">{String(props.task?.lane ?? "")}</Label>
-              </View>
+              </Field>
             </If>
-            <View class="gap-0.5">
-              <Label size="sm" tone="faint">Status</Label>
-              <Label size="sm" tone="text">{props.task?.status ?? ""}</Label>
-            </View>
+            <If when={since()}>
+              <Field label="Since" testID="rail-since">
+                <Label size="sm" tone="text">{since() ?? ""}</Label>
+              </Field>
+            </If>
           </View>
           <If when={detail()?.accept}>
             <View testID="rail-gate" class="gap-1 rounded-md bg-surface px-3 py-2">
@@ -142,25 +266,13 @@ export function Rail(props: RailProps) {
         </Section>
 
         <Section testID="rail-checks" title="CHECKS">
-          <View class="flex-row flex-wrap items-center gap-1.5">
-            <Each of={Object.entries(checks())}>
-              {(c, i) => (
-                <View class="flex-row items-center gap-1">
-                  <If when={i() > 0}>
-                    <Text class="text-[11px] leading-[14px] text-faint">›</Text>
-                  </If>
-                  <Text class={`text-[12px] leading-[16px] ${CHECK_MARK[c()[1]].tone}`}>{CHECK_MARK[c()[1]].glyph}</Text>
-                  <Label testID={`rail-check-${c()[0].toLowerCase()}`} size="sm" tone={c()[1] === "none" ? "faint" : "text"}>{c()[0]}</Label>
-                </View>
-              )}
-            </Each>
-          </View>
+          <CheckStrip testID="rail-check" steps={steps()} lastRun={lastRun()} />
           <If when={checks().Gate === "failed"}>
             <View testID="rail-gate-failed" class="gap-1.5 rounded-md bg-tone-red-bg px-3 py-2">
-              <Label size="sm" tone="red" truncate>{failLine()}</Label>
+              <Label testID="rail-gate-summary" size="sm" tone="red" truncate>{gateFailSummary(gateTail())}</Label>
               <View class="flex-row items-center gap-1">
                 <If when={s.canAct()}>
-                  <ActionButton testID="rail-send-failure" label="Send failure to agent" kind="ghost" size="sm" onPress={() => void sendFailure()} />
+                  <ActionButton testID="rail-send-failure" label="Send failure to agent" icon="send" kind="ghost" size="sm" onPress={() => void sendFailure()} />
                 </If>
                 <ActionButton testID="rail-gate-log" label="Log" kind="ghost" size="sm" onPress={() => props.task && props.openTask(props.task.id, { tab: "gate" })} />
                 <If when={sendState()}>
@@ -194,6 +306,8 @@ export function Rail(props: RailProps) {
               <LeaseRequestCard
                 req={r()}
                 canAct={s.canAct()}
+                harness={harnessOf(r().from)}
+                now={now()}
                 onRelease={(commit) => void release(r(), commit)}
                 onKeep={() => s.setLeaseRequests(s.leaseRequests().filter((x) => x.id !== r().id))}
               />

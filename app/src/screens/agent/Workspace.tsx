@@ -275,14 +275,17 @@ export function AgentPanel(props: PanelProps) {
           <If
             when={tab() === "conversation"}
             else={
-              <View testID="workspace-terminal" class="flex-1 flex-col gap-3 p-4">
-                <View class="flex-1 overflow-hidden rounded-lg border border-hairline">
-                  <AgentView store={s} shell={Object.assign({}, props.shell as object, { paneFocused: () => props.focused }) as never} item={props.item} c={c} framed />
+              <View testID="workspace-terminal" class={`flex-1 flex-col ${props.split ? "gap-2 pb-2" : "gap-3 p-4"}`}>
+                {/* A split panel is the frame already: its terminal is unframed, with no bar (v5 §3). */}
+                <View testID="workspace-terminal-frame" class={`flex-1 overflow-hidden ${props.split ? "" : "rounded-lg border border-hairline"}`}>
+                  <AgentView store={s} shell={Object.assign({}, props.shell as object, { paneFocused: () => props.focused }) as never} item={props.item} c={c} framed bare={props.split} />
                 </View>
-                <If when={needs()}>
-                  <PromptBar needs={needs()!} onAnswer={answer} />
-                </If>
-                {composer(true)}
+                <View class={`gap-3 ${props.split ? "px-2" : ""}`}>
+                  <If when={needs()}>
+                    <PromptBar needs={needs()!} onAnswer={answer} />
+                  </If>
+                  {composer(true)}
+                </View>
               </View>
             }>
             <TranscriptList items={s.transcript(name())} density={density()} agent={name()} onDiff={(f) => task() && openTask(task()!.id, { tab: "changes", file: f })} onOpenTerminal={() => setTab("terminal")} />

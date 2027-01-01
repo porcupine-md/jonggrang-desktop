@@ -41,6 +41,31 @@ const hooks: Record<string, () => void> = {
   "pick-worker-3": () => agent.set("worker-3"),
   "pick-worker-4": () => agent.set("worker-4"),
   "pick-lead": () => agent.set("lead"),
+  "pick-worker-5": () => agent.set("worker-5"),
+  "pick-worker-6": () => agent.set("worker-6"),
+  "pick-worker-7": () => agent.set("worker-7"),
+  // Claim / finish times and commits, as task_ledger gives them (rail.test.tsx).
+  "hook-ledger": () => {
+    const at = (h: number, m: number) => Math.floor(new Date(new Date().setHours(h, m, 0, 0)).getTime() / 1000);
+    store.taskLedger.set({
+      ...store.taskLedger(),
+      "login-form": { task: "login-form", claimed_at: at(0, 42), claimed_by: "a2" },
+      "api-auth": { task: "api-auth", claimed_at: at(0, 10), done_at: at(0, 58) },
+      theme: { task: "theme", claimed_at: at(0, 5), done_at: at(0, 30), commit: "a41c9e2" },
+    });
+  },
+  "hook-dep-done": () => backend.setTaskStatus("api-routes", "done"),
+  // A cwd on every pane (the v4 fixtures have none).
+  "hook-cwd": () => {
+    for (const p of (backend as unknown as { data: { panes: { cwd?: string | null }[] } }).data.panes) p.cwd = "/home/me/code/app";
+    store.panes.set(store.panes().map((p) => ({ ...p, cwd: "/home/me/code/app" })));
+  },
+  // A done task assigned by agent id (a1 = lead): the lead stays task-less, the task is recent.
+  "hook-lead-done": () => {
+    const t = (backend as unknown as { data: { board: { tasks: { id: string; assignee?: string | null }[] } } }).data.board.tasks.find((x) => x.id === "theme");
+    if (t) t.assignee = "a1";
+    backend.setTaskStatus("theme", "done");
+  },
   // A pane whose output the parser cannot structure.
   "hook-link": () =>
     backend.setPaneText("w1:p1", '❯ [Link: 1 message(s) received]\n\n  From "jonggrang":\n  worker-1 left\n\n● Nothing needs doing.\n\n✻ Worked for 1s · done 12:00 PM\n'),
