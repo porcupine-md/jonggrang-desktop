@@ -20,6 +20,9 @@ export const ERROR_CODES = [
   "not_found",
   "rate_limited",
   "failed",
+  // 0.53 structured codes (data.code) with no finer code of their own.
+  "not_running",
+  "conflict",
 ] as const;
 
 export type ErrorCode = (typeof ERROR_CODES)[number] | "unsupported";
@@ -41,6 +44,8 @@ export const ERROR_LABEL: Record<ErrorCode, string> = {
   not_found: "Not found",
   rate_limited: "Too many requests",
   failed: "Failed",
+  not_running: "The team isn't running",
+  conflict: "Not possible right now",
 };
 
 export const isErrorCode = (s: string): s is ErrorCode => s === "unsupported" || (ERROR_CODES as readonly string[]).includes(s);
@@ -87,9 +92,10 @@ const TEAM_DOWN_RE =
   /candi is not running|is not running in a candi session|has no pane \(gone or not started\)|no socket at sessions\//i;
 
 /** Whether `e` says the team (its candi session) is not running: the Stop on a stale session
- * ("candi is not running"), a project whose session is gone, an agent without a pane. */
+ * ("candi is not running"), a project whose session is gone, an agent without a pane, or the
+ * 0.53 code `not_running`. */
 export function isTeamNotRunning(e: unknown): boolean {
-  return TEAM_DOWN_RE.test(rawText(e));
+  return TEAM_DOWN_RE.test(rawText(e)) || parseError(e).code === "not_running";
 }
 
 /**

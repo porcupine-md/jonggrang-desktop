@@ -311,7 +311,8 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     its emptiness check, so a lone Enter ("\r"), space or tab written with
     encoding utf8 fails "[bad_argument] pane_write: missing required
     argument `data`" (found by e2e-real flow 15: `echo hi` typed, Return
-    refused). OPEN. The app sends every write base64 (jonggrang-native
-    pane_write → Remote::pane_write_bytes); bridge Remote::pane_write
-    (utf8) still has the bug for its other callers. Closing it: write()
+    refused). OPEN. Worked around: the bridge sends every write base64
+    (Remote::pane_write and pane_write_bytes; tests/sdk053.rs checks a lone
+    "\r" and whitespace-only writes against a fake that refuses them in
+    utf8), so the app never sends utf8. Closing it: write()
     takes the raw string (opt_str + is_empty check, no trim).

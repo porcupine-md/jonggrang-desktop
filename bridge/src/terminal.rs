@@ -132,6 +132,10 @@ impl Remote {
     /// terminal emits it (`\r` is Enter, `\u{3}` ctrl+c, escape sequences as
     /// is). Longer text goes in several calls of at most
     /// [`PANE_WRITE_MAX`] bytes, split on character boundaries.
+    ///
+    /// Sent base64, never utf8: jg-mcp 0.53 trims utf8 `data` before its
+    /// emptiness check, so a lone `\r`, space or tab was refused "missing
+    /// required argument `data`" (API_GAPS #51).
     pub async fn pane_write(&self, pane: &str, data: &str) -> Result<()> {
         let mut rest = data;
         while !rest.is_empty() {
@@ -140,7 +144,7 @@ impl Remote {
                 cut -= 1;
             }
             let (chunk, tail) = rest.split_at(cut);
-            self.run(PaneWriteArgs::new(chunk, pane).encoding(WriteEncoding::Utf8)).await?;
+            self.run(PaneWriteArgs::new(base64(chunk.as_bytes()), pane).encoding(WriteEncoding::Base64)).await?;
             rest = tail;
         }
         Ok(())

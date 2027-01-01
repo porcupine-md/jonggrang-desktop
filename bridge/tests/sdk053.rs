@@ -172,8 +172,9 @@ async fn interactive_terminal_calls() {
     assert_eq!((sh.id(), sh.owned), ("s/w1:p7", true));
     assert_eq!(mock.calls_of("pane_open_shell")[0], json!({"cwd": "src", "command": "cargo test", "project": "/p"}));
 
+    // Base64 even for text: 0.53 trims utf8 data, refusing a lone "\r" (API_GAPS #51).
     r.pane_write(sh.id(), "ls\r").await.unwrap();
-    assert_eq!(mock.calls_of("pane_write")[0], json!({"pane": "s/w1:p7", "data": "ls\r", "encoding": "utf8", "project": "/p"}));
+    assert_eq!(mock.calls_of("pane_write")[0], json!({"pane": "s/w1:p7", "data": base64(b"ls\r"), "encoding": "base64", "project": "/p"}));
     r.pane_write_bytes(sh.id(), &[0x1b, b'[', b'A']).await.unwrap();
     assert_eq!(mock.calls_of("pane_write")[1]["data"], base64(b"\x1b[A"));
     assert_eq!(mock.calls_of("pane_write")[1]["encoding"], "base64");
@@ -181,9 +182,13 @@ async fn interactive_terminal_calls() {
     let long = "é".repeat(40_000);
     r.pane_write(sh.id(), &long).await.unwrap();
     let parts: Vec<String> = mock.calls_of("pane_write")[2..].iter().map(|c| c["data"].as_str().unwrap().to_owned()).collect();
-    assert_eq!(parts.len(), 2);
-    assert!(parts.iter().all(|p| p.len() <= jg_bridge::PANE_WRITE_MAX));
-    assert_eq!(parts.concat(), long);
+    let (a, b) = long.split_at(jg_bridge::PANE_WRITE_MAX);
+    assert_eq!(parts, [base64(a.as_bytes()), base64(b.as_bytes())]);
+    // Whitespace-only writes go out whole.
+    for (i, ws) in ["\r", " ", "\t", "  \r\n"].into_iter().enumerate() {
+        r.pane_write(sh.id(), ws).await.unwrap();
+        assert_eq!(mock.calls_of("pane_write")[4 + i]["data"], base64(ws.as_bytes()), "{ws:?}");
+    }
 
     r.pane_resize(sh.id(), 120, 40).await.unwrap();
     assert_eq!(mock.calls_of("pane_resize")[0], json!({"pane": "s/w1:p7", "cols": 120, "rows": 40, "project": "/p"}));
@@ -254,11 +259,18 @@ mod stdio {
 
         let sh = r.pane_open_shell(Some("src"), None, None).await.unwrap();
         assert_eq!((sh.id(), sh.cwd.as_deref()), ("s/w1:p7", Some("src")));
-        r.pane_write(sh.id(), "ls\r").await.unwrap();
+        r.pane_write(sh.id(), "ls").await.unwrap();
         r.pane_write_bytes(sh.id(), b"\x03").await.unwrap();
+        // A lone Enter and whitespace-only text reach the host intact (the
+        // fake refuses them in utf8, like jg-mcp 0.53: API_GAPS #51).
+        r.pane_write(sh.id(), "\r").await.unwrap();
+        r.pane_write(sh.id(), " \t ").await.unwrap();
         let w: Value = serde_json::from_str(&t.call_text("writes", json!({})).await.unwrap()).unwrap();
-        assert_eq!(w[0], json!({"pane": "s/w1:p7", "data": "ls\r", "encoding": "utf8"}));
-        assert_eq!(w[1], json!({"pane": "s/w1:p7", "data": "Aw==", "encoding": "base64"}));
+        assert_eq!(w[0], json!({"pane": "s/w1:p7", "data": "bHM=", "encoding": "base64", "text": "ls"}));
+        assert_eq!(w[1], json!({"pane": "s/w1:p7", "data": "Aw==", "encoding": "base64", "text": "\u{3}"}));
+        assert_eq!((w[2]["text"].as_str(), w[3]["text"].as_str()), (Some("\r"), Some(" \t ")));
+        let e = t.call_text("pane_write", json!({"pane": "s/w1:p7", "data": "\r", "encoding": "utf8"})).await.unwrap_err();
+        assert!(e.to_string().contains("missing required argument"), "the fake mirrors the 0.53 bug: {e}");
         r.pane_resize(sh.id(), 100, 30).await.unwrap();
         let e = r.pane_resize("w1:p1", 100, 30).await.unwrap_err();
         assert_eq!(e.code(), "refused");

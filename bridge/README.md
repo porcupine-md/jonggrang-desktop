@@ -64,8 +64,8 @@ Candi session, like `jonggrang attach --remote <target> -s S`:
 - 0.52 lease requests: `Remote::lease_requests` / `lease_release` /
   `lease_keep` (native `lease_requests`, `lease_release`, `lease_keep`).
 - 0.53 (`Features::shell` / `ping` / `v053`): the interactive terminal
-  `Remote::pane_open_shell` / `pane_write` (utf8, or `pane_write_bytes`
-  base64; 64 KiB calls) / `pane_resize` / `pane_close` (native
+  `Remote::pane_open_shell` / `pane_write` (text) or `pane_write_bytes`
+  (both base64 on the wire, API_GAPS #51; 64 KiB calls) / `pane_resize` / `pane_close` (native
   `pane_open_shell`, `pane_write`, `pane_resize`, `pane_close`; owned panes
   need no confirm), `Remote::host_ping` (native `ping`: `{rtt_ms,
   server_time_ms, version, via}`, `host_info` on older hosts),

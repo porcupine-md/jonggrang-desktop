@@ -35,7 +35,9 @@ arguments (the ssh target), so one script covers every case:
   stable `data.code` besides the finer `jonggrang.code`, JSON-RPC errors
   carry `error.data.code`; lists and answers `ping` ({server_time_ms,
   version}), `pane_open_shell` (owned pane `w1:p7`, echoing cwd/command),
-  `pane_write` (records `{pane, data, encoding}`, read back with `writes`)
+  `pane_write` (records `{pane, data, encoding, text}`, `text` decoded,
+  read back with `writes`; whitespace-only utf8 data is refused like
+  jg-mcp 0.53, API_GAPS #51)
   and `pane_resize` (only `w1:p7`; other panes refused); pushes a
   `project.opened` event and a `pane.process` `exited` event with no
   `exit_code` after the `task.done` of `events/subscribe`.
@@ -46,6 +48,7 @@ thread so later requests overtake it), `fail` (isError with a code),
 arguments as a JSON list), `events_wait`
 (an empty page with this process id in the cursor).
 """
+import base64
 import json
 import os
 import sys
@@ -200,9 +203,16 @@ for line in sys.stdin:
                                   "tab": "w1:t3", "cwd": a.get("cwd") or "/p", "owned": True,
                                   "args": a}))
         elif name == "pane_write":
-            WRITES.append({"pane": a.get("pane"), "data": a.get("data"),
-                           "encoding": a.get("encoding", "base64")})
-            text(id_, "written")
+            enc = a.get("encoding", "base64")
+            data = a.get("data") or ""
+            # Like jg-mcp 0.53 (API_GAPS #51): utf8 data is trimmed before the
+            # emptiness check, so a lone "\r" is refused.
+            if enc == "utf8" and not data.strip():
+                text(id_, "pane_write: missing required argument `data`", True, "bad_argument")
+            else:
+                raw = base64.b64decode(data).decode("utf-8", "replace") if enc == "base64" else data
+                WRITES.append({"pane": a.get("pane"), "data": data, "encoding": enc, "text": raw})
+                text(id_, "written")
         elif name == "pane_resize":
             if a.get("pane") not in ("w1:p7", "s/w1:p7"):
                 text(id_, "refused: pane %s is shared with the local UI" % a.get("pane"), True, "refused")
