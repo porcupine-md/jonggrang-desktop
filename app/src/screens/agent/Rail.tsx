@@ -7,7 +7,7 @@
 // and RECENT TASKS (the last 3 it finished) instead. Sections without data are
 // not drawn. Lease requests have no operator call (API gap 35): Release asks
 // the holding agent to release it; Keep dismisses the request here.
-import { cleanup, effect, Scroll, signal, Text, untracked, View } from "nsh";
+import { cleanup, computed, effect, Scroll, signal, Text, untracked, View } from "nsh";
 import type { LeaseRequest, Store, TaskDetail, TaskSummary } from "../../store";
 import { ActionButton, type CheckState, CheckStrip, checkSteps, errorText, Icon, Label } from "../../ui";
 import { tildePath } from "../panes/model";
@@ -88,10 +88,15 @@ export function Rail(props: RailProps) {
     return d && d.id === props.task?.id ? d : null;
   };
   // The task's goal and gate (task_get), its diff, and the gate log when it failed.
-  // Keyed on the task id and status only: the task object changes every snapshot.
+  // Keyed on the task id and status only: the task object changes every snapshot, and
+  // `props.task` is read through the agent's view, which changes whenever its output
+  // stamp moves (1/s while it works). The computed string stops those (perf C3: a
+  // diff per second with a busy agent's Conversation open).
+  const key = computed(() => (props.task ? `${props.task.status ?? ""}\u0000${props.task.id}` : null));
   effect(() => {
-    const id = props.task?.id ?? null;
-    const status = props.task?.status ?? null;
+    const k = key();
+    const id = k === null ? null : k.slice(k.indexOf("\u0000") + 1);
+    const status = k === null ? null : k.slice(0, k.indexOf("\u0000")) || null;
     untracked(() => {
       files.set([]);
       gateTail.set(null);

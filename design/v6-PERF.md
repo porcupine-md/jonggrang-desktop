@@ -144,8 +144,35 @@ While an agent's Conversation is open, the store reads its pane at 4 Hz (`store.
 while a view that draws the pane is attached (`c.attach()` in `AgentView`/`LivePane`); marking the pane visible still
 happens but reads nothing. A scrollback transcript (no `agent_transcript`, or pi/opencode) is read by the model itself
 once per tick (1 Hz): 400 lines once, then the last 100 lines merged by `mergeScrollback` (a full read when they don't
-overlap). `workspace.test.tsx` checks the Conversation tab opens no stream and does ≤4 reads in 1.5 s. Not measured on a
-real host.
+overlap). `workspace.test.tsx` checks the Conversation tab opens no stream. The Rail re-ran its task effect (a `diff`
+call) on every change of the agent's view, 5×/s while the agent worked; it is now keyed on a `computed` of the task id and
+status, so it fetches once per task or status change.
+
+**Measured (headless, perf-agent-model):** `panes/conversation.perf.test.tsx` opens `conversation.perf.entry.tsx`: the
+production store and agent-model timings over a `MockBackend` (`v50()` or `v4()` as a 0.49 host) whose calls are served
+**one at a time, 15 ms each**, like the stdio host, with `events_wait` answering no sooner than 575 ms. worker-3 is busy
+(its pane prints every 200 ms; on 0.50 its transcript grows every 2 s), the board TUI pane prints every 200 ms, and no
+other agent has a prompt. Calls are counted over 10 s with the board alone, then 10 s with worker-3's Conversation open,
+then 6 s with a permission box up before Allow once is pressed. "click wait" is how long a click at a random moment of the
+window would wait for the host line (sampled every ms from the calls' service times).
+
+| Conversation open, 10 s | calls/s without / with `nextEvents` | agent pane: reads / live streams | `diff`/s | host busy | click wait p99 |
+|---|---|---|---|---|---|
+| 0.50, parent (`f4b1770^`) | 5.6 / 7.4 | 0 / **2** | 5.0 | 8.9 % | 15 ms |
+| 0.50, this change | **0.49** / 2.27 (board alone 0.20 / 1.88) | **0 / 0** | 0 | 0.7 % | 0 ms |
+| 0.49, parent | 8.5 / 10.2 | **4.0/s** (400 lines) / 2 | 4.4 | 20 % | 35 ms (max 56) |
+| 0.49, this change | **0.98** / 2.75 (board alone 0 / 1.78) | 1.0/s (400 once, then 100) / 0 | 0 | 1.5 % | 5 ms |
+
+With the prompt up, the 0.50 line does 1.1 calls/s (the quiet re-check reads the screen ≈every 4 s, plus the
+`needs_input` reads at once and when quiet, and one snapshot); the 0.49 line 2.1/s (its 1 Hz scrollback read goes on).
+**Allow once:** 0 calls queued ahead of `pane_keys`, 15 ms of host time (its own call), in both hosts, before and after;
+press → `pane_keys` answered 21–22 ms. The test asserts the targets: on 0.50 no read or stream of the agent pane,
+<1.5 calls/s without `nextEvents` and <1 call/s over the board alone; on 0.49 ≤1 read/s, <1.5 calls/s; on both
+`pane_keys` with ≤1 call ahead and <50 ms, and a p99 click wait +15 ms <50 ms. **`nextEvents` is excluded** from the
+1.5/s: it is the host's `events_wait` cadence (≈1.8/s with or without a Conversation, C2), and the bridge runs it off the
+serial line. **What it doesn't prove:** the mock serves every call in 15 ms, so it doesn't reproduce the real host's slow
+`pane_read`s (p90 238 ms) that made `pane_keys` wait 282–335 ms; the Allow gain shows here only as the host's load (20 %
+→ 1.5 %) and the click wait. A real-host run is still worth doing.
 
 **C2 (done in perf-store):** `teamDebounceMs` is 50 ms (was 250); ledger events with `data.delta` were already
 patched without a re-fetch, so only delta-less events (and `agent_status`) wait for it. A board move is now the
