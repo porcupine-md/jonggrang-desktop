@@ -26,6 +26,12 @@ const AUTH_DIFF = [
   " mod auth;",
   "+mod limit;",
   " mod routes;",
+  "diff --git a/.jonggrang/memory/nodes/01ABC.md b/.jonggrang/memory/nodes/01ABC.md",
+  "new file mode 100644",
+  "--- /dev/null",
+  "+++ b/.jonggrang/memory/nodes/01ABC.md",
+  "@@ -0,0 +1 @@",
+  "+Bucket refill is per second.",
   "",
 ].join("\n");
 

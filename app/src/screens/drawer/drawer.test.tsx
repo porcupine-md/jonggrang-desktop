@@ -150,8 +150,22 @@ test("drawer: review task: head, changes, comments, send to the assignee", async
   expect(app.texts("id:drawer-state")).toContain("Review · product lane");
   expect(app.texts("id:drawer-people").join(" ")).toContain("worker-7 wrote it");
   await app.waitFor("id:drawer-stats");
-  expect(app.texts("id:drawer-stats").join(" ")).toContain("2 files · +3 -1");
-  expect(app.accessibility("id:drawer-check-review")!.label).toBe("Review active");
+  expect(app.texts("id:drawer-stats").join(" ")).toContain("3 files · +4 -1");
+  // The shared CheckStrip: icons, the running review gets the spinner.
+  expect(app.accessibility("id:drawer-check-review")!.label).toBe("Review: running");
+  expect(app.shows("id:drawer-check-review-spinner")).toBe(true);
+  expect(app.shows("id:drawer-check-gate-icon")).toBe(true);
+  // Pop-out and close are icons; memory files fold into one row at the end.
+  expect(app.shows("id:drawer-popout")).toBe(true);
+  expect(app.texts("id:drawer-memory-fold").join(" ")).toContain("Memory (1)");
+  expect(app.shows("id:drawer-file-head--jonggrang-memory-nodes-01ABC-md")).toBe(false);
+  await app.press("id:drawer-memory-fold");
+  await app.waitFor("id:drawer-file-head--jonggrang-memory-nodes-01ABC-md");
+  await app.press("id:drawer-memory-fold");
+  // Footer buttons carry icons and key hints.
+  expect(app.shows("id:drawer-approve-icon")).toBe(true);
+  expect(app.texts("id:drawer-approve-hint").join("")).toBe("⌘⏎");
+  expect(app.shows("id:drawer-send-icon")).toBe(true);
   // Both files expanded (≤ 3 files); the diff lines are numbered.
   expect(app.shows("id:diff-line-src-api-auth-rs-41")).toBe(true);
   expect(app.shows("id:diff-line-src-api-auth-rs--41")).toBe(true);
@@ -263,7 +277,7 @@ test("drawer: failed gate: log with failures highlighted, R retries", async () =
   await app.press("id:open-failed");
   await app.waitFor("id:drawer-gate");
   expect(app.texts("id:drawer-state")).toContain("Gate failed");
-  expect(app.accessibility("id:drawer-check-gate")!.label).toBe("Gate failed");
+  expect(app.accessibility("id:drawer-check-gate")!.label).toBe("Gate: failed");
   await app.waitUntil(() => app.texts("id:drawer-gate").join("\n").includes("FAIL src/billing/invoice.test.ts"));
   // Line 3 ("FAIL …") is highlighted; line 2 ("PASS …") is not.
   expect(app.shows("id:gate-fail-3")).toBe(true);
@@ -287,4 +301,8 @@ test("drawer: tabs: conversation shows the assignee's transcript, activity, peop
   await app.press("id:drawer-assignee");
   expect(app.texts("id:opened")).toEqual(["agent:::worker-1"]);
   expect(app.shows("id:task-drawer")).toBe(false);
+  // The pop-out opens the assignee's workspace too.
+  await app.press("id:open-running");
+  await app.press("id:drawer-popout");
+  expect(app.texts("id:opened")).toEqual(["agent:::worker-1,agent:::worker-1"]);
 });

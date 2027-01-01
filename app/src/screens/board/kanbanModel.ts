@@ -88,13 +88,36 @@ export function cardState(t: TaskSummary, assignee: AgentView | null): AgentStat
   return "idle";
 }
 
-/** The card foot's right side: a short commit hash when the host sends one, else the changed-file count. */
-export function footMeta(t: TaskSummary): string | null {
-  const c = typeof t.commit === "string" ? t.commit.trim() : "";
-  if (/^[0-9a-f]{7,40}$/i.test(c)) return c.slice(0, 7);
-  const f = Array.isArray(t.files) ? t.files.length : typeof t.files === "number" ? t.files : typeof t.changed_files === "number" ? t.changed_files : null;
+/** What the store knows of a task beyond team_status (`store.taskMeta`): the ledger's commit
+ * and the changed-file count. */
+export interface FootExtra {
+  commit?: string | null;
+  files?: number | null;
+}
+
+/** The card foot's right side: a short commit hash (done / review) from the task or the ledger,
+ * else the changed-file count (doing) from the task or `diff {task}`. */
+export function footMeta(t: TaskSummary, extra: FootExtra = {}): string | null {
+  for (const raw of [t.commit, extra.commit]) {
+    const c = typeof raw === "string" ? raw.trim() : "";
+    if (/^[0-9a-f]{7,40}$/i.test(c)) return c.slice(0, 7);
+  }
+  const own = Array.isArray(t.files) ? t.files.length : typeof t.files === "number" ? t.files : typeof t.changed_files === "number" ? t.changed_files : null;
+  const f = own ?? extra.files ?? null;
   if (f != null && f > 0) return `${f} ${f === 1 ? "file" : "files"}`;
   return null;
+}
+
+/** A column's order from its ⋯ menu: the board's own (default), last updated first, or by id. */
+export type SortBy = "board" | "updated" | "id";
+
+export function sortCards(cards: readonly Card[], by: SortBy): Card[] {
+  if (by === "board") return [...cards];
+  if (by === "id") return [...cards].sort((a, b) => a.task.id.localeCompare(b.task.id));
+  return cards
+    .map((c, n) => ({ c, n, at: taskSince(c.task) ?? 0 }))
+    .sort((a, b) => b.at - a.at || a.n - b.n)
+    .map((x) => x.c);
 }
 
 /** Deps still open ("↳ after <dep>"), one line each. */
@@ -200,18 +223,21 @@ export function assigneesOf(tasks: readonly TaskSummary[]): string[] {
 export const SUGGESTIONS = [
   {
     id: "review",
+    icon: "search",
     title: "Review the codebase and list what to fix first",
     sub: "The lead reads the repo and proposes a task list for you to approve",
     prompt: "Review the codebase and list what to fix first. Propose a task list for me to approve before anyone starts.",
   },
   {
     id: "tests",
+    icon: "flask",
     title: "Get the test suite green",
     sub: "Runs the tests, then one task per failing area",
     prompt: "Run the test suite, then plan one task per failing area until it is green.",
   },
   {
     id: "roadmap",
+    icon: "file-text",
     title: "Turn docs/ROADMAP.md into tasks",
     sub: "Picks up the next milestone from a file you choose",
     prompt: "Turn the next milestone in @docs/ROADMAP.md into tasks.",

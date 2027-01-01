@@ -4,7 +4,7 @@
 // reviews, leases, log). Plus the pure models.
 import { expect, open, test } from "nsh/test";
 import type { AgentView, Board, TaskSummary } from "../../store";
-import { cardState, columnOf, columnsOf, footMeta, gateOf, headerLine, NO_FILTER, openDeps } from "./kanbanModel";
+import { type Card, cardState, columnOf, columnsOf, footMeta, gateOf, headerLine, NO_FILTER, openDeps, sortCards } from "./kanbanModel";
 import { contextMeter } from "../agent";
 import { counts, diffBoards, groupTasks, laneLine, progress, reviewRows, taskSince, taskStatus } from "./model";
 
@@ -281,8 +281,11 @@ test("kanban: columns and cards on desktop", async () => {
   expect(app.texts("id:board-col-queued").join(" ")).toContain("Write docs");
   expect(app.texts("id:board-card-docs").join(" ")).toContain("↳ after api-auth");
   expect(app.texts("id:board-card-docs").join(" ")).toContain("unassigned");
-  expect(app.texts("id:board-card-api-auth-gate").join("")).toBe("✓ gate");
-  expect(app.texts("id:board-card-login-form-gate").join("")).toBe("◌ gate");
+  // Gate marks are icons (v5 §4): circle-check for a pass, the blue spinner while it runs.
+  expect(app.accessibility("id:board-card-api-auth-gate")!.label).toBe("gate pass");
+  expect(app.shows("id:board-card-api-auth-gate-icon")).toBe(true);
+  expect(app.texts("id:board-card-api-auth-gate").join("")).toBe("gate");
+  expect(app.shows("id:board-card-login-form-gate-spinner")).toBe(true);
   expect(app.texts("id:board-card-login-form-foot").join(" ")).toContain("worker-1");
   // No drag: the list screen's sections are gone; the phone list is not drawn.
   expect(app.shows("id:board-section")).toBe(false);
@@ -322,7 +325,7 @@ test("kanban: card menu retries a failed gate and cancels; filter and chips", as
   await app.waitFor("id:board-card-billing");
   // billing failed its gate: it stays in Doing with a red Failed pill and ✗ gate.
   expect(app.texts("id:board-col-doing").join(" ")).toContain("Invoice totals");
-  expect(app.texts("id:board-card-billing-gate").join("")).toBe("✗ gate");
+  expect(app.accessibility("id:board-card-billing-gate")!.label).toBe("gate fail");
   expect(app.texts("id:board-card-billing-status").join("")).toBe("Failed");
   // docs waits on a dep: Blocked column, violet Blocked pill.
   expect(app.texts("id:board-col-blocked").join(" ")).toContain("Write docs");
@@ -347,12 +350,16 @@ test("kanban: card menu retries a failed gate and cancels; filter and chips", as
   expect(app.shows("id:board-card-billing")).toBe(true);
   await app.clear("id:board-filter");
   // Retry through the card menu and its confirm.
+  // The card ⋯ shows on hover only.
+  expect(app.shows("id:board-card-billing-menu-button")).toBe(false);
+  await app.hover("id:board-card-billing");
   await app.press("id:board-card-billing-menu-button");
   await app.press("id:board-card-billing-menu-retry");
   expect(app.texts("id:board-dialog-title").join("")).toBe("Retry billing?");
   await app.press("id:board-dialog-confirm");
   await app.waitUntil(() => app.texts("id:board-col-queued").join(" ").includes("Invoice totals"));
   // Cancel needs a reason; the card leaves the board.
+  await app.hover("id:board-card-search");
   await app.press("id:board-card-search-menu-button");
   await app.press("id:board-card-search-menu-cancel");
   await app.type("id:board-dialog-field-reason", "not needed");
@@ -400,6 +407,76 @@ test("kanban: relaunch shows a loading skeleton until team_status answers; forgo
   expect(app.shows("id:board-loading")).toBe(false);
   expect(app.texts("id:board-card-old-one-assignee").join("")).toBe("worker-7");
   expect(app.texts("id:board-card-older-assignee").join("")).toBe("former agent");
+});
+
+test("kanban model: foot meta falls back to the ledger commit and the diff file count; column sort", () => {
+  const t: TaskSummary = { id: "t", title: "T", status: "approval" };
+  expect(footMeta(t, { commit: "a41c9e2ffeed" })).toBe("a41c9e2");
+  expect(footMeta(t, { files: 3 })).toBe("3 files");
+  expect(footMeta({ ...t, commit: "b00b1e5" }, { commit: "a41c9e2" })).toBe("b00b1e5");
+  expect(footMeta(t, { commit: "not a hash", files: 0 })).toBe(null);
+  const cards = [
+    { task: { id: "b", title: "B", updated: 1 } },
+    { task: { id: "a", title: "A", updated: 5 } },
+    { task: { id: "c", title: "C" } },
+  ] as unknown as Card[];
+  expect(sortCards(cards, "board").map((c) => c.task.id)).toEqual(["b", "a", "c"]);
+  expect(sortCards(cards, "id").map((c) => c.task.id)).toEqual(["a", "b", "c"]);
+  expect(sortCards(cards, "updated").map((c) => c.task.id)).toEqual(["a", "b", "c"]);
+});
+
+test("kanban: header icons and key hints, Needs you always shown, / and N keys, column menu", async () => {
+  const app = await open(ENTRY, DESKTOP);
+  await app.waitFor("id:board-card-login-form");
+  expect(app.shows("id:board-filter-icon")).toBe(true);
+  expect(app.texts("id:board-filter-hint").join("")).toBe("/");
+  expect(app.shows("id:board-assignee-button-chevron")).toBe(true);
+  expect(app.shows("id:board-add-task-icon")).toBe(true);
+  expect(app.texts("id:board-add-task-hint").join("")).toBe("N");
+  expect(app.texts("id:board-needs-you").join("")).toMatch(/^Needs you · \d+$/);
+  await app.keyboard.press("n");
+  expect(app.texts("id:board-dialog-title").join("")).toBe("New Task");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:board-dialog-title"));
+  await app.keyboard.press("/");
+  await app.waitUntil(() => !app.shows("id:board-filter-hint"));
+  // Column ⋯: collapse hides the cards, sort by id reorders them.
+  await app.press("id:board-col-doing-menu-button");
+  await app.press("id:board-col-doing-menu-collapse");
+  await app.waitFor("id:board-col-doing-collapsed");
+  expect(app.shows("id:board-card-login-form")).toBe(false);
+  await app.press("id:board-col-doing-menu-button");
+  await app.press("id:board-col-doing-menu-collapse");
+  await app.waitFor("id:board-card-login-form");
+});
+
+test("kanban: ⌘L docks a composer to the lead; Esc closes it", async () => {
+  const app = await open("./board.dock.entry.tsx", DESKTOP);
+  await app.waitFor("id:board-card-login-form");
+  expect(app.shows("id:board-dock")).toBe(false);
+  await app.keyboard.press("mod+l");
+  await app.waitFor("id:board-dock");
+  expect(app.texts("id:board-dock").join(" ")).toContain("lead");
+  // The input has the focus.
+  await app.keyboard.press("x");
+  expect(app.value("id:board-dock >> id:composer-input")).toBe("x");
+  await app.keyboard.press("escape");
+  await app.waitUntil(() => !app.shows("id:board-dock"));
+});
+
+test("kanban: empty box: recipient chip picks another agent, icons on the starts", async () => {
+  const app = await open("./board.empty.entry.tsx", DESKTOP);
+  await app.waitFor("id:board-start");
+  expect(app.texts("id:board-start-to-name").join("")).toBe("@lead");
+  for (const s of ["review", "tests", "roadmap"]) expect(app.shows(`id:board-start-suggest-${s}-icon`)).toBe(true);
+  expect(app.texts("id:board-start-foot").join(" ")).toContain("New task (N)");
+  await app.press("id:board-start-to");
+  await app.waitFor("id:board-start-to-menu");
+  const other = "worker-1";
+  expect(other).toBeTruthy();
+  await app.press(`id:board-start-to-menu-${other}`);
+  await app.waitUntil(() => app.texts("id:board-start-to-name").join("") === `@${other}`);
+  expect(app.texts("id:board-start-send").join("")).toContain(`Send to ${other}`);
 });
 
 test("context meter: clamps past 100% and keeps the host's numbers in the tooltip", () => {

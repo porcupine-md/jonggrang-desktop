@@ -6,7 +6,7 @@ import { cleanup, effect, keymap, Scroll, signal, Text, untracked, View } from "
 import { Button as BaseButton, Input } from "nsh/base";
 import type { JSX } from "nsh";
 import type { Approval, GateLog, Store, TaskDetail, TranscriptItem } from "../../store";
-import { ActionButton, HarnessIcon, Icon, Label, V3_RADIUS, errorText } from "../../ui";
+import { ActionButton, type CheckState as StripState, CheckStrip, HarnessIcon, Icon, Label, V3_RADIUS, errorText } from "../../ui";
 import type { ShellApi } from "../types";
 import {
   addComment,
@@ -88,12 +88,11 @@ function Mono(props: { children: string; tone?: "faint" | "muted" | "text" | "st
   return <Text testID={props.testID} class={`font-mono text-[12px] leading-[18px] ${tone()} ${props.class ?? ""}`}>{props.children}</Text>;
 }
 
-const CHECK: Record<CheckState, { glyph: string; text: string }> = {
-  done: { glyph: "✓", text: "text-tone-green" },
-  active: { glyph: "◌", text: "text-tone-blue" },
-  failed: { glyph: "✗", text: "text-tone-red" },
-  todo: { glyph: "○", text: "text-faint" },
-};
+/** The drawer's check states as the shared CheckStrip draws them (icons, v5 §5). */
+const STRIP: Record<CheckState, StripState> = { done: "ok", active: "running", failed: "failed", todo: "pending" };
+
+/** Changes under `.jonggrang/memory/` fold into one "Memory (N)" row at the end. */
+const isMemoryFile = (path: string) => path.startsWith(".jonggrang/memory/");
 
 function Section(props: { title: string; children?: JSX.Element; testID?: string }) {
   return (
@@ -291,7 +290,8 @@ export function TaskDrawer(props: TaskDrawerProps) {
     const c = collapsed()[f.path];
     if (c !== undefined) return c;
     if (props.file) return f.path !== props.file;
-    return i > 0 && files().length > 3;
+    if (i < 0) return true; // memory files, under the fold
+    return i > 0 && files().filter((x) => !isMemoryFile(x.path)).length > 3;
   };
   const startComment = (file: string, line: DiffLine) => {
     if (lineNo(line) == null) return;
@@ -343,13 +343,17 @@ export function TaskDrawer(props: TaskDrawerProps) {
     for (const l of approval()?.lanes ?? []) {
       if (l.approved) out.push(`${l.reviewer ?? l.lane} approved ${l.lane}`);
       else if (l.reviewer) out.push(`${l.reviewer} reviewing`);
-      else out.push(`${l.lane} lane open`);
+      else {
+        // review_list's reviewers: the one on this lane that holds this task is reviewing it.
+        const r = store.reviewQueue()?.reviewers.find((x) => x.lane === l.lane && x.task === props.id);
+        out.push(r ? `${r.name} reviewing` : `${l.lane} lane open`);
+      }
     }
     return out.join(" · ");
   };
   const stats = () => {
     const parts: string[] = [];
-    const c = shortCommit(approval()?.commit);
+    const c = shortCommit(approval()?.commit) ?? shortCommit(store.taskMeta(props.id).commit);
     if (c) parts.push(`commit ${c}`);
     if (totals().files) parts.push(`${totals().files} file${totals().files === 1 ? "" : "s"}`, `+${totals().additions} -${totals().deletions}`);
     return parts.join(" · ");
@@ -361,8 +365,18 @@ export function TaskDrawer(props: TaskDrawerProps) {
         <Mono testID="drawer-id" tone="muted">{props.id}</Mono>
         <StatePill testID="drawer-state" label={state().label} tone={state().tone} />
         <View class="flex-1" />
+        <If when={assignee() && props.onOpenAgent}>
+          <BaseButton
+            testID="drawer-popout"
+            accessibilityLabel={`Open ${assigneeName()}'s workspace`}
+            onPress={() => props.onOpenAgent?.(assignee()!)}
+            class={`h-6 w-6 items-center justify-center ${V3_RADIUS.row} hover:bg-raised`}
+          >
+            <Icon name="external-link" size={14} />
+          </BaseButton>
+        </If>
         <BaseButton testID="drawer-close" accessibilityLabel="Close" onPress={() => props.onClose()} class={`h-6 w-6 items-center justify-center ${V3_RADIUS.row} hover:bg-raised`}>
-          <Icon name="close" size={14} />
+          <Icon name="x" size={14} />
         </BaseButton>
       </View>
       <Label testID="drawer-title" size="xl" tone="strong">{detail()?.title ?? props.id}</Label>
@@ -379,20 +393,8 @@ export function TaskDrawer(props: TaskDrawerProps) {
           <Mono testID="drawer-stats" tone="faint">{stats()}</Mono>
         </If>
       </View>
-      <View testID="drawer-checks" class="flex-row items-center gap-1.5">
-        <Each of={checkStrip(detail()?.status)} key={(c) => c.id}>
-          {(c) => (
-            <View class="flex-row items-center gap-1.5">
-              <If when={c().id !== "leases"}>
-                <Text class="font-sans text-[12px] leading-[16px] text-faint">›</Text>
-              </If>
-              <View testID={`drawer-check-${c().id}`} accessibilityLabel={`${c().label} ${c().state}`} class="flex-row items-center gap-1">
-                <Text class={`font-sans text-[12px] leading-[16px] ${CHECK[c().state].text}`}>{CHECK[c().state].glyph}</Text>
-                <Label size="sm" tone={c().state === "todo" ? "faint" : "text"}>{c().label}</Label>
-              </View>
-            </View>
-          )}
-        </Each>
+      <View testID="drawer-checks">
+        <CheckStrip testID="drawer-check" steps={checkStrip(detail()?.status).map((c) => ({ id: c.id, label: c.label, state: STRIP[c.state] }))} />
       </View>
       <View testID="drawer-tabs" class="mt-1 flex-row gap-5 border-b border-hairline">
         <Each of={DRAWER_TABS} key={(t) => t.id}>
@@ -524,9 +526,10 @@ export function TaskDrawer(props: TaskDrawerProps) {
               testID={`diff-comment-${tid(key)}`}
               accessibilityLabel="+ comment"
               onPress={() => startComment(file.path, line)}
-              class={`mr-2 h-[18px] flex-row items-center bg-tone-blue px-1.5 ${V3_RADIUS.row}`}
+              class={`mr-2 h-[18px] flex-row items-center gap-1 bg-tone-blue px-1.5 ${V3_RADIUS.row}`}
             >
-              <Text class="font-sans text-[11px] leading-[14px] font-medium text-on-tone">+ comment</Text>
+              <Icon name="message-square" size={12} color="on-tone" />
+              <Text class="font-sans text-[11px] leading-[14px] font-medium text-on-tone">comment</Text>
             </BaseButton>
           </If>
         </View>
@@ -565,53 +568,75 @@ export function TaskDrawer(props: TaskDrawerProps) {
     );
   };
 
+  const fileBlock = (f: () => DiffFile, i: () => number) => {
+    const n = () => comments().filter((c) => c.file === f().path).length;
+    return (
+      <View testID={`drawer-file-${tid(f().path)}`} class={`flex-col overflow-hidden bg-surface ${V3_RADIUS.row}`}>
+        <BaseButton
+          testID={`drawer-file-head-${tid(f().path)}`}
+          accessibilityLabel={f().path}
+          onPress={() => collapsed.set({ ...collapsed(), [f().path]: !isCollapsed(f(), i()) })}
+          class="h-8 flex-row items-center gap-2 px-3 hover:bg-raised"
+        >
+          <Icon name={isCollapsed(f(), i()) ? "chevron" : "chevron-down"} size={12} />
+          <Mono tone="strong" class="flex-1">{f().from ? `${f().from} → ${f().path}` : f().path}</Mono>
+          <If when={f().additions}>
+            <Mono tone="green">{`+${f().additions}`}</Mono>
+          </If>
+          <If when={f().deletions}>
+            <Mono tone="red">{`-${f().deletions}`}</Mono>
+          </If>
+          <If when={n()}>
+            <Label size="sm" tone="amber">{`${n()} comment${n() === 1 ? "" : "s"}`}</Label>
+          </If>
+        </BaseButton>
+        <If when={!isCollapsed(f(), i())}>
+          <View class="flex-col bg-background py-1">
+            <If when={!f().binary} else={<Label size="sm" tone="faint" class="px-3">Binary file</Label>}>
+              <Each of={f().lines}>
+                {(l) =>
+                  l().kind === "hunk" || l().kind === "note" ? (
+                    <Mono tone="faint" class="px-3 py-0.5">{l().text}</Mono>
+                  ) : (
+                    lineRow(f(), l())
+                  )
+                }
+              </Each>
+            </If>
+          </View>
+        </If>
+      </View>
+    );
+  };
+  const codeFiles = () => files().filter((f) => !isMemoryFile(f.path));
+  const memoryFiles = () => files().filter((f) => isMemoryFile(f.path));
+  const memoryOpen = signal(false);
+
   const changes = (
     <View testID="drawer-changes" class="flex-col gap-3">
       <If when={diffText()?.id === props.id} else={<Empty text="Loading changes…" />}>
         <If when={!diffText()!.error} else={<Label testID="drawer-changes-error" tone="red">{diffText()!.error!}</Label>}>
           <If when={files().length} else={<Empty testID="drawer-changes-empty" text="No changes." />}>
-            <Each of={files()} key={(f) => f.path}>
-              {(f, i) => {
-                const n = () => comments().filter((c) => c.file === f().path).length;
-                return (
-                  <View testID={`drawer-file-${tid(f().path)}`} class={`flex-col overflow-hidden bg-surface ${V3_RADIUS.row}`}>
-                    <BaseButton
-                      testID={`drawer-file-head-${tid(f().path)}`}
-                      accessibilityLabel={f().path}
-                      onPress={() => collapsed.set({ ...collapsed(), [f().path]: !isCollapsed(f(), i()) })}
-                      class="h-8 flex-row items-center gap-2 px-3 hover:bg-raised"
-                    >
-                      <Icon name={isCollapsed(f(), i()) ? "chevron" : "chevron-down"} size={12} />
-                      <Mono tone="strong" class="flex-1">{f().from ? `${f().from} → ${f().path}` : f().path}</Mono>
-                      <If when={f().additions}>
-                        <Mono tone="green">{`+${f().additions}`}</Mono>
-                      </If>
-                      <If when={f().deletions}>
-                        <Mono tone="red">{`-${f().deletions}`}</Mono>
-                      </If>
-                      <If when={n()}>
-                        <Label size="sm" tone="amber">{`${n()} comment${n() === 1 ? "" : "s"}`}</Label>
-                      </If>
-                    </BaseButton>
-                    <If when={!isCollapsed(f(), i())}>
-                      <View class="flex-col bg-background py-1">
-                        <If when={!f().binary} else={<Label size="sm" tone="faint" class="px-3">Binary file</Label>}>
-                          <Each of={f().lines}>
-                            {(l) =>
-                              l().kind === "hunk" || l().kind === "note" ? (
-                                <Mono tone="faint" class="px-3 py-0.5">{l().text}</Mono>
-                              ) : (
-                                lineRow(f(), l())
-                              )
-                            }
-                          </Each>
-                        </If>
-                      </View>
-                    </If>
-                  </View>
-                );
-              }}
+            <Each of={codeFiles()} key={(f) => f.path}>
+              {(f, i) => fileBlock(f, i)}
             </Each>
+            <If when={memoryFiles().length}>
+              <BaseButton
+                testID="drawer-memory-fold"
+                accessibilityLabel={`Memory (${memoryFiles().length})`}
+                onPress={() => memoryOpen.set(!memoryOpen())}
+                class={`h-8 flex-row items-center gap-2 bg-surface px-3 hover:bg-raised ${V3_RADIUS.row}`}
+              >
+                <Icon name={memoryOpen() ? "chevron-down" : "chevron"} size={12} />
+                <Label size="md" medium tone="muted" class="flex-1">{`Memory (${memoryFiles().length})`}</Label>
+                <Mono tone="faint">.jonggrang/memory</Mono>
+              </BaseButton>
+              <If when={memoryOpen()}>
+                <Each of={memoryFiles()} key={(f) => f.path}>
+                  {(f) => fileBlock(f, () => -1)}
+                </Each>
+              </If>
+            </If>
           </If>
         </If>
       </If>
@@ -625,7 +650,7 @@ export function TaskDrawer(props: TaskDrawerProps) {
       </If>
       <If when={state().failed && canAct()}>
         <View class="flex-row items-center gap-2">
-          <ActionButton testID="drawer-retry" label="Retry gate" trailing="R" kind="primary" size="sm" busy={busy() === "retry"} onPress={() => retry()} />
+          <ActionButton testID="drawer-retry" label="Retry gate" icon="refresh" keyHint="R" kind="primary" size="sm" busy={busy() === "retry"} onPress={() => retry()} />
         </View>
       </If>
       <If when={gate()?.id === props.id} else={<Empty text="Loading the gate log…" />}>
@@ -673,11 +698,11 @@ export function TaskDrawer(props: TaskDrawerProps) {
         <Label size="sm" tone="muted" class="flex-1">sent as one batch</Label>
       </If>
       <If when={assignee()}>
-        <ActionButton testID="drawer-send" label={`Send to ${assigneeName()}`} kind="neutral" disabled={!n()} busy={busy() === "send"} onPress={() => sendToAssignee()} />
+        <ActionButton testID="drawer-send" label={`Send to ${assigneeName()}`} icon="send" kind="neutral" disabled={!n()} busy={busy() === "send"} onPress={() => sendToAssignee()} />
       </If>
       <If when={state().review}>
-        <ActionButton testID="drawer-reject" label="Reject with comments" trailing="⇧⌘R" kind="danger" disabled={!n()} busy={busy() === "reject"} onPress={() => reject()} />
-        <ActionButton testID="drawer-approve" label={approveLabel()} trailing="⌘⏎" kind="primary" busy={busy() === "approve"} onPress={() => approve()} />
+        <ActionButton testID="drawer-reject" label="Reject with comments" keyHint="⇧⌘R" kind="danger" disabled={!n()} busy={busy() === "reject"} onPress={() => reject()} />
+        <ActionButton testID="drawer-approve" label={approveLabel()} icon="check" keyHint="⌘⏎" kind="primary" busy={busy() === "approve"} onPress={() => approve()} />
       </If>
     </View>
   );
@@ -697,7 +722,10 @@ export function TaskDrawer(props: TaskDrawerProps) {
           </View>
         </Scroll>
         <If when={actionError()}>
-          <Label testID="drawer-error" size="sm" tone="red" class="px-5 pb-1">{`✖ ${actionError()}`}</Label>
+          <View class="flex-row items-center gap-1.5 px-5 pb-1">
+            <Icon name="circle-x" size={14} tone="red" />
+            <Label testID="drawer-error" size="sm" tone="red">{actionError()!}</Label>
+          </View>
         </If>
         <If when={canAct() && (state().review || n() > 0)}>{footer}</If>
       </View>
