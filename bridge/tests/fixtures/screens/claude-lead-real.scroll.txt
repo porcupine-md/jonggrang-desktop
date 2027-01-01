@@ -1,0 +1,200 @@
+  2) Desktop.tsx:214 passes paneFocused to app splits. AgentScreen reads any paneFocused as "host split", so
+  app-split panes render the v3 AgentView instead of the v4 Workspace. Passing paneFocused only from HostLayout fixes
+  it.
+     Also: v4-shell removed the htab-* host tab chips, so panes.test.tsx's host-split UI tests could no longer reach
+  a host split. I cut them down to the layout maths (openCount/columnPanes). If we still want UI coverage,
+  shell.entry needs a hook that calls nav.openHost.
+
+  Searched for 1 pattern, called jonggrang 2 times, ran 1 shell command
+
+● I checked worker-2's two follow-up items against the code:
+
+  1. The drawer already opens from the board and Inbox. The agent screen's task chip and "Diff ↗" link aren't hooked
+     up to it yet.
+  2. Split view of two agents inside the app still shows the old v3 screen, not the new v4 one. The cause is in
+     app/src/shell/Desktop.tsx:214.
+
+  I added a new task, v4-shell-wiring, which:
+  - hooks the task chip and "Diff ↗" up to the drawer
+  - fixes split view so it shows v4
+  - restores the test for the split view opened from the jonggrang host, which lost its UI coverage when the old tabs
+    were removed
+
+  It starts once the reviewer passes v4-agent-workspace. I also told v4-realhost-check (the final screenshot step) to
+  wait for this task.
+
+  Still in progress: v4-palette, and v4-agent-workspace, which is waiting for review.
+
+✻ Sautéed for 20s · done 12:19 PM
+
+❯ [Link: 1 message(s) received]
+
+  From "jonggrang":
+  [jonggrang] board update:
+  - ✖ v4-agent-workspace rejected by a2: back to a31 (Big, well-structured change; the header, transcript, approval
+  card, rail, split and tests match the…)
+
+● The reviewer sent v4-agent-workspace back to worker-2 for fixes. It said the header, conversation, approval card,
+  right panel, split view and tests already match the spec. v4-shell-wiring waits until the workspace passes, and
+  v4-palette is still in progress.
+
+✻ Crunched for 1s · done 12:19 PM
+
+❯ [Link: 1 message(s) received]
+
+  From "jonggrang":
+  [jonggrang] board update:
+  - ◇ v4-agent-workspace awaits review (a31, commit 025089b)
+
+● worker-2 has fixed v4-agent-workspace (commit 025089b), and it's back with the reviewer.
+
+✻ Baked for 1s · done 12:22 PM
+
+❯ [Link: 1 message(s) received]
+
+  From "jonggrang":
+  [jonggrang] board update:
+  - ✔ v4-agent-workspace done (a31, commit 025089b)
+
+● v4-agent-workspace passed review, so v4-shell-wiring can start now. v4-palette is still in progress. After both, the
+  final step is v4-realhost-check.
+
+✻ Cogitated for 1s · done 12:22 PM
+
+❯ [Link: 1 message(s) received]
+
+  From "jonggrang":
+  [jonggrang] board update:
+  - ◇ v4-palette awaits review (a34, commit c2941b9)
+
+● v4-palette is finished (commit c2941b9) and is now with the reviewer. v4-shell-wiring is in progress.
+
+● Ran 1 stop hook
+  ⎿  Stop hook reported a problem
+     You have unread messages. Read them and act on them before stopping.
+
+     [Link: 3 message(s) received]
+
+     From "jonggrang":
+     worker-5 left
+
+     From "jonggrang":
+     worker-5 restarts with a fresh session: its last one was at 91% context (restart_fresh_above: 70).
+
+     From "jonggrang":
+     worker-5 is back as worker (claude)
+
+● worker-5 restarted with a fresh session because its previous one was at 91% context. v4-palette was already
+  committed (c2941b9) and is waiting for review, so nothing is lost.
+
+✻ Cogitated for 2s · done 12:22 PM
+
+❯ [Link: 1 message(s) received]
+
+  From "jonggrang":
+  [jonggrang] board update:
+  - ✔ v4-palette done (a34, commit c2941b9)
+
+  Called jonggrang, ran 1 shell command
+
+● v4-palette passed review, so 9 of the 10 v4 tasks are now done. What's left:
+
+  - v4-shell-wiring: worker-2 is working on it.
+  - v4-realhost-check: the final step. worker-5 will take it once worker-2 is done, because both tasks need the same
+    files. It runs the app against the real jonggrang, takes screenshots of every screen, and fixes what breaks.
+
+  I stopped worker-1 because it had nothing left to do.
+
+✻ Crunched for 7s · done 12:22 PM
+
+❯ [Link: 1 message(s) received]
+
+  From "jonggrang":
+  [jonggrang] board update:
+  - ◇ v4-shell-wiring awaits review (a31, commit 3fdd017)
+
+● v4-shell-wiring is finished (commit 3fdd017) and is now with the reviewer. Once it passes, worker-5 starts
+  v4-realhost-check, the last step.
+
+✻ Baked for 1s · done 12:25 PM
+
+❯ [Link: 1 message(s) received]
+
+  From "jonggrang":
+  [jonggrang] board update:
+  - ✔ v4-shell-wiring done (a31, commit 3fdd017)
+
+  Called jonggrang, ran 1 shell command
+
+● v4-shell-wiring passed review. worker-5 has started the last step, v4-realhost-check. It runs the app against the
+  real jonggrang on this computer, takes screenshots of every screen, compares each with the v4 mockups, and fixes
+  integration bugs it finds. The results go to design/previews/v4-app/.
+
+  I stopped worker-2, so only worker-5 and the reviewer are running now.
+
+✻ Churned for 6s · done 12:26 PM
+
+※ recap: We're building the v4 desktop design, and 10 of its 11 tasks are done and reviewed. worker-5 is on the last
+  one, running the app against your real jonggrang and taking screenshots of every screen, which I'll show you when
+  they're ready.
+
+❯ [Link: 1 message(s) received]
+
+  From "jonggrang":
+  [jonggrang] board update:
+  - − a32 forgotten
+  - − a33 forgotten
+
+● The board removed worker-3 and worker-4, which I had stopped earlier, from its agent list. This changes nothing.
+  worker-5 is still running v4-realhost-check.
+
+✻ Worked for 1s · done 12:37 PM
+
+❯ [Link: 1 message(s) received]
+
+  From "jonggrang":
+  [jonggrang] board update:
+  - ◇ v4-realhost-check awaits review (a34, commit e336a04)
+
+  Read 2 files, listed 1 directory
+
+● The screenshots look like the v4 design. I'm queueing follow-ups for the problems the report found, so they start
+  once the reviewer passes v4-realhost-check.
+
+  Called jonggrang 3 times, ran 1 shell command
+
+● The full v4 desktop design is now built and running against the real jonggrang on this computer. All 11 tasks passed
+  review, including the last one, v4-realhost-check. Screenshots of every screen and a comparison report are in
+  design/previews/v4-app/ (see REPORT.md).
+
+  What works on the real host: first run with a live checklist, a sidebar with a project picker and Board / Agents /
+  Inbox, the kanban board, the agent screen with Conversation / Terminal tabs and a right panel, split view, the task
+  drawer with diffs, the Inbox, the ⌘K palette and the ⌘/ shortcut sheet.
+
+  Bugs found and fixed during the real-host run:
+  - Agents that had left still showed as "Working", and the sidebar listed 8 agents instead of 3.
+  - Opening an agent showed an error message as tall as the window.
+  - Diffs and the "what this task learned" notes in the drawer were empty.
+  - The context meter showed the wrong number.
+  - The Done column was cut off at the right edge.
+
+  Follow-ups now running:
+  - v4-transcript-real, the most important one. The Conversation tab shows only a "no structured transcript" notice
+    for the lead and reviewer. Reading the real Claude Code terminal output doesn't work yet, which makes the main v4
+    screen look empty. This task captures real terminal output and fixes the parser. Messages injected by jonggrang
+    (board updates, links) will also show as system cards instead of appearing as if you sent them.
+  - v4-firstrun-polish. The first-run screen currently shows on every launch, and it will be skipped when the last
+    project connects fine. I decided this myself because it's the obvious default; tell me if you'd rather keep it.
+    The project list will also be capped at 5 plus "Show all", because 20 projects push the Open app button below the
+    fold.
+
+  I sent the jonggrang2 team 2 more API notes: that jonggrang reports an unsupported feature cleanly instead of
+  returning that huge error, and that the SDK includes the context-usage numbers the meter needs. 2 workers are on the
+  follow-ups, and I'll report when they're done.
+
+✻ Worked for 33s · done 12:41 PM
+                                         ✘ Auto-update failed: no write permission to npm prefix · Run claude doctor
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 1 agent

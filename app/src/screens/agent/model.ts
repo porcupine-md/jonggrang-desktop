@@ -71,6 +71,7 @@ export const dividerText = (t: ToolItem): string => (t.output.find((l) => l.trim
 /** A transcript item and what to draw it as after density; null hides it. */
 export type Shown =
   | { kind: "user" | "assistant" | "divider" | "raw"; item: TranscriptItem; text: string }
+  | { kind: "system"; item: TranscriptItem; title: string; text: string }
   | { kind: "tool"; item: ToolItem; tool: ToolKind; expanded: boolean; failed: boolean }
   | { kind: "status"; item: Extract<TranscriptItem, { type: "status" }> };
 
@@ -84,7 +85,9 @@ export function shownItems(items: TranscriptItem[], d: Density): Shown[] {
   const out: Shown[] = [];
   const lastStatus = [...items].reverse().find((i) => i.type === "status");
   for (const it of items) {
-    if (it.type === "user" || it.type === "assistant" || it.type === "raw") out.push({ kind: it.type, item: it, text: it.text });
+    const sys = it.type === "user" ? systemPrompt(it.text) : null;
+    if (sys) out.push({ kind: "system", item: it, ...sys });
+    else if (it.type === "user" || it.type === "assistant" || it.type === "raw") out.push({ kind: it.type, item: it, text: it.text });
     else if (it.type === "activity") {
       if (d !== "summary") out.push({ kind: "divider", item: it, text: it.text });
     } else if (it.type === "status") {
@@ -103,8 +106,29 @@ export function shownItems(items: TranscriptItem[], d: Density): Shown[] {
   return out;
 }
 
-/** Only raw blocks (or nothing): the parser did not understand this harness's output. */
-export const onlyRaw = (items: TranscriptItem[]): boolean => items.every((i) => i.type === "raw");
+/**
+ * Only raw blocks: the parser did not understand this harness's output. An empty transcript is not
+ * that (the scrollback is not read yet, or the pane is blank).
+ */
+export const onlyRaw = (items: TranscriptItem[]): boolean => items.length > 0 && items.every((i) => i.type === "raw");
+
+/**
+ * A prompt jonggrang typed into the agent's pane (hooks, the board, the launch prompt), not the user:
+ * its card title and body, else null. Claude Code draws these as `❯ …` like the user's own prompts.
+ */
+export function systemPrompt(text: string): { title: string; text: string } | null {
+  const t = text.trim();
+  const rest = (head: string) => t.slice(head.length).trim();
+  let m = /^\[Link: (\d+) message\(s\) received\]/.exec(t);
+  if (m) return { title: m[1] === "1" ? "1 message" : `${m[1]} messages`, text: rest(m[0]) };
+  m = /^\[jonggrang\][^\n]*?:/.exec(t);
+  if (m) return { title: m[0].slice(12, -1).trim() || "jonggrang", text: rest(m[0]) };
+  if (/^<system-reminder>/.test(t)) return { title: "System", text: t.replace(/<\/?system-reminder>/g, "").trim() };
+  if (/^▶ resume\b/.test(t)) return { title: "Resume", text: t.slice(1).trim() };
+  if (/^Task [\w.-]+ \(.*\) passed its gate and awaits your review/s.test(t)) return { title: "Review request", text: t };
+  if (/^You are [\w-]+, a \w+ (?:worker|lead|reviewer) in a jonggrang team/.test(t)) return { title: "Launch prompt", text: t };
+  return null;
+}
 
 /** `@path` mentions in a draft, in order, without duplicates. */
 export function mentionsOf(draft: string): string[] {

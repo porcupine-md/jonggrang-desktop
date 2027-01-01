@@ -42,6 +42,8 @@ const hooks: Record<string, () => void> = {
   "pick-worker-4": () => agent.set("worker-4"),
   "pick-lead": () => agent.set("lead"),
   // A pane whose output the parser cannot structure.
+  "hook-link": () =>
+    backend.setPaneText("w1:p1", '❯ [Link: 1 message(s) received]\n\n  From "jonggrang":\n  worker-1 left\n\n● Nothing needs doing.\n\n✻ Worked for 1s · done 12:00 PM\n'),
   "hook-raw": () => backend.setPaneText("w1:p1", "plain output line one\nplain output line two\n"),
   "hook-lease-request": () =>
     store.setLeaseRequests([{ id: "r1", from: "worker-3", glob: "src/login/**", task: "login-form", reason: "needs the error type", at: Date.now() }]),

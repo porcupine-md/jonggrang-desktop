@@ -134,8 +134,68 @@ fn claude_transcript_idle_lead() {
     assert!(items.iter().any(
         |i| matches!(i, Item::Assistant { text } if text.contains("- Ctrl-N / Ctrl-P") && text.contains("Alt-1..9"))
     ));
-    // ※ recap lines fall back to Raw.
-    assert!(items.iter().any(|i| matches!(i, Item::Raw { text } if text.starts_with("※ recap"))));
+    // ※ recap lines read as assistant text.
+    assert!(items.iter().any(|i| matches!(i, Item::Assistant { text } if text.starts_with("Recap: "))));
+}
+
+fn count(items: &[Item], f: fn(&Item) -> bool) -> usize {
+    items.iter().filter(|i| f(i)).count()
+}
+
+/// Real 0.49-era captures (operator pane_read, 200 lines): no Raw at all.
+#[test]
+fn claude_real_scrollback_is_structured() {
+    for f in ["claude-lead-real.scroll.txt", "claude-reviewer-real.scroll.txt", "claude-worker-real.scroll.txt"] {
+        let items = parse_transcript(&fixture(f), "claude");
+        assert!(items.len() >= 10, "{f}: {items:#?}");
+        assert_eq!(count(&items, |i| matches!(i, Item::Raw { .. })), 0, "{f}: {items:#?}");
+        assert!(count(&items, |i| matches!(i, Item::User { .. })) >= 1, "{f}");
+        // The input box, footer and harness notices never become conversation.
+        for i in &items {
+            if let Item::User { text } | Item::Assistant { text } = i {
+                assert!(!text.contains("bypass permissions") && !text.contains("Auto-update failed"), "{f}: {text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn claude_real_lead() {
+    let items = parse_transcript(&fixture("claude-lead-real.scroll.txt"), "claude");
+    // The window starts mid-item: that tail is dropped, not kept as Raw.
+    assert!(matches!(&items[0], Item::Activity { .. } | Item::Assistant { .. }), "{:?}", items[0]);
+    // `● Ran 1 stop hook` + `⎿ Stop hook reported a problem` + the indented message.
+    assert!(items.iter().any(|i| matches!(i, Item::Tool { name, output, .. }
+        if name == "Hook" && output[0] == "Stop hook reported a problem" && output.iter().any(|o| o.starts_with("[Link:")))));
+    assert!(items.iter().any(|i| matches!(i, Item::User { text } if text.starts_with("[Link: 1 message(s) received]"))));
+    assert!(items.iter().any(|i| matches!(i, Item::Assistant { text } if text.starts_with("Recap: "))));
+}
+
+#[test]
+fn claude_real_reviewer() {
+    let items = parse_transcript(&fixture("claude-reviewer-real.scroll.txt"), "claude");
+    // A collapsed summary with a `⎿ $ cmd` under it: the command is a Bash card.
+    assert!(items.iter().any(|i| matches!(i, Item::Tool { name, target: Some(t), output, .. }
+        if name == "Bash" && t.starts_with("cd /home/me/") && output.iter().any(|o| o.contains("permission denied")))));
+    assert!(count(&items, |i| matches!(i, Item::Status { working: false, elapsed: Some(_), .. })) >= 5);
+}
+
+#[test]
+fn claude_real_worker_banner_and_running() {
+    let items = parse_transcript(&fixture("claude-worker-real.scroll.txt"), "claude");
+    assert!(matches!(&items[0], Item::Status { model: Some(m), .. } if m == "Opus 5.5"), "{:?}", items[0]);
+    // `⚠ Your login expires…` is dropped.
+    assert!(matches!(&items[1], Item::User { text } if text.starts_with("You are worker-1")));
+    // `● Running cd …` + `⎿ $ cd …`: one Bash card, no duplicate assistant line.
+    assert!(items.iter().any(|i| matches!(i, Item::Tool { name, target: Some(t), .. } if name == "Bash" && t.starts_with("cd "))));
+    assert!(!items.iter().any(|i| matches!(i, Item::Assistant { text } if text.starts_with("Running "))));
+    assert!(matches!(items.last(), Some(Item::Status { working: true, .. })));
+}
+
+#[test]
+fn claude_tree_glyph_results() {
+    let items = parse_transcript("● Bash(ls)\n  └ a.txt\n  └ b.txt\n", "claude");
+    assert!(matches!(&items[0], Item::Tool { output, .. } if output.len() == 2), "{items:#?}");
 }
 
 #[test]

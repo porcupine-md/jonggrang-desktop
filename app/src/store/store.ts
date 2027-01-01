@@ -64,7 +64,7 @@ export interface StoreOptions {
   eventTimeoutSec?: number;
   /** Wait before polling events again after an error (ms). */
   eventRetryMs?: number;
-  /** Lines read per pane. */
+  /** Lines of scrollback read per watched pane (the Conversation parses them). */
   paneLines?: number;
   /** Most recent event batches kept for `onEvents` replay (oldest dropped). */
   eventBuffer?: number;
@@ -80,7 +80,7 @@ const DEFAULTS: Required<StoreOptions> = {
   hiddenEvery: 4, // 1 Hz otherwise
   eventTimeoutSec: 25,
   eventRetryMs: 2000,
-  paneLines: 200,
+  paneLines: 400,
   eventBuffer: 200,
   projectTeamsMinMs: 10000,
   model: {},

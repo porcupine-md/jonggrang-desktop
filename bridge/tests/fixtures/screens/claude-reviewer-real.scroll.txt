@@ -1,0 +1,200 @@
+
+❯ Task v4-shell (v4 desktop shell: project switcher, Board/Agents/Inbox nav, agent rows, no tab chips (§1)) passed its gate and awaits your review. See its change: jonggrang diff
+  v4-shell. Call review_next to claim it, check the change against the task's goal, then review_approve {task: "v4-shell"} or review_reject {task: "v4-shell", reason}.
+
+  Called jonggrang 2 times, ran 4 shell commands
+
+● Still on v4-shell: keys, nav and the First-run routing look right. Checking the reconnect banner, then deciding.
+
+  Called jonggrang 2 times, ran 1 shell command
+
+● I approved v4-shell, so it's done. It covers the goal:
+
+  - Sidebar:
+    - A project switcher lists machines and their projects, with idle projects folded under "More".
+    - Board, Agents and Inbox are on ⌘1–3, with the amber count on Inbox.
+    - Agent rows show each agent's status from the shared status model, and the footer shows the connection and a settings gear.
+  - Top bar: the old tab chips are gone, and opening views no longer piles up hidden tabs.
+  - Reconnect and first run: while reconnecting, a banner appears over the greyed-out last data. The first-run screen shows until a project is opened, and again if the machine connection
+    is dropped.
+  - Shortcuts: ⌘4–9 jump to agents, Ctrl+Tab cycles them, ⌥⌘A goes to the next item needing you, and ⌘L focuses the composer.
+  - Drawer hookup: the task drawer is now mounted; board cards and the inbox open it on desktop.
+  - Tests: the only test removed covered the deleted tab-chip code, and the phone tests still pass.
+
+  I left three non-blocking notes:
+  1. Ctrl+L on Linux: ⌘L becomes Ctrl+L there, which may take that key away from the agent's terminal, where it usually clears the screen. A separate Linux binding, as some other shortcuts
+     already use, would avoid that.
+  2. Drawer still unwired in the agent screen: the task chip in its header doesn't open the task drawer yet; the lead is tracking it.
+  3. No latency in the footer: the store doesn't measure it yet. The first-run screen already times the host, so that value could feed the footer later.
+
+  No other task is waiting for review, so I'm ending my turn.
+
+✻ Brewed for 37s · done 12:11 PM
+
+❯ Task v4-agent-workspace (v4 agent workspace: conversation, approval card, queue chip, composer, right rail, terminal, split (§3.1-3.2)) passed its gate and awaits your review. See its
+  change: jonggrang diff v4-agent-workspace. Call review_next to claim it, check the change against the task's goal, then review_approve {task: "v4-agent-workspace"} or review_reject
+  {task: "v4-agent-workspace", reason}.
+
+  Called jonggrang, ran 4 shell commands
+
+● Reviewing v4-agent-workspace: slash commands in the composer skip the safety check I required in v4-store. Rejecting with the specific fix.
+
+  Called jonggrang 2 times
+
+● I rejected v4-agent-workspace and sent it back to worker-2 with one safety fix. The rest of the change matches the goal: the header, conversation view, approval card, right rail, split
+  view and tests.
+
+  The problem: it's the same kind of bug v4-store was rejected for, reached through a different path. A slash command typed in the composer (like /help) is typed straight into the agent's
+  terminal followed by Enter, skipping the check that holds prompts while a permission box is open. If a box is showing, that Enter picks the highlighted option, which is usually "Yes",
+  and approves a command by accident. ⌘⏎ ("type into terminal") and the Type button have the same gap, though there the user is at least typing into the terminal on purpose.
+
+  The fix I asked for: while a box is on screen, don't type from the composer into the terminal. Queue the slash command or refuse it with a visible "answer the prompt first" error, guard
+  ⌘⏎ and Type the same way, and add a test showing nothing is sent in that state.
+
+  I accepted one trade-off as-is: some old split-view tests were cut down, because the new shell no longer reaches that layout on desktop.
+
+  No other task is waiting for review, so I'm ending my turn.
+
+✻ Churned for 35s · done 12:20 PM
+
+❯ Task v4-agent-workspace (v4 agent workspace: conversation, approval card, queue chip, composer, right rail, terminal, split (§3.1-3.2)) passed its gate and awaits your review. See its
+  change: jonggrang diff v4-agent-workspace. Call review_next to claim it, check the change against the task's goal, then review_approve {task: "v4-agent-workspace"} or review_reject
+  {task: "v4-agent-workspace", reason}.
+
+  Called jonggrang 3 times, ran 1 shell command
+
+● I approved v4-agent-workspace, so it's done. worker-2 fixed the problem I rejected it for:
+
+  - The guard: while a permission or question box is open, the composer now refuses to type into the agent's terminal. That covers slash commands with ⏎, ⌘⏎ and the Type button. It shows
+    an "answer its prompt first" error and keeps what you typed.
+  - New test: it checks that nothing reaches the terminal by either route while the box is up.
+
+  The guard lives in the agent screen rather than in the store, so the store's function for typing into an agent's terminal is still unguarded for any other caller. I noted that as a
+  follow-up for a store task: move the check into the store so the rule lives in one place. In my note I gave inbox question replies as an example caller; that was a poor example, since
+  those are meant to type into the box to answer it.
+
+  No other task is waiting for review, so I'm ending my turn.
+
+✻ Cogitated for 12s · done 12:22 PM
+
+❯ Task v4-palette (v4 ⌘K palette + ⌘/ shortcut sheet (§3.7, §4; 09 and 10 PNGs)) passed its gate and awaits your review. See its change: jonggrang diff v4-palette. Call review_next to
+  claim it, check the change against the task's goal, then review_approve {task: "v4-palette"} or review_reject {task: "v4-palette", reason}.
+
+  Searched for 1 pattern, called jonggrang 2 times, ran 3 shell commands, did not run 1 other call
+  ⎿  $ cd /home/me/KOKO/jonggrang-desktop/app && grep -n "keymap.bind" -A4 src/screens/overlays/*.tsx src/screens/drawer/TaskDrawer.tsx | head -40; grep -rn "keymap"
+     ../node_modules/nsh/*.d.ts 2>/dev/null | head -5; find / -path /proc -prune -o -name "*.d.ts" -path "*nsh*" -print 2>/dev/null | xargs g…
+  ⎿  1 action not run · permission denied
+     │ Reason: PreToolUse:Bash hook error: DENIED: '/' is the tunnel's key store (host and device keys, paired devices; docs/tunnel.md). Agents may not read it, search it or list it.
+
+● The palette registers its ⌘⏎ binding when it opens, and nsh runs the newest matching binding, so it takes ⌘⏎ over a drawer underneath: no accidental approve. Approving.
+
+  Called jonggrang 2 times
+
+● I approved v4-palette, so it's done.
+
+  - One keymap for both overlays: the ⌘K palette and the ⌘/ shortcut sheet now read the same table, defined with the app's menu. The sheet shows it in three columns.
+  - Palette:
+    - It's 640 wide over a dark backdrop, with > @ # prefixes.
+    - Results are grouped into Commands, Agents, Tasks and Files, with status pills and shortcuts.
+    - ⌘⏎ opens a result in a split.
+    - When a review is waiting for you it offers Approve, Reject and Open review queue.
+
+  The author flagged one risk: the task drawer also binds ⌘⏎ (to approve), so with the palette open on top of the drawer, ⌘⏎ might approve the task. I checked the key handling's
+  documentation: when two bindings share a key, the newest one wins. The palette binds ⌘⏎ when it opens, after the drawer, so it takes the key and nothing gets approved by accident. No
+  test covers that case yet; I suggested adding one.
+
+  No other task is waiting for review, so I'm ending my turn.
+
+✻ Sautéed for 31s · done 12:22 PM
+
+❯ [Link: 1 message(s) received]
+
+  From "jonggrang":
+  worker-1 left
+
+  Called jonggrang
+
+● worker-1 has left the team; nothing needs doing. No task is waiting for review, so I'm ending my turn.
+
+✻ Worked for 3s · done 12:22 PM
+
+❯ Task v4-shell-wiring (Shell: pass openTask to the agent workspace; app splits must render the v4 Workspace) passed its gate and awaits your review. See its change: jonggrang diff
+  v4-shell-wiring. Call review_next to claim it, check the change against the task's goal, then review_approve {task: "v4-shell-wiring"} or review_reject {task: "v4-shell-wiring",
+  reason}.
+
+  Called jonggrang 3 times, ran 1 shell command
+
+● I approved v4-shell-wiring, so it's done. It completes the three follow-ups left over from the agent workspace:
+
+  1. Task chip and "Diff ↗" open the task drawer: they now open it at the right tab and file on desktop, instead of the old details pane. Other layouts still use the old pane.
+  2. Side-by-side agent views get the new workspace: the old one-line view is kept only for terminal splits mirrored from the host, which are now marked with an explicit flag.
+  3. Host splits have test coverage again: the test setup gained a way to open one, since the tab chips tests used to reach them through are gone.
+
+  New tests check each part:
+  - Both panes of a side-by-side view show the new workspace.
+  - The task chip opens the drawer on the matching task, not the old pane.
+  - A host split still shows the old one-line view.
+
+  No other task is waiting for review, so I'm ending my turn.
+
+✻ Sautéed for 13s · done 12:25 PM
+
+❯ [Link: 1 message(s) received]
+
+  From "jonggrang":
+  worker-2 left
+
+  Called jonggrang
+
+● worker-2 has left the team; nothing needs doing. No task is waiting for review, so I'm ending my turn.
+
+✻ Worked for 3s · done 12:26 PM
+
+❯ Task v4-realhost-check (v4: run against the real local jonggrang, screenshot every view, fix what is broken) passed its gate and awaits your review. See its change: jonggrang diff
+  v4-realhost-check. Call review_next to claim it, check the change against the task's goal, then review_approve {task: "v4-realhost-check"} or review_reject {task: "v4-realhost-check",
+  reason}.
+
+  Read 1 file, called jonggrang 4 times, ran 2 shell commands
+
+● I approved v4-realhost-check, so it's done. worker-5 ran the app against the real local jonggrang and saved screenshots of every view in design/previews/v4-app/.
+  design/previews/v4-app/REPORT.md compares each one with its design mockup. I didn't open the screenshots myself.
+
+  They fixed eight real-host bugs, and most have tests:
+  - Agents that had left showed as "Working", because they borrowed a same-named pane from another project.
+  - Opening any agent raised an error toast as tall as the window; error toasts are now cut at 240 characters.
+  - Every diff and memory list in the task drawer came up empty, because the real host wraps that data differently from the mock.
+  - The token meter read "135364k / 309429k", because it used the session's running total.
+  - The Done column was cut off at 1440 wide.
+  - One app test still expected the old desktop toolbar.
+
+  The report also lists larger items for the lead:
+  - The first-run screen shows on every launch.
+  - Its project list needs a cap for hosts with many projects.
+  - Marking panes as seen fails because the host's terminal manager is older than jonggrang 0.49 expects.
+  - The SDK doesn't pass through the agent's context size.
+
+  I left one small follow-up. After the first time marking a pane as seen fails, the app stops trying for the rest of the session, even if the failure was just a brief network drop, and it
+  doesn't start again when you switch machines. Inbox "Mark all read" would then quietly stop working on hosts that support it. The fix is to give up only when the host says it doesn't
+  support that call, and to reset on each connect.
+
+  No other task is waiting for review, so I'm ending my turn.
+
+● Ran 1 stop hook
+  ⎿  Stop hook reported a problem
+     You have unread messages. Read them and act on them before stopping.
+
+     [Link: 1 message(s) received]
+
+     From "jonggrang":
+     worker-1 rejoined as worker (claude)
+
+  Called jonggrang
+
+● worker-1 has rejoined the team; nothing needs doing. No task is waiting for review, so I'm ending my turn.
+
+✻ Churned for 32s · done 12:41 PM
+                                                                                                               ✘ Auto-update failed: no write permission to npm prefix · Run claude doctor
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❯
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 1 agent

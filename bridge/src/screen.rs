@@ -699,6 +699,8 @@ fn is_activity(t: &str) -> bool {
         return false;
     }
     t.split(", ").all(|part| {
+        // `did not run 1 other call`
+        let part = if part.starts_with("did not run ") { "ran 1 call" } else { part };
         let mut w = part.split_whitespace();
         let verb = w.next().unwrap_or("").to_ascii_lowercase();
         ACTIVITY_VERBS.contains(&verb.as_str()) && part.split_whitespace().count() <= 4
@@ -754,6 +756,22 @@ fn parse_claude(text: &str) -> Vec<Item> {
             open = false;
             continue;
         }
+        // The window starts inside an item whose head scrolled off: drop its tail.
+        if items.is_empty() && indent >= 2 {
+            continue;
+        }
+        // Harness notices (`⚠ Your login expires…`, `✘ Auto-update failed…`, often
+        // right-aligned above the input box): dropped. Not a Status either: the
+        // app shows only the last status, and a notice must not hide the spinner.
+        if is_harness_notice(t) {
+            open = false;
+            continue;
+        }
+        if let Some(r) = t.strip_prefix("※ recap:").filter(|_| indent == 0) {
+            items.push(Item::Assistant { text: format!("Recap: {}", r.trim()) });
+            open = true;
+            continue;
+        }
         if let Some(p) = t.strip_prefix("❯ ").filter(|_| indent == 0) {
             items.push(Item::User { text: p.trim().to_string() });
             open = true;
@@ -768,8 +786,12 @@ fn parse_claude(text: &str) -> Vec<Item> {
             open = true;
             continue;
         }
-        if let Some(rest) = t.strip_prefix('⎿') {
+        if let Some(rest) = t.strip_prefix('⎿').or_else(|| t.strip_prefix('└')) {
             let rest = rest.trim();
+            if open || matches!(items.last(), Some(Item::Activity { .. })) {
+                promote_to_tool(&mut items, rest);
+                open = open || matches!(items.last(), Some(Item::Tool { .. }));
+            }
             match items.last_mut() {
                 Some(tool @ Item::Tool { .. }) if open => {
                     tool_metrics(tool, rest);
@@ -846,6 +868,40 @@ fn parse_claude(text: &str) -> Vec<Item> {
         open = false;
     }
     items
+}
+
+/// A `⎿` result under a line that is not a tool head: Claude's collapsed
+/// summary (`Searched for 1 pattern, ran 2 shell commands` then `⎿ $ cmd`),
+/// `Running cmd…`, or `Ran 1 stop hook`. Makes the last item a tool the
+/// result can attach to.
+fn promote_to_tool(items: &mut Vec<Item>, result: &str) {
+    let head = match items.last() {
+        Some(Item::Activity { text }) => text.clone(),
+        Some(Item::Assistant { text }) if !text.contains('\n') => text.clone(),
+        _ => return,
+    };
+    let low = head.to_ascii_lowercase();
+    if let Some(cmd) = result.strip_prefix("$ ") {
+        // `Running cmd…` only repeats the command the tool shows.
+        if low.starts_with("running ") && matches!(items.last(), Some(Item::Assistant { .. })) {
+            items.pop();
+        }
+        items.push(new_tool("Bash", Some(cmd.trim().to_string())));
+        return;
+    }
+    let first = low.split_whitespace().next().unwrap_or("");
+    if !ACTIVITY_VERBS.contains(&first) && !low.contains("hook") {
+        return;
+    }
+    let name = if low.contains("hook") { "Hook" } else { "Tool" };
+    items.pop();
+    items.push(new_tool(name, Some(head)));
+}
+
+/// A harness notice line: `⚠ Your login expires in 2 days · run /login`,
+/// `✘ Auto-update failed: … · Run claude doctor`.
+fn is_harness_notice(t: &str) -> bool {
+    (t.starts_with("⚠ ") || t.starts_with("✘ ")) && (t.contains(" · ") || t.contains("/login"))
 }
 
 /// A sentence of prose: a capital, three words or more, a full stop.
@@ -1031,6 +1087,7 @@ mod tests {
         assert!(is_activity("Read 1 file, ran 6 shell commands"));
         assert!(is_activity("Called jonggrang"));
         assert!(is_activity("Calling jonggrang, running 3 shell commands…"));
+        assert!(is_activity("Searched for 1 pattern, ran 3 shell commands, did not run 1 other call"));
         assert!(!is_activity("Read the file and then fix the bug"));
         assert!(!is_activity("The store has no way to run it."));
     }

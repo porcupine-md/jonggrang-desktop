@@ -2,7 +2,7 @@
 // header, conversation from the transcript, approval card keys, queued chip,
 // composer, right rail, Terminal tab with the prompt bar, split.
 import { expect, open, test } from "nsh/test";
-import { answerButtons, changedFiles, checksOf, mentionQuery, mentionsOf, shownItems, toolMeta } from "../agent";
+import { answerButtons, changedFiles, checksOf, mentionQuery, mentionsOf, onlyRaw, shownItems, systemPrompt, toolMeta } from "../agent";
 import type { NeedsInput, TranscriptItem } from "../../store";
 
 const ENTRY = "./workspace.entry.tsx";
@@ -38,6 +38,20 @@ test("model: density, tool meta, mentions, diff stat, checks", () => {
   ]);
   expect(checksOf("review", true)).toEqual({ Leases: "ok", Gate: "failed", Review: "none", Commit: "none" });
   expect(checksOf("approval", true).Review).toBe("pending");
+});
+
+test("model: hook-injected prompts are system cards, not the user's; an empty transcript is not 'only raw'", () => {
+  expect(systemPrompt('[Link: 2 message(s) received]\n\nFrom "jonggrang":\nworker-1 left')).toEqual({ title: "2 messages", text: 'From "jonggrang":\nworker-1 left' });
+  expect(systemPrompt("[jonggrang] board update:\n- ✔ v4-shell done")?.title).toBe("board update");
+  expect(systemPrompt("Task v4-store (v4 store: one status model) passed its gate and awaits your review. See its change")?.title).toBe("Review request");
+  expect(systemPrompt("▶ resume t3: t1 is done")?.title).toBe("Resume");
+  expect(systemPrompt("<system-reminder>be brief</system-reminder>")).toEqual({ title: "System", text: "be brief" });
+  expect(systemPrompt("You are worker-1, a claude worker in a jonggrang team. Loop: call task_next")?.title).toBe("Launch prompt");
+  expect(systemPrompt("please fix the [Link: 1 message(s) received] parsing")).toBe(null);
+  const shown = shownItems([{ type: "user", text: "[Link: 1 message(s) received]\n\nFrom \"worker-3\":\nFYI" }, { type: "user", text: "go" }], "normal");
+  expect(shown.map((s) => s.kind)).toEqual(["system", "user"]);
+  expect(onlyRaw([])).toBe(false);
+  expect(onlyRaw([{ type: "raw", text: "x" }])).toBe(true);
 });
 
 test("approval buttons: Deny (esc) first, the first yes amber, exact keys", () => {
@@ -179,6 +193,16 @@ test("desktop: only raw output shows the Live terminal notice; its link opens th
   await app.waitFor("id:conversation");
   await app.press("id:pick-lead");
   await app.waitFor("id:workspace-terminal");
+});
+
+test("desktop: a [Link] prompt from a hook draws as a jonggrang card, not a You bubble", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.press("id:pick-lead");
+  await app.press("id:hook-link");
+  await app.waitFor("id:tx-system");
+  expect(app.texts("id:tx-system-title").join("")).toBe("1 message");
+  expect(app.shows("id:tx-user")).toBe(false);
+  expect(app.shows("id:live-terminal-notice")).toBe(false);
 });
 
 test("desktop: Terminal tab frames the live pane; the prompt bar sends keys; ⌘⏎ Type goes to the pane", async () => {

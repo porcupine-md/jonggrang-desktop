@@ -43,6 +43,22 @@ export function TranscriptItemView(props: TranscriptItemProps) {
           </View>
         </View>
       );
+    case "system":
+      return (
+        <View testID="tx-system" class="flex-row overflow-hidden rounded-md border border-hairline bg-surface">
+          <View class="w-[3px] bg-tone-blue" />
+          <View class="flex-1 gap-1 px-3 py-2">
+            <View class="flex-row items-center gap-1.5">
+              <Label size="sm" tone="strong" medium>jonggrang</Label>
+              <Label size="sm" tone="faint">·</Label>
+              <Label testID="tx-system-title" size="sm" tone="muted">{s.title}</Label>
+            </View>
+            <If when={s.text}>
+              <Text class="text-[13px] leading-[19px] text-muted-foreground line-clamp-6">{s.text}</Text>
+            </If>
+          </View>
+        </View>
+      );
     case "assistant":
       return (
         <View testID="tx-assistant">
@@ -167,6 +183,9 @@ export function TranscriptList(props: TranscriptListProps) {
             </BaseButton>
           </If>
         </View>
+      </If>
+      <If when={props.items.length === 0}>
+        <Label testID="conversation-empty" size="sm" tone="faint" class="self-center">Nothing in this agent's scrollback yet.</Label>
       </If>
       <Each of={shown()}>{(s) => <TranscriptItemView item={s()} agent={props.agent} onDiff={props.onDiff} />}</Each>
     </Scroll>

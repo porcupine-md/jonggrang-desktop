@@ -7,6 +7,10 @@ Real captures, read-only through the operator's pane_read on a local host
                               summaries, a ⎿ result, the input box and status line
   claude-idle.scroll.txt      Claude Code 2.1 lead, scrollback: [Link] prompts, ● replies,
                               ✻ turn-end lines, ※ recap, the empty input box
+  claude-lead-real.scroll.txt      Claude Code 2.1.336 lead, operator pane_read {lines: 200}:
+  claude-reviewer-real.scroll.txt  starts mid-item; [Link]/board/review-request prompts; a stop
+  claude-worker-real.scroll.txt    hook under ⎿; collapsed summaries with ⎿ $ cmd; ※ recap; ⚠/✘
+                                   notices; the banner; `● Running …` mid-turn (worker)
   pi-working.screen.txt       pi, mid-turn: $ commands, write, "Took", "── ⠏ Working ──",
                               the footer (cwd, tokens/cost/context)
   pi-idle.scroll.txt          pi, idle: $ commands, codemode, ✓ tool lines, footer
