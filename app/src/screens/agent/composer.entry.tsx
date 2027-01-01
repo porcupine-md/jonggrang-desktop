@@ -5,7 +5,7 @@
 // dock to the lead. `opened` records View presses, `calls` the host calls.
 import { mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
-import { MockBackend, setStore } from "../../store";
+import { markDelivered, MockBackend, setStore } from "../../store";
 import { V4_SCREENS } from "../../store";
 import { requestComposerFocus } from "../../shell/menu";
 import { Composer } from "./Composer";
@@ -75,6 +75,22 @@ mount(() => (
           <View testID="footer-plan" role="button" onPress={footerPlan} class="h-4 w-4">
             <Text class="text-foreground">·</Text>
           </View>
+          {/* v6 F1: the host refuses the lead's prompts ("not ready"), then takes them again. */}
+          <View testID="lead-blocked" role="button" onPress={() => (backend.failures.agentPrompt = "agent in w1:p1 is not ready (blocked); nothing was sent")} class="h-4 w-4">
+            <Text class="text-foreground">·</Text>
+          </View>
+          <View testID="lead-ready" role="button" onPress={() => delete backend.failures.agentPrompt} class="h-4 w-4">
+            <Text class="text-foreground">·</Text>
+          </View>
+          <View testID="lead-broken" role="button" onPress={() => (backend.failures.agentPrompt = "connection lost")} class="h-4 w-4">
+            <Text class="text-foreground">·</Text>
+          </View>
+          <View testID="toggle-dock" role="button" onPress={() => dock.set(!dock())} class="h-4 w-4">
+            <Text class="text-foreground">·</Text>
+          </View>
+          <View testID="deliver-lead" role="button" onPress={() => markDelivered(store.currentProject() ?? null, "lead", "ship the search task")} class="h-4 w-4">
+            <Text class="text-foreground">·</Text>
+          </View>
           <Text testID="opened" class="text-foreground text-[8px]">{opened().join(" ")}</Text>
           <Text testID="self" class="text-foreground text-[8px]">{sentSelf().join(" | ")}</Text>
           <Text testID="typed" class="text-foreground text-[8px]">{typed().join(" | ")}</Text>
@@ -119,6 +135,8 @@ mount(() => (
             typeToTerminal={(t) => store.typeToPane("lead", t)}
             stop={() => {}}
             onClose={() => dock.set(false)}
+            onViewAgent={(a) => opened.set([...opened(), a])}
+            queueSlot
           />
         </If>
       </View>

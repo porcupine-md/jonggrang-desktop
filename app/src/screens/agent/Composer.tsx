@@ -12,16 +12,21 @@
 // composerFocusRequest) focuses the input.
 import { cleanup, effect, type InputRef, type JSX, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
-import type { QueuedPrompt, Store } from "../../store";
+import { clearDelivered, DELIVERED_MAX_MS, deliveredTo, type DeliveredPrompt, draftKey, draftOf, markDelivered, pickedUp, type QueuedPrompt, setDraft, type Store } from "../../store";
 import { ActionButton, errorText, Icon, IconButton, Label, Menu, type MenuEntry } from "../../ui";
 import { composerFocusRequest, shortcutLabel } from "../../shell/menu";
 import { friendlyModel, insertMention, kTokens, mentionQuery, mentionsOf, modelBudget, modelMatches, modelSwitchOf, SLASH_COMMANDS, slashQuery } from "./model";
-import { leadingAgent, RecipientChip, RecipientMenu, recipientsOf, type RecipientOption } from "./Recipient";
+import { holdWording, isNotReadyError, leadingAgent, notReadyReason, RecipientChip, RecipientMenu, recipientsOf, type RecipientOption, sendOrHold, type SendOutcome } from "./Recipient";
 
 export interface QueuedChipProps {
   agent: string;
   queued: QueuedPrompt;
   canAct: boolean;
+  /** Why the agent cannot take it now ("trust prompt open"): the chip reads "sends when X is
+   * ready (…)" instead of "sends when X is free" (v6 F1). */
+  reason?: string | null;
+  /** "Open X" after the reason: opens the agent to answer what holds it. */
+  onOpen?: () => void;
   onEdit: () => void;
   onRemove: () => void;
   onSendNow: () => void;
@@ -33,7 +38,14 @@ export function QueuedChip(props: QueuedChipProps) {
       <View testID="queued-chip" class="h-9 flex-row items-center gap-2 rounded-lg border border-hairline bg-surface px-3">
         <Text class="rounded-[4px] bg-primary/20 px-1.5 text-[11px] leading-[16px] text-tone-blue">Queued</Text>
         <Label testID="queued-text" class="flex-1" tone="text" truncate>{`“${props.queued.text}”`}</Label>
-        <Label size="sm" tone="faint">{`sends when ${props.agent} is free${props.queued.volatile ? " · lost if the app quits" : ""}`}</Label>
+        <Label testID="queued-when" size="sm" tone="faint">
+          {`${props.reason ? holdWording(props.agent, props.reason) : `sends when ${props.agent} is free`}${props.queued.volatile ? " · lost if the app quits" : ""}`}
+        </Label>
+        <If when={props.reason && props.onOpen}>
+          <BaseButton testID="queued-open" accessibilityLabel={`Open ${props.agent}`} onPress={() => props.onOpen!()} class="rounded-md px-1 hover:bg-raised">
+            <Text class="text-[12px] leading-[16px] font-medium text-tone-blue">{`Open ${props.agent}`}</Text>
+          </BaseButton>
+        </If>
         <If when={props.canAct}>
           <Tipped text="Edit">
             <IconButton testID="queued-edit" icon="pencil" label="Edit" tone="muted" size="sm" onPress={props.onEdit} />
@@ -47,6 +59,118 @@ export function QueuedChip(props: QueuedChipProps) {
       {/* A failed send is never silent: the reason under the chip, the text still queued. */}
       <If when={props.queued.error}>
         <Label testID="queued-error" size="sm" tone="red">{`✖ Not sent: ${props.queued.error ?? ""}`}</Label>
+      </If>
+    </View>
+  );
+}
+
+export interface DeliveredChipProps {
+  delivered: DeliveredPrompt;
+  onDismiss: () => void;
+}
+
+/** v6 F11: the host handed the prompt to a busy agent; it runs after the agent's current turn.
+ * It stays until the agent picks it up (its transcript shows the turn). */
+export function DeliveredChip(props: DeliveredChipProps) {
+  return (
+    <View testID="delivered-chip" class="h-9 flex-row items-center gap-2 rounded-lg border border-hairline bg-surface px-3">
+      <Text class="rounded-[4px] bg-tone-green/20 px-1.5 text-[11px] leading-[16px] text-tone-green">Delivered</Text>
+      <Label testID="delivered-text" class="flex-1" tone="text" truncate>{`“${props.delivered.text}”`}</Label>
+      <Label testID="delivered-when" size="sm" tone="faint">runs after the current turn</Label>
+      <Tipped text="Hide">
+        <IconButton testID="delivered-dismiss" icon="close" label="Hide" tone="muted" size="sm" onPress={props.onDismiss} />
+      </Tipped>
+    </View>
+  );
+}
+
+export interface QueueSlotProps {
+  store: Store;
+  agent: string;
+  canAct: boolean;
+  /** The chip's Edit: the text goes back into the composer. */
+  onEdit: (text: string) => void;
+  /** "Open <agent>" next to a not-ready reason. */
+  onOpen?: (agent: string) => void;
+}
+
+/**
+ * The agent's outgoing message above the composer: the queued chip while it waits, then the
+ * delivered chip (F11) from the moment the host hands it over until the agent starts it. A
+ * host-held prompt that leaves the host's queue without the user removing it was delivered.
+ */
+export function QueueSlot(props: QueueSlotProps) {
+  const s = props.store;
+  const project = () => s.currentProject() ?? null;
+  const queued = () => s.queue()[props.agent] ?? null;
+  const delivered = () => (queued() ? null : deliveredTo(project(), props.agent));
+  const view = () => s.agentView(props.agent);
+  const reason = () => {
+    if (view()?.busy) return null;
+    return notReadyReason(view()) ?? (isNotReadyError(queued()?.error ?? null) ? "the host says it is not ready" : null);
+  };
+
+  let prev: QueuedPrompt | null = untracked(queued);
+  let prevAgent = untracked(() => props.agent);
+  let userRemoved = false;
+  effect(() => {
+    const a = props.agent;
+    const q = queued();
+    if (a !== prevAgent) {
+      prevAgent = a;
+      prev = q;
+      userRemoved = false;
+      return;
+    }
+    const was = prev;
+    prev = q;
+    if (was && !q && was.hostId != null && !userRemoved) untracked(() => markDelivered(project(), a, was.text));
+    if (!q) userRemoved = false;
+  });
+  // While a delivered chip shows: read the agent's transcript, clear the chip once the turn shows.
+  effect(() => {
+    const d = delivered();
+    if (!d) return;
+    return untracked(() => s.watchTranscript(d.agent));
+  });
+  effect(() => {
+    const d = delivered();
+    if (!d) return;
+    const turns = s
+      .transcript(d.agent)
+      .slice(-20)
+      .flatMap((i) => (i.type === "user" ? [i.text] : []));
+    if (pickedUp(d.text, turns)) return void untracked(() => clearDelivered(project(), d.agent));
+    const left = d.at + DELIVERED_MAX_MS - Date.now();
+    const timer = setTimeout(() => clearDelivered(untracked(project), d.agent), Math.max(0, left));
+    return () => clearTimeout(timer);
+  });
+
+  return (
+    <View testID="queue-slot">
+      <If when={queued()}>
+        <QueuedChip
+          agent={props.agent}
+          queued={queued()!}
+          canAct={props.canAct}
+          reason={reason()}
+          onOpen={props.onOpen ? () => props.onOpen!(props.agent) : undefined}
+          onEdit={() => {
+            const q = queued();
+            if (!q) return;
+            userRemoved = true;
+            props.onEdit(q.text);
+            void s.removeQueued(props.agent).catch(() => undefined);
+          }}
+          onRemove={() => {
+            userRemoved = true;
+            void s.removeQueued(props.agent).catch(() => undefined);
+          }}
+          onSendNow={() => void s.sendQueuedNow(props.agent).catch(() => undefined)}
+        />
+      </If>
+      <If when={delivered()}>
+        <DeliveredChip delivered={delivered()!} onDismiss={() => clearDelivered(project(), props.agent)} />
       </If>
     </View>
   );
@@ -105,7 +229,17 @@ export const MODEL_CONFIRM_MS = 20000;
 /** After a send to another agent: the toast line. */
 export interface SentNote {
   agent: string;
-  how: "sent" | "queued";
+  how: SendOutcome;
+  /** Held: why the agent cannot take it now ("trust prompt open"). */
+  reason?: string | null;
+}
+
+/** The note's line for a send outcome. */
+export function sentNoteText(n: SentNote): string {
+  if (n.how === "held") return `Queued · ${holdWording(n.agent, n.reason ?? null)}`;
+  if (n.how === "delivered") return `Delivered to ${n.agent} · runs after the current turn`;
+  if (n.how === "queued") return `Queued for ${n.agent}`;
+  return `Sent to ${n.agent}`;
 }
 
 // ------------------------------------------------------------------ Composer
@@ -151,6 +285,8 @@ export interface ComposerProps {
   onViewAgent?: (agent: string) => void;
   /** Esc in an empty composer (the Board dock closes). */
   onClose?: () => void;
+  /** Show the recipient's queued / delivered chip above the box (QueueSlot). */
+  queueSlot?: boolean;
   /** Focus the input when it mounts (the Board dock). */
   autoFocus?: boolean;
   /** How long a picked model waits for the transcript to confirm it (default MODEL_CONFIRM_MS). */
@@ -159,7 +295,23 @@ export interface ComposerProps {
 }
 
 export function Composer(props: ComposerProps) {
-  const draft = signal("");
+  // The draft survives navigation (v6 F1): with a store it lives in store/drafts.ts, keyed by this
+  // composer's place (testID), the project and the view's agent.
+  const localDraft = signal("");
+  const key = () => (props.store ? draftKey(props.testID ?? "composer", props.store.currentProject() ?? null, props.recipient ?? props.agent) : null);
+  const draft = Object.assign(
+    () => {
+      const k = key();
+      return k ? draftOf(k) : localDraft();
+    },
+    {
+      set: (v: string) => {
+        const k = untracked(key);
+        if (k) setDraft(k, v);
+        else localDraft.set(v);
+      },
+    },
+  );
   const sending = signal(false);
   const error = signal<string | null>(null);
   const picks = signal<string[]>([]);
@@ -246,8 +398,14 @@ export function Composer(props: ComposerProps) {
   const showNote = (n: SentNote) => {
     note.set(n);
     if (noteTimer !== undefined) clearTimeout(noteTimer);
-    noteTimer = setTimeout(() => note.set(null), 6000);
+    noteTimer = undefined;
+    // A held message's note stays while it waits (it turns into "Sent" below).
+    if (n.how !== "held") noteTimer = setTimeout(() => note.set(null), 6000);
   };
+  effect(() => {
+    const n = note();
+    if (n?.how === "held" && props.store && !props.store.queue()[n.agent]) untracked(() => showNote({ agent: n.agent, how: "sent" }));
+  });
 
   const run = async (fn: () => Promise<unknown>) => {
     if (sending()) return;
@@ -262,11 +420,19 @@ export function Composer(props: ComposerProps) {
       sending.set(false);
     }
   };
+  /** Sent, delivered, queued, or held until the recipient is ready (v6 F1): never dropped. */
   const sendText = async (t: string) => {
-    if (self() || !props.store) return props.send(t);
+    const store = props.store;
+    if (!store) return props.send(t);
     const name = to();
-    const how = await props.store.prompt(name, t);
-    showNote({ agent: name, how });
+    const mine = self();
+    const reason = notReadyReason(store.agentView(name));
+    const how = await sendOrHold(store, name, t, () => (mine ? props.send(t) : store.prompt(name, t)));
+    if (how === "delivered") markDelivered(store.currentProject() ?? null, name, t);
+    // "Sent" toasts only for another agent; the rest is said by the chip above the box when the
+    // slot shows, else by the note (the workspace's own chip already shows a plain queue).
+    const say = how === "sent" ? !mine : !props.queueSlot && !(mine && how === "queued");
+    if (say) showNote({ agent: name, how, reason });
     return how;
   };
   /** ⏎: a slash command goes into the pane; anything else is sent or queued. */
@@ -391,6 +557,9 @@ export function Composer(props: ComposerProps) {
 
   return (
     <View testID={props.testID ?? "composer"} class="gap-1.5">
+      <If when={props.queueSlot && props.store}>
+        <QueueSlot store={props.store!} agent={to()} canAct={props.store!.canAct()} onEdit={(t) => (draft.set(t), input?.focus())} onOpen={props.onViewAgent} />
+      </If>
       <If when={menuOpen() && props.store}>
         <RecipientMenu testID="recipient-menu" options={options()} current={to()} onPick={pick} onClose={() => menuOpen.set(false)} />
       </If>
@@ -560,13 +729,13 @@ export function Composer(props: ComposerProps) {
       </View>
       <If when={note()}>
         <View testID="composer-sent" class="h-8 flex-row items-center gap-2 self-start rounded-lg border border-border bg-popover px-3">
-          <Icon name="circle-check" size={14} color="tone-green" />
+          <Icon name={note()!.how === "held" ? "circle-dashed" : "circle-check"} size={14} color={note()!.how === "held" ? "tone-amber" : "tone-green"} />
           <Text testID="composer-sent-text" class="text-[12.5px] leading-[16px] text-popover-foreground">
-            {note()!.how === "queued" ? `Queued for ${note()!.agent}` : `Sent to ${note()!.agent}`}
+            {sentNoteText(note()!)}
           </Text>
           <If when={props.onViewAgent}>
             <BaseButton testID="composer-sent-view" accessibilityLabel={`View ${note()!.agent}`} onPress={() => props.onViewAgent!(note()!.agent)} class="rounded-md px-1 hover:bg-raised">
-              <Text class="text-[12.5px] leading-[16px] font-medium text-tone-blue">View</Text>
+              <Text class="text-[12.5px] leading-[16px] font-medium text-tone-blue">{note()!.how === "held" ? `Open ${note()!.agent}` : "View"}</Text>
             </BaseButton>
           </If>
           <IconButton testID="composer-sent-close" icon="x" label="Dismiss" tone="muted" size="sm" onPress={() => note.set(null)} />

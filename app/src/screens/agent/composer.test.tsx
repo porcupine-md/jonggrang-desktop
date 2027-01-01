@@ -4,8 +4,9 @@
 // Board's ⌘L dock to the lead, and the pure helpers.
 import { expect, open, test } from "nsh/test";
 import type { AgentView } from "../../store";
-import { autonomyOf, composerMeter } from "./Composer";
-import { filterRecipients, leadingAgent, recipientDetail, recipientsOf } from "./Recipient";
+import { draftKey, draftOf, pickedUp, resetDrafts, setDraft } from "../../store";
+import { autonomyOf, composerMeter, sentNoteText } from "./Composer";
+import { filterRecipients, holdWording, isNotReadyError, leadingAgent, notReadyReason, recipientDetail, recipientsOf, sendOrHold } from "./Recipient";
 import { keymap } from "../../shell/menu";
 
 const ENTRY = "./composer.entry.tsx";
@@ -208,4 +209,110 @@ test("workspace: the agent workspace's composer has the recipient menu (store wi
   expect(app.enabled("id:composer-recipient")).toBe(true);
   await app.press("id:composer-recipient");
   await app.waitFor("id:recipient-menu-lead");
+});
+
+// ------------------------------------------------------------------ v6 F1 / F11
+
+const TRUST = { kind: "question" as const, title: "Trust this folder?", question: "", options: [{ key: "1", label: "Yes, proceed" }], raw_box: "" };
+
+test("v6 helpers: not-ready reasons, hold wording, note lines, pickup, drafts", async () => {
+  const v = (extra: object) => ({ name: "lead", needsInput: null, confirm: null, busy: false, ...extra }) as Parameters<typeof notReadyReason>[0];
+  expect(notReadyReason(v({ needsInput: TRUST }))).toBe("trust prompt open");
+  expect(notReadyReason(v({ needsInput: { ...TRUST, kind: "permission", title: "Bash" } }))).toBe("permission prompt open");
+  expect(notReadyReason(v({ needsInput: { ...TRUST, title: "Question", options: [] } }))).toBe(null); // a plain question takes the reply
+  expect(notReadyReason(v({ hostState: "blocked" }))).toBe("blocked");
+  expect(notReadyReason(v({}))).toBe(null);
+  expect(isNotReadyError(new Error("agent in w1:p1 is not ready (blocked); nothing was sent"))).toBe(true);
+  expect(isNotReadyError(new Error("not connected"))).toBe(false);
+  expect(holdWording("lead", "trust prompt open")).toBe("sends when lead is ready (trust prompt open)");
+  expect(sentNoteText({ agent: "lead", how: "held", reason: "trust prompt open" })).toBe("Queued · sends when lead is ready (trust prompt open)");
+  expect(sentNoteText({ agent: "worker-1", how: "delivered" })).toBe("Delivered to worker-1 · runs after the current turn");
+  expect(sentNoteText({ agent: "lead", how: "sent" })).toBe("Sent to lead");
+
+  expect(pickedUp("Plan the  search\ntask", ["something else", "plan the search task"])).toBe(true);
+  expect(pickedUp("Plan the search task", ["hello"])).toBe(false);
+
+  // sendOrHold: a trust dialog holds without a call; a "not ready" refusal holds; other errors reject.
+  const held: string[] = [];
+  let view: object = { name: "lead", needsInput: TRUST, confirm: null };
+  const fake = { agentView: () => view as never, queuePrompt: (a: string, t: string) => held.push(`${a}:${t}`) };
+  let called = 0;
+  expect(await sendOrHold(fake, "lead", "goal", async () => (called++, "sent"))).toBe("held");
+  expect(called).toBe(0);
+  view = { name: "lead", needsInput: null, confirm: null };
+  expect(await sendOrHold(fake, "lead", "again", async () => Promise.reject(new Error("lead is not ready (blocked)")))).toBe("held");
+  expect(held).toEqual(["lead:goal", "lead:again"]);
+  let thrown = "";
+  await sendOrHold(fake, "lead", "x", async () => Promise.reject(new Error("boom"))).catch((e: Error) => (thrown = e.message));
+  expect(thrown).toBe("boom");
+  view = { name: "lead", needsInput: null, confirm: null, busy: true };
+  expect(await sendOrHold(fake, "lead", "y", async () => "sent")).toBe("delivered");
+
+  resetDrafts();
+  const k = draftKey("composer", "app", "lead");
+  setDraft(k, "half a thought");
+  expect(draftOf(k)).toBe("half a thought");
+  expect(draftOf(draftKey("composer", "app", "worker-1"))).toBe("");
+  setDraft(k, "");
+  expect(draftOf(k)).toBe("");
+});
+
+test("F1: the dock's draft survives closing and reopening it", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:board-dock >> id:composer-input");
+  await app.type("id:board-dock >> id:composer-input", "half a plan");
+  await app.press("toggle-dock");
+  await app.waitUntil(() => !app.shows("id:board-dock"));
+  await app.press("toggle-dock");
+  await app.waitFor("id:board-dock >> id:composer-input");
+  expect(app.value("id:board-dock >> id:composer-input")).toBe("half a plan");
+});
+
+test("F1: a send the host refuses as not ready is queued with the reason, kept, and sent later", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:board-dock >> id:composer-input");
+  await app.press("lead-blocked");
+  await app.type("id:board-dock >> id:composer-input", "build a wc clone");
+  await app.press("id:board-dock >> id:composer-send");
+  await app.waitFor("id:board-dock >> id:queued-chip");
+  expect(text(app, "id:board-dock >> id:queued-text")).toContain("build a wc clone");
+  await app.waitFor("id:board-dock >> id:queued-error");
+  expect(text(app, "id:board-dock >> id:queued-when")).toContain("sends when lead is ready");
+  // Never silent: the draft box is free again, the text is held in the chip, not lost.
+  expect(app.value("id:board-dock >> id:composer-input")).toBe("");
+  await app.press("id:board-dock >> id:queued-open");
+  expect(text(app, "id:opened")).toContain("lead");
+  await app.press("lead-ready");
+  await app.press("id:board-dock >> id:queued-send");
+  await app.waitUntil(() => !app.shows("id:board-dock >> id:queued-chip"));
+  expect(calls(app)).toContain('agentPrompt["lead","build a wc clone"');
+});
+
+test("F1: any other send error shows inline under the box and keeps the draft", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:board-dock >> id:composer-input");
+  await app.press("lead-broken");
+  await app.type("id:board-dock >> id:composer-input", "plan it");
+  await app.press("id:board-dock >> id:composer-send");
+  await app.waitFor("id:board-dock >> id:composer-error");
+  expect(text(app, "id:board-dock >> id:composer-error")).toContain("connection lost");
+  expect(app.value("id:board-dock >> id:composer-input")).toBe("plan it");
+  expect(app.shows("id:board-dock >> id:queued-chip")).toBe(false);
+});
+
+test("F11: a send to a busy agent says Delivered · runs after the current turn; the chip stays until dismissed", async () => {
+  const app = await open(ENTRY, DESK);
+  await app.waitFor("id:composer >> id:composer-input");
+  await app.waitUntil(() => app.shows("id:composer >> id:composer-stop"));
+  await app.type("id:composer >> id:composer-input", "also add a flag");
+  await app.press("id:composer >> id:composer-send");
+  await app.waitFor("id:composer >> id:composer-sent");
+  expect(text(app, "id:composer >> id:composer-sent-text")).toBe("Delivered to worker-3 · runs after the current turn");
+
+  await app.press("deliver-lead");
+  await app.waitFor("id:board-dock >> id:delivered-chip");
+  expect(text(app, "id:board-dock >> id:delivered-when")).toBe("runs after the current turn");
+  expect(text(app, "id:board-dock >> id:delivered-text")).toContain("ship the search task");
+  await app.press("id:board-dock >> id:delivered-dismiss");
+  await app.waitUntil(() => !app.shows("id:board-dock >> id:delivered-chip"));
 });

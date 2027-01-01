@@ -17,7 +17,7 @@ import { createPaneController } from "../panes/controller";
 import { stopSpec, tildePath } from "../panes/model";
 import { HeaderButton } from "../panes/PaneIcons";
 import { ApprovalCard, PromptBar } from "./ApprovalCard";
-import { Composer, QueuedChip } from "./Composer";
+import { Composer, QueueSlot } from "./Composer";
 import { PlanCard, QuestionHint } from "./QuestionHint";
 import { isPlainQuestion } from "../../store/agentModel";
 import { type Density, density, railOpen, setTabOf, tabOf, type WorkspaceTab } from "./model";
@@ -145,7 +145,6 @@ export function AgentPanel(props: PanelProps) {
     await s.typeToPane(name(), t);
   };
   const task = () => view()?.task ?? c.task();
-  const queued = () => s.queue()[name()] ?? null;
   const since = () => s.attention().find((x) => x.agent === name() && x.needsInput)?.since ?? null;
   /** When the plain question was asked: the host's state_since, else the Inbox item's age, else when it showed here. */
   const shownAt = computed(() => (question() ? Date.now() : null));
@@ -238,6 +237,7 @@ export function AgentPanel(props: PanelProps) {
         stop={() => void s.stopAgent(name()).catch(() => undefined)}
         files={files}
         store={s}
+        queueSlot
         onViewAgent={(n) => {
           // The agent's own pane and this project/machine (the view's item may carry neither),
           // as the sidebar opens it: the shell finds that agent's tab instead of none.
@@ -341,18 +341,10 @@ export function AgentPanel(props: PanelProps) {
               <If when={question()}>
                 <QuestionHint agent={name()} needs={question()!} since={questionSince()} now={now()} onReply={(t) => void s.prompt(name(), t).catch(fail)} />
               </If>
-              <If when={queued()}>
-                <QueuedChip
-                  agent={name()}
-                  queued={queued()!}
-                  canAct={canAct()}
-                  onEdit={() => {
-                    editDraft.set(queued()!.text);
-                    s.removeQueued(name());
-                  }}
-                  onRemove={() => s.removeQueued(name())}
-                  onSendNow={() => void s.sendQueuedNow(name())}
-                />
+              {/* v6 F11: queued, then "Delivered · runs after the current turn" until the agent starts it.
+                  The composer shows it (for its recipient); read-only shows it without the composer. */}
+              <If when={!canAct()}>
+                <QueueSlot store={s} agent={name()} canAct={false} onEdit={() => undefined} />
               </If>
               {composer(false)}
             </View>

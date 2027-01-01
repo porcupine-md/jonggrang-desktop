@@ -20,6 +20,7 @@ export type { Backend } from "./backend";
 export { diffText, nativeBackend, mockRequested } from "./backend";
 export { isPairCancelled } from "./promise";
 export { applyDelta } from "./delta";
+export * from "./drafts";
 export { findProject, isProjectAmbiguous, liveAgents, paneInProject, projectOfPane, projectWorkspace, qualifyPane, type ProjectTeam } from "./scope";
 export { MOCK_TOOLS, MOCK_TOOLS_050 } from "./mock";
 export { realHostBackend, REAL_PROJECTS } from "./realHost";

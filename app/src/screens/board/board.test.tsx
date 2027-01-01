@@ -409,8 +409,46 @@ test("kanban: empty board shows zero columns and the goal box to the lead", asyn
   await app.press("id:board-start-suggest-tests");
   expect(app.value("id:board-start-goal") ?? "").toContain("test suite");
   await app.press("id:board-start-send");
-  await app.waitFor("id:board-start-sent");
+  // v6 F12: the lead planning, not the same empty card.
+  await app.waitFor("id:board-start-planning");
+  expect(app.texts("id:board-start-planning-title").join("")).toBe("lead is planning · 0 tasks so far");
   expect(app.value("id:board-start-goal") ?? "").toBe("");
+});
+
+test("v6 F1 F12: a goal for a lead on its trust dialog is held, sent once trusted; the board shows it planning", async () => {
+  const app = await open("./board.planning.entry.tsx", DESKTOP);
+  await app.waitFor("id:board-start");
+  await app.waitFor("id:trust-banner");
+  await app.type("id:board-start-goal", "A wc-style CLI with tests");
+  await app.press("id:board-start-send");
+  await app.waitFor("id:board-start-planning");
+  const title = () => app.texts("id:board-start-planning-title").join("");
+  expect(title()).toBe("Queued · sends when lead is ready (trust prompt open)");
+  // Nothing went to the host yet, and the box is free for more.
+  expect(app.value("id:board-start-goal") ?? "").toBe("");
+  await app.press("id:board-start-planning-open");
+  expect(app.texts("id:opened").join("")).toContain("lead");
+  // Trusted: the held goal goes out; the lead's first task lands; the line moves above the columns.
+  await app.press("id:trust-all");
+  await app.waitFor("id:board-card-plan-1", { timeout: 8000 });
+  await app.waitFor("id:board-planning");
+  expect(app.texts("id:board-planning-title").join("")).toBe("lead is planning · 1 task so far");
+  await app.press("id:board-planning-close");
+  await app.waitUntil(() => !app.shows("id:board-planning"));
+});
+
+test("v6 F1: the New task box sends to the ready lead through the same path and clears", async () => {
+  const app = await open("./board.planning.entry.tsx", DESKTOP);
+  await app.waitFor("id:trust-banner");
+  // The empty board has no Queued box: a goal first, so the lead's task brings the columns.
+  await app.type("id:board-start-goal", "plan");
+  await app.press("id:board-start-send");
+  await app.press("id:trust-all");
+  await app.waitFor("id:board-newtask", { timeout: 8000 });
+  await app.type("id:board-newtask-input", "Add --words");
+  await app.press("id:board-newtask-add");
+  await app.waitUntil(() => app.value("id:board-newtask-input") === "");
+  expect(app.shows("id:board-newtask-error")).toBe(false);
 });
 
 test("kanban: tablet scrolls the columns sideways; phone keeps the list", async () => {

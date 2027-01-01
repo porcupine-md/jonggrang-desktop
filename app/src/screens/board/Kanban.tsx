@@ -4,14 +4,14 @@
 // header's New task is the full task_add form. Read-only mode hides every action.
 import { cleanup, effect, type InputRef, keymap, Scroll, signal, Text, untracked, View } from "nsh";
 import { Input } from "nsh/base";
-import type { AgentView, Store } from "../../store";
+import { type AgentView, draftKey, draftOf, goalSentIn, setDraft, setGoalSent, type Store } from "../../store";
 import { composerFocusRequest, shortcutLabel } from "../../shell/menu";
 import { boardStatusFor, type BoardStatus, boardViewFor, type BoardView, loadBoardViews, setBoardStatus, setBoardView } from "../../settings";
-import { ActionButton, ConfirmDialog, type ConfirmSpec, HarnessIcon, Icon, type IconName, KeyChip, Label, Menu, Pill } from "../../ui";
+import { ActionButton, ConfirmDialog, errorText, type ConfirmSpec, HarnessIcon, Icon, type IconName, KeyChip, Label, Menu, Pill } from "../../ui";
 import { heldList, listHover } from "../../ui/holdOrder";
 import { TrustAllBanner } from "../agent/ApprovalCard";
 import { Composer } from "../agent/Composer";
-import { RecipientChip, RecipientMenu, recipientsOf } from "../agent/Recipient";
+import { holdWording, isNotReadyError, notReadyReason, RecipientChip, RecipientMenu, recipientsOf, sendOrHold } from "../agent/Recipient";
 import type { ScreenProps } from "../types";
 import * as A from "./actions";
 import {
@@ -315,21 +315,90 @@ export function KanbanBoard(props: KanbanProps) {
     );
   };
 
+  // ------------------------------------------------------------ the lead planning (v6 F12)
+
+  const leadName = () => store.leadAgent()?.name ?? null;
+  const leadNow = () => (leadName() ? store.agentView(leadName()!) : null);
+  const leadQueued = () => (leadName() ? (store.queue()[leadName()!] ?? null) : null);
+  /** "sends when lead is ready (trust prompt open)". */
+  const leadHoldText = () => {
+    const v = leadNow();
+    const reason = notReadyReason(v) ?? (isNotReadyError(leadQueued()?.error ?? null) ? "the host says it is not ready" : null);
+    return holdWording(leadName() ?? "lead", reason);
+  };
+  const liveTaskCount = () => tasks().filter((t) => t.status !== "cancelled").length;
+  const goalNow = () => goalSentIn(project());
+  const planning = () => !!goalNow() && !!leadName();
+  const tasksSoFar = () => Math.max(0, liveTaskCount() - (goalNow()?.tasksBefore ?? 0));
+  const leadHeld = () => !!goalNow()?.held && !!leadQueued();
+  const leadNeedsYou = () => leadNow()?.state === "needs-you";
+  // The line goes once the lead has made tasks and stayed idle PLANNING_DONE_MS (a quiet moment
+  // between tool calls does not end it), or after PLANNING_MAX_MS whatever happens.
+  effect(() => {
+    const g = goalNow();
+    if (!g) return;
+    const v = leadNow();
+    const idle = tasksSoFar() > 0 && !leadHeld() && !v?.busy && v?.state !== "working" && v?.state !== "needs-you";
+    const p = untracked(project);
+    const left = g.at + PLANNING_MAX_MS - Date.now();
+    const timer = setTimeout(() => setGoalSent(p, null), idle ? Math.min(PLANNING_DONE_MS, Math.max(0, left)) : Math.max(0, left));
+    return () => clearTimeout(timer);
+  });
+  const planningLine = (testID: string) => (
+    <View testID={testID} class="flex-col gap-1 rounded-[8px] border border-hairline bg-background px-3 py-2">
+      <View class="flex-row items-center gap-2">
+        <Text class={`text-[13px] leading-[18px] ${leadHeld() ? "text-tone-amber" : "text-info"}`}>{leadHeld() ? "◌" : "◐"}</Text>
+        <Label testID={`${testID}-title`} tone="strong" medium class="min-w-0 shrink" truncate>
+          {leadHeld()
+            ? `Queued · ${leadHoldText()}`
+            : `${leadName()} is planning · ${tasksSoFar()} ${tasksSoFar() === 1 ? "task" : "tasks"} so far`}
+        </Label>
+        <View class="flex-1" />
+        <ActionButton testID={`${testID}-open`} label={`Open ${leadName()}`} kind="ghost" size="sm" onPress={() => openAgent(leadName()!)} />
+        <ActionButton testID={`${testID}-close`} label="Hide" kind="ghost" size="sm" onPress={() => setGoalSent(untracked(project), null)} />
+      </View>
+      <If when={!leadHeld() && leadNow()?.activity}>
+        <Label testID={`${testID}-activity`} size="sm" tone="muted" truncate>{leadNow()?.activity ?? ""}</Label>
+      </If>
+      <If when={leadHeld() && leadQueued()?.error}>
+        <Label testID={`${testID}-error`} size="sm" tone="red" truncate>{`✖ Not sent yet: ${leadQueued()?.error ?? ""}`}</Label>
+      </If>
+      <If when={!leadHeld() && leadNeedsYou()}>
+        <View class="flex-row items-center gap-2">
+          <Label testID={`${testID}-needs`} size="sm" tone="amber" class="flex-1">{`${leadName()} needs your approval to go on`}</Label>
+          <ActionButton testID={`${testID}-review`} label="Review" kind="primary" size="sm" onPress={() => openAgent(leadName()!)} />
+        </View>
+      </If>
+    </View>
+  );
+  // Above the columns once tasks are in (the empty board shows it in its box).
+  const planningBanner = (
+    <If when={planning() && !(emptyBoard() && !filtered())}>
+      <View class="px-4 pt-3">{planningLine("board-planning")}</View>
+    </If>
+  );
+
   // ------------------------------------------------------------ new task box (top of Queued)
 
-  const draft = signal("");
+  // v6 F1: both boxes keep their text in store/drafts.ts (it survives leaving the Board), a send
+  // the lead cannot take yet is held and sent when it can, and any other error shows under the box.
+  const draft = storedDraft(() => draftKey("board-newtask", project()));
   const draftError = signal<string | null>(null);
+  const draftHeld = signal(false);
   const sending = signal(false);
   const addDraft = async () => {
     const text = draft().trim();
+    const l = leadName();
     if (!text || sending()) return;
     sending.set(true);
     draftError.set(null);
+    draftHeld.set(false);
     try {
-      await store.newTask(text);
+      const how = l ? await sendOrHold(store, l, text, () => store.newTask(text)) : await store.newTask(text).then(() => "sent" as const);
       draft.set("");
+      draftHeld.set(how === "held");
     } catch (e) {
-      draftError.set(e instanceof Error ? e.message : String(e));
+      draftError.set(errorText(e));
     } finally {
       sending.set(false);
     }
@@ -366,21 +435,23 @@ export function KanbanBoard(props: KanbanProps) {
           onPress={() => void addDraft()}
         />
       </View>
+      <If when={draftHeld() && leadQueued()}>
+        <Label testID="board-newtask-held" size="sm" tone="amber">{`Queued · ${leadHoldText()}`}</Label>
+      </If>
       <If when={draftError()}>
-        <Label testID="board-newtask-error" size="sm" tone="red">{draftError()!}</Label>
+        <Label testID="board-newtask-error" size="sm" tone="red">{`✖ ${draftError()!}`}</Label>
       </If>
     </View>
   );
 
   // ------------------------------------------------------------ empty board box (§3.6)
 
-  const goal = signal("");
+  const goal = storedDraft(() => draftKey("board-goal", project()));
   /** Who the last goal went to ("" = the lead, through newTask), null before one is sent. */
   const goalSent = signal<string | null>(null);
   /** The empty box's recipient (C2's chip): the lead unless the user picks another agent. */
   const goalTo = signal<string | null>(null);
   const goalMenu = signal(false);
-  const leadName = () => store.leadAgent()?.name ?? null;
   const goalRecipient = () => goalTo() ?? leadName();
   const goalOptions = () => recipientsOf(store.liveAgentViews(), { leadFirst: true });
   const goalHarness = () => goalOptions().find((o) => o.name === goalRecipient())?.harness ?? store.leadAgent()?.kind ?? "claude";
@@ -393,12 +464,15 @@ export function KanbanBoard(props: KanbanProps) {
     goalError.set(null);
     try {
       const to = goalRecipient();
-      if (toLead() || !to) await store.newTask(text);
-      else await store.prompt(to, text);
+      const lead = toLead() || !to;
+      const before = liveTaskCount();
+      const how = to ? await sendOrHold(store, to, text, () => (lead ? store.newTask(text) : store.prompt(to, text))) : await store.newTask(text).then(() => "sent" as const);
       goal.set("");
-      goalSent.set(toLead() || !to ? "" : to);
+      goalSent.set(lead ? "" : to);
+      // F12: the board shows the lead planning from here until its tasks are in.
+      if (lead) setGoalSent(untracked(project), { text, at: Date.now(), tasksBefore: before, held: how === "held" });
     } catch (e) {
-      goalError.set(e instanceof Error ? e.message : String(e));
+      goalError.set(errorText(e));
     } finally {
       sending.set(false);
     }
@@ -471,13 +545,12 @@ export function KanbanBoard(props: KanbanProps) {
           <If when={!store.leadAgent()}>
             <Label testID="board-start-nolead" size="sm" tone="amber">No lead agent on this team: add one, or use New task.</Label>
           </If>
-          <If when={goalSent() !== null}>
-            <Label testID="board-start-sent" size="sm" tone="green">
-              {goalSent() === "" ? "Sent to the lead. Its tasks show up in Queued." : `Sent to ${goalSent()}.`}
-            </Label>
+          <If when={goalSent() !== null && goalSent() !== ""}>
+            <Label testID="board-start-sent" size="sm" tone="green">{`Sent to ${goalSent()}.`}</Label>
           </If>
+          <If when={planning()}>{planningLine("board-start-planning")}</If>
           <If when={goalError()}>
-            <Label testID="board-start-error" size="sm" tone="red">{goalError()!}</Label>
+            <Label testID="board-start-error" size="sm" tone="red">{`✖ ${goalError()!}`}</Label>
           </If>
           <Label size="xs" tone="faint" class="pt-1">OR START FROM</Label>
           <Each of={SUGGESTIONS} key={(s) => s.id}>
@@ -662,6 +735,7 @@ export function KanbanBoard(props: KanbanProps) {
           stop={() => void store.stopAgent(lead()!.name).catch(() => undefined)}
           onViewAgent={openAgent}
           onClose={() => dock.set(false)}
+          queueSlot
         />
       </View>
     </If>
@@ -675,6 +749,7 @@ export function KanbanBoard(props: KanbanProps) {
       >
         {header}
         {trustBanner}
+        {planningBanner}
         <View class="flex-1 flex-row">
           <View class="flex-1 flex-col">
             <If when={view() === "kanban"}>
@@ -708,4 +783,14 @@ export function KanbanBoard(props: KanbanProps) {
       <ConfirmDialog testID="board-dialog" spec={dialog()} onClose={() => dialog.set(null)} />
     </View>
   );
+}
+
+/** The planning line goes once the lead has made tasks and stayed idle this long (ms). */
+export const PLANNING_DONE_MS = 20_000;
+/** It never outlives this (ms). */
+export const PLANNING_MAX_MS = 30 * 60_000;
+
+/** A draft in store/drafts.ts under `key` (it follows the project), read and set like a signal. */
+function storedDraft(key: () => string) {
+  return Object.assign(() => draftOf(key()), { set: (v: string) => setDraft(untracked(key), v) });
 }

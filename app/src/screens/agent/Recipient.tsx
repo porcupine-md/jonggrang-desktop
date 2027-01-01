@@ -46,6 +46,73 @@ export function leadingAgent(draft: string, names: readonly string[]): { name: s
   return name ? { name, rest: draft.slice(m[0].length) } : null;
 }
 
+// ------------------------------------------------------------------ not ready (v6 F1)
+
+/** The parts of an agent view that say whether it can take a prompt now. */
+export type ReadinessView = Pick<AgentView, "name" | "needsInput" | "confirm" | "busy"> & { hostState?: string | null };
+
+/**
+ * Why `v` cannot take a prompt now, as the chip says it ("trust prompt open"), or null when it can.
+ * A plain question never holds a message back: the message is the reply.
+ */
+export function notReadyReason(v: ReadinessView | null | undefined): string | null {
+  if (!v) return null;
+  const n = v.needsInput;
+  if (n?.kind === "question" && n.title === "Trust this folder?") return "trust prompt open";
+  if (v.confirm) return "host confirm open";
+  if (n?.kind === "permission" || n?.kind === "yes_no") return "permission prompt open";
+  if (n?.prompt === "plan") return "plan approval open";
+  if (n && (n.prompt === "choice" || n.options.length > 0)) return "question open";
+  if (v.hostState === "blocked") return "blocked";
+  return null;
+}
+
+/** The host refused a prompt because the agent cannot take one now ("… is not ready (blocked);
+ * nothing was sent"): the text is held and sent later, not lost. */
+export function isNotReadyError(e: unknown): boolean {
+  const m = e instanceof Error ? e.message : typeof e === "string" ? e : (e as { message?: unknown } | null)?.message;
+  return typeof m === "string" && /\bnot ready\b/i.test(m);
+}
+
+/** "sends when lead is ready (trust prompt open)". */
+export function holdWording(agent: string, reason: string | null): string {
+  return `sends when ${agent} is ready${reason ? ` (${reason})` : ""}`;
+}
+
+/** What a send did: delivered and started, delivered to a busy agent (it runs after the current
+ * turn), queued on the host, or held in the app until the agent is ready. */
+export type SendOutcome = "sent" | "delivered" | "queued" | "held";
+
+/** The store calls sendOrHold needs (structural: tests may pass a fake). */
+export interface HoldStore {
+  agentView(name: string): (ReadinessView & { busy?: boolean }) | null;
+  queuePrompt(agent: string, text: string): unknown;
+}
+
+/**
+ * Sends `text` through `send`. When `agent` cannot take a prompt now (a trust or permission box,
+ * or the host says it is not ready) the text is held in the store's queue instead (its chip
+ * auto-sends once the agent is ready): never dropped, never a silent failure. Any other error
+ * rejects (the caller shows it inline and keeps the draft).
+ */
+export async function sendOrHold(store: HoldStore, agent: string, text: string, send: () => Promise<"sent" | "queued" | void>): Promise<SendOutcome> {
+  const before = store.agentView(agent);
+  // A trust dialog always refuses prompts: hold it without a failing call.
+  if (before?.needsInput?.kind === "question" && before.needsInput.title === "Trust this folder?") {
+    store.queuePrompt(agent, text);
+    return "held";
+  }
+  try {
+    const how = await send();
+    if (how === "queued") return "queued";
+    return before?.busy ? "delivered" : "sent";
+  } catch (e) {
+    if (!isNotReadyError(e)) throw e;
+    store.queuePrompt(agent, text);
+    return "held";
+  }
+}
+
 /** "role · task" under a recipient's name (workers: the task alone). */
 export const recipientDetail = (o: RecipientOption): string =>
   [o.role && o.role !== "worker" ? o.role : null, o.task].filter(Boolean).join(" · ");
