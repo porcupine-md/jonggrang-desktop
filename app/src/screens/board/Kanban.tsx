@@ -440,6 +440,8 @@ export function KanbanBoard(props: KanbanProps) {
   const goalHarness = () => goalOptions().find((o) => o.name === goalRecipient())?.harness ?? store.leadAgent()?.kind ?? "claude";
   const toLead = () => goalRecipient() === leadName();
   const goalError = signal<string | null>(null);
+  let unbindGoalKey: (() => void) | undefined;
+  cleanup(() => unbindGoalKey?.());
   const sendGoal = async () => {
     const text = goal().trim();
     if (!text || sending()) return;
@@ -480,6 +482,18 @@ export function KanbanBoard(props: KanbanProps) {
               testID="board-start-goal"
               value={goal()}
               multiline
+              // As every composer: Enter sends, Shift+Enter is a newline, Cmd/Ctrl+Enter also sends.
+              submitBehavior="submit"
+              onSubmit={() => void sendGoal()}
+              onFocus={() => {
+                unbindGoalKey?.();
+                // A multiline input keeps Cmd/Ctrl+Enter from onKeyDown: take it while focused.
+                unbindGoalKey = keymap.bind("mod+enter", () => void sendGoal(), { when: "always", overFocused: true });
+              }}
+              onBlur={() => {
+                unbindGoalKey?.();
+                unbindGoalKey = undefined;
+              }}
               placeholder="Add passwordless login with magic links. Keep the password flow working, and cover both with tests."
               accessibilityLabel="Goal for the lead"
               onChange={(e) => {

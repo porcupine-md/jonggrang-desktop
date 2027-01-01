@@ -553,6 +553,38 @@ test("kanban: ⌘L docks a composer to the lead; Esc closes it", async () => {
   await app.waitUntil(() => !app.shows("id:board-dock"));
 });
 
+test("stable: the goal box sends on Enter; Shift+Enter is a newline; Cmd/Ctrl+Enter also sends", async () => {
+  const app = await open("./board.empty.entry.tsx", DESKTOP);
+  await app.waitFor("id:board-start");
+  await app.type("id:board-start-goal", "Add a wc-style CLI");
+  await app.keyboard.press("shift+enter");
+  await app.keyboard.press("x");
+  expect(app.value("id:board-start-goal") ?? "").toBe("Add a wc-style CLI\nx");
+  expect(app.shows("id:board-start-planning")).toBe(false);
+  await app.keyboard.press("enter");
+  await app.waitFor("id:board-start-planning");
+  expect(app.value("id:board-start-goal") ?? "").toBe("");
+  await app.type("id:board-start-goal", "more");
+  await app.keyboard.press("mod+enter");
+  await app.waitUntil(() => (app.value("id:board-start-goal") ?? "") === "");
+});
+
+test("stable: the ⌘L dock to the lead sends on Enter; Shift+Enter is a newline", async () => {
+  const app = await open("./board.dock.entry.tsx", DESKTOP);
+  await app.waitFor("id:board-card-login-form");
+  await app.keyboard.press("mod+l");
+  await app.waitFor("id:board-dock");
+  await app.keyboard.press("h");
+  await app.keyboard.press("shift+enter");
+  await app.keyboard.press("i");
+  expect(app.value("id:board-dock >> id:composer-input")).toBe("h\ni");
+  await app.keyboard.press("enter");
+  await app.waitUntil(() => app.value("id:board-dock >> id:composer-input") === "");
+  await app.keyboard.press("y");
+  await app.keyboard.press("mod+enter");
+  await app.waitUntil(() => app.value("id:board-dock >> id:composer-input") === "");
+});
+
 test("kanban: empty box: recipient chip picks another agent, icons on the starts", async () => {
   const app = await open("./board.empty.entry.tsx", DESKTOP);
   await app.waitFor("id:board-start");

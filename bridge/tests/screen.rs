@@ -546,3 +546,38 @@ fn permission_box_mcp_about_mismatch_is_not_mcp() {
     let n = detect_needs_input(screen, "claude").expect("box");
     assert!(!n.command.as_deref().unwrap_or("").contains(" · "), "{:?}", n.command);
 }
+
+/// stable e2e: Claude Code's `Tip: auto mode …` line (real, between the title and the command) and
+/// tips under the hints never reach the card's reason, title, command or raw box.
+#[test]
+fn permission_box_tips_stay_out_of_the_card() {
+    let n = detect_needs_input(&fixture("claude-permission-bash-forged-mcp.real.screen.txt"), "claude").expect("bash box");
+    assert_eq!(n.title, "Bash command");
+    assert_eq!(n.reason.as_deref(), Some("Print a note"));
+    assert!(!n.raw_box.contains("Tip:"), "{}", n.raw_box);
+    assert_eq!(n.options.len(), 4);
+
+    let edge = "─".repeat(60);
+    let dots = "╌".repeat(60);
+    let q = " Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n Esc to cancel · Tab to amend\n";
+    // A tip under the hints, and one more below it: the box is still found, without them.
+    let screen = format!("{edge}\n Bash command\n{dots}\n   cargo test\n{dots}\n Run the tests\n\n{q}\n Tip: auto mode handles these prompts for you (shift+tab)\n ⎿ Tip: use /permissions to allow it\n");
+    let n = detect_needs_input(&screen, "claude").expect("box under tips");
+    assert_eq!(n.command.as_deref(), Some("cargo test"));
+    assert_eq!(n.reason.as_deref(), Some("Run the tests"));
+    assert!(!n.raw_box.contains("Tip"), "{}", n.raw_box);
+    // Older layout: title / command / description, a tip under the description.
+    let screen = format!("{edge}\n Bash command\n\n   rm -rf target\n   Clean the build\n   Tip: auto mode handles these prompts for you\n\n{q}");
+    let n = detect_needs_input(&screen, "claude").expect("old box");
+    assert_eq!(n.reason.as_deref(), Some("Clean the build"));
+    // An MCP box with a tip between the title and the tool line, and one after the description.
+    let screen = format!("{edge}\n Tool use\n Tip: auto mode handles these prompts for you\n jonggrang — Task List Tool: (MCP)\n About the jonggrang — Task List Tool:\n │ List the tasks.\n Tip: choose \"switch to auto mode\" below\n\n{q}");
+    let n = detect_needs_input(&screen, "claude").expect("mcp box");
+    assert_eq!(n.command.as_deref(), Some("jonggrang · task_list"));
+    assert_eq!(n.reason.as_deref(), Some("List the tasks."));
+    // A command line that looks like a tip is agent text: it stays.
+    let screen = format!("{edge}\n Bash command\n{dots}\n   echo 'Tip: x'\n   Tip: not a harness line\n{dots}\n Print\n\n{q}");
+    let n = detect_needs_input(&screen, "claude").expect("tip-like command");
+    assert_eq!(n.command.as_deref(), Some("echo 'Tip: x'\nTip: not a harness line"));
+    assert!(n.raw_box.contains("Tip: not a harness line"));
+}

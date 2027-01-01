@@ -10,7 +10,7 @@
 // A send to another agent leaves the view where it is and shows "Sent to X ·
 // View". `mini` is the split's one-line composer. ⌘L (shell/menu.ts
 // composerFocusRequest) focuses the input.
-import { cleanup, effect, type InputRef, type JSX, signal, Text, untracked, View } from "nsh";
+import { cleanup, effect, type InputRef, type JSX, keymap, signal, Text, untracked, View } from "nsh";
 import { Button as BaseButton, Input } from "nsh/base";
 import { clearDelivered, DELIVERED_MAX_MS, deliveredTo, type DeliveredPrompt, draftKey, draftOf, markDelivered, pickedUp, type QueuedPrompt, setDraft, type Store } from "../../store";
 import { ActionButton, errorText, Icon, IconButton, Label, Menu, type MenuEntry } from "../../ui";
@@ -327,6 +327,8 @@ export function Composer(props: ComposerProps) {
   const switching = signal(false);
   let input: InputRef | undefined;
   let cmdEnter = false;
+  let unbindCmdEnter: (() => void) | undefined;
+  cleanup(() => unbindCmdEnter?.());
   let noteTimer: ReturnType<typeof setTimeout> | undefined;
   cleanup(() => noteTimer !== undefined && clearTimeout(noteTimer));
 
@@ -614,8 +616,24 @@ export function Composer(props: ComposerProps) {
           placeholder={placeholder()}
           value={draft()}
           onChange={(e) => edit(e.value)}
+          onFocus={() => {
+            unbindCmdEnter?.();
+            // A multiline input keeps Cmd/Ctrl+Enter from onKeyDown: take it while focused.
+            unbindCmdEnter = keymap.bind(
+              "mod+enter",
+              () => {
+                cmdEnter = true;
+                submit();
+                cmdEnter = false;
+              },
+              { when: "always", overFocused: true },
+            );
+          }}
+          onBlur={() => {
+            unbindCmdEnter?.();
+            unbindCmdEnter = undefined;
+          }}
           onKeyDown={(e) => {
-            if (e.key === "Enter" && (e.modifiers.platform || e.modifiers.control)) cmdEnter = true;
             if (e.key === "Escape" && !draft() && props.onClose) props.onClose();
           }}
           onSubmit={submit}

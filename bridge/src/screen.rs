@@ -347,14 +347,21 @@ fn is_hint(t: &str) -> bool {
         || l.contains("to navigate")
 }
 
+/// A harness tip Claude Code draws in or under a permission box (`Tip: auto mode handles these
+/// prompts for you — …`, `⎿ Tip: …`): never a title, command, reason or option.
+fn is_tip(t: &str) -> bool {
+    let t = t.trim().trim_start_matches(['⎿', '└', '※']).trim_start();
+    t.starts_with("Tip:") || t.starts_with("Tip ·") || t.starts_with("Tip -")
+}
+
 fn option_box(raw: &[&str], lines: &[String], end: usize) -> Option<NeedsInput> {
-    // The last content line, past up to two hint lines.
+    // The last content line, past up to two hint lines and tips under them.
     let mut i = end;
     while i > 0 && lines[i - 1].trim().is_empty() {
         i -= 1;
     }
     let mut hints = 0;
-    while i > 0 && hints < 2 && is_hint(&lines[i - 1]) {
+    while i > 0 && hints < 4 && (is_hint(&lines[i - 1]) || is_tip(&lines[i - 1])) {
         i -= 1;
         hints += 1;
         while i > 0 && lines[i - 1].trim().is_empty() {
@@ -458,7 +465,19 @@ fn option_box(raw: &[&str], lines: &[String], end: usize) -> Option<NeedsInput> 
     };
     let permission = question.starts_with("Do you want")
         || opts.first().is_some_and(|(_, l, _)| l.starts_with("Yes"));
-    let raw_box = dedent(&lines[top..last_opt]);
+    // The raw box without harness tips; a tip-like line inside the command's dotted rules stays.
+    let mut inside = false;
+    let kept: Vec<String> = lines[top..last_opt]
+        .iter()
+        .filter(|l| {
+            if is_dotted_rule(l) {
+                inside = !inside;
+            }
+            inside || !is_tip(l)
+        })
+        .cloned()
+        .collect();
+    let raw_box = dedent(&kept);
     Some(NeedsInput {
         kind: if permission { NeedsInputKind::Permission } else { NeedsInputKind::Question },
         title,
@@ -566,8 +585,10 @@ fn box_body(lines: &[String], question: &str) -> (String, Option<String>, Option
     if let Some(&first) = dotted.first() {
         let last = dotted.get(1).copied().unwrap_or(all.len());
         let cmd = plain(&all[first + 1..last]);
-        let above = plain(&all[..first]);
-        let below = if last < all.len() { plain(&all[last + 1..]) } else { Vec::new() };
+        // Tips sit between the title and the command; never in the command (agent text).
+        let no_tips = |v: Vec<String>| -> Vec<String> { v.into_iter().filter(|t| !is_tip(t)).collect() };
+        let above = no_tips(plain(&all[..first]));
+        let below = if last < all.len() { no_tips(plain(&all[last + 1..])) } else { Vec::new() };
         let mut above = above.into_iter();
         let title = above.next().or(note).unwrap_or_else(|| question.to_string());
         let rest: Vec<String> = above.chain(below).collect();
@@ -581,7 +602,9 @@ fn box_body(lines: &[String], question: &str) -> (String, Option<String>, Option
         Some((title, rest)) => {
             let file = title.to_ascii_lowercase().contains("file");
             let command = rest.first().cloned();
-            let reason = if file || rest.len() < 2 { None } else { Some(rest[1..].join(" ")) };
+            // The command's line is agent text and stays as drawn; tips leave the reason.
+            let desc: Vec<&String> = rest.iter().skip(1).filter(|t| !is_tip(t)).collect();
+            let reason = if file || desc.is_empty() { None } else { Some(desc.iter().map(|t| t.as_str()).collect::<Vec<_>>().join(" ")) };
             (title.clone(), command, reason)
         }
     }
@@ -610,10 +633,21 @@ fn is_box_edge(raw: &str) -> bool {
 /// lead"), else the description. None when the box does not have that shape. `body` starts at the
 /// line under the box's top edge (the caller checks the edge).
 fn mcp_box(body: &[String]) -> Option<(String, Option<String>)> {
-    let all: Vec<&str> = body.iter().map(|l| l.trim()).filter(|t| !t.is_empty()).collect();
+    let mut all: Vec<&str> = body.iter().map(|l| l.trim()).filter(|t| !t.is_empty()).collect();
     if all.first() != Some(&"Tool use") {
         return None;
     }
+    // A harness tip between the title and the tool line (both drawn by the harness).
+    if all.get(1).is_some_and(|t| is_tip(t)) {
+        all.remove(1);
+    }
+    // Tips after the arguments (the description part).
+    let last_dot = all.iter().rposition(|t| is_dotted_rule(t)).unwrap_or(1);
+    let mut k = 0;
+    all.retain(|t| {
+        k += 1;
+        k - 1 <= last_dot || !is_tip(t)
+    });
     let named = *all.get(1)?;
     let tool = mcp_tool(named)?;
     let clean = |t: &str| t.trim_start_matches(['│', '┃', '|']).trim().to_string();
