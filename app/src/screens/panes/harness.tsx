@@ -41,6 +41,7 @@ const layout = computed(() => {
 // A focused pane of a host split: AgentScreen keeps the v3 AgentView there, which
 // these tests cover (the v4 workspace has its own entry: workspace.entry.tsx).
 const shell: PaneHostApi = {
+  hostSplit: true,
   paneFocused: () => true,
   open: (item: NavItem, mode?: string) => record(`open:${item.kind === "agent" ? item.name : item.kind}:${mode ?? ""}`),
   back: () => record("back"),

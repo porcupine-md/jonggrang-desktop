@@ -210,7 +210,7 @@ export function MainArea(props: { store: Store; nav: Nav; shell: ShellApi; singl
                     </BaseButton>
                   </BaseButton>
                   <View class="flex-1 flex-col">
-                    {/* Only the focused split's pane shows its composer (PaneHostApi.paneFocused). */}
+                    {/* Only the focused split's pane shows its composer (PaneHostApi.paneFocused); the pane still renders the v4 Workspace (no hostSplit). */}
                     <ScreenHost store={props.store} shell={{ ...props.shell, paneFocused: () => tab()?.focus === i() } as PaneHostApi} item={item()} />
                   </View>
                 </View>

@@ -3,10 +3,14 @@ import { mount, signal, Text, View } from "nsh";
 import { Window } from "nsh/desktop";
 import { MockBackend, setStore } from "../store";
 import { Shell, shellEntered } from "./Shell";
+import { openHostTab } from "./HostLayout";
+import type { Nav } from "./nav";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 50, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 50 };
 const backend = new MockBackend();
 const store = setStore(backend, FAST);
+/** The shell's desktop nav (Shell's onNav), for hooks that reach what has no button. */
+let nav: Nav | null = null;
 
 // Test hooks: the test drives the mock host through these (tiny, bottom-left).
 const hooks: Record<string, () => void> = {
@@ -18,6 +22,11 @@ const hooks: Record<string, () => void> = {
   // Connect only: the desktop stays on First run until a project is entered.
   "hook-connect-only": () => void store.connect("devbox").catch(() => {}),
   "hook-disconnect": () => store.disconnect(),
+  // Opens host tab w1:t1 as a host split (the v4 shell has no host tab chips; nav.openHost).
+  "hook-open-host": () => {
+    const t = store.tabs().find((x) => x.id === "w1:t1");
+    if (t && nav) openHostTab(store, nav, t);
+  },
   // A second machine and a second project with one agent pane (press before hook-connect).
   "hook-second-space": () => {
     backend.data.machines.push({ name: "mac-mini", id: "4e1a9c7d2b03", ticket: "jgt1x", mode: "control", added: 1767052800, transport: "lite", store: "app", lite_fallback: [] });
@@ -65,7 +74,7 @@ mount(() => (
   <Window id="main">
     {() => (
       <View class="flex-1">
-        <Shell store={store} />
+        <Shell store={store} onNav={(n) => (nav = n)} />
         <View class="absolute bottom-0 left-0 flex-row">
           <Each of={Object.keys(hooks)}>
             {(k) => <View testID={k()} role="button" onPress={() => hooks[k()]()} class="h-1 w-1" />}

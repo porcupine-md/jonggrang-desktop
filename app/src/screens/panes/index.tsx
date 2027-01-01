@@ -18,6 +18,11 @@ export * from "./model";
  * expanded.
  */
 export interface PaneHostApi extends ShellApi {
+  /**
+   * Set only by a host split (HostLayout): the pane keeps the one-line v3 AgentView.
+   * App splits pass `paneFocused` too but render the v4 Workspace.
+   */
+  hostSplit?: boolean;
   /** This pane has the focus of its split: only it shows the slim composer. */
   paneFocused?(): boolean;
   /** Its column is too short to read it: only its header line shows. */
@@ -30,12 +35,12 @@ export interface PaneHostApi extends ShellApi {
 
 /**
  * Agent view. Desktop and tablet: the v4 workspace (conversation, terminal,
- * rail, split; screens/agent). A pane of a host split (the shell passes
- * `paneFocused`) keeps the one-line v3 AgentView. Mobile: the live pane (§6.2).
+ * rail, split; screens/agent), also inside app splits. A pane of a host split
+ * (the shell passes `hostSplit`) keeps the one-line v3 AgentView. Mobile: the live pane (§6.2).
  */
 export function AgentScreen(props: ScreenProps) {
   const shell = props.shell as PaneHostApi;
-  const hostSplit = typeof shell.paneFocused === "function";
+  const hostSplit = shell.hostSplit === true;
   return (
     <View testID="screen-panes" class="flex-1 flex-col bg-background">
       <If

@@ -238,6 +238,7 @@ function HostPane(props: { ctx: TreeCtx; pane: string; collapsed?: boolean }) {
   // collapse, and the pane id goes in the header's tooltip.
   const shell: PaneHostApi = {
     ...props.ctx.shell,
+    hostSplit: true,
     paneFocused: focused,
     paneCollapsed: () => !!props.collapsed,
     paneId: props.pane,

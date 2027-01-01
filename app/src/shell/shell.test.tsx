@@ -495,3 +495,41 @@ test("desktop sidebar: the switcher shows the current branch on any screen", asy
   await app.waitUntil(() => app.texts("id:side-switcher-where").join(" ").includes("main"));
 });
 
+
+test("desktop: an app split renders the v4 workspace; its task chip opens the task drawer", async () => {
+  const app = await open(ENTRY, { width: 1600, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  await app.press("id:side-agent-worker-1");
+  await app.waitFor("id:agent-workspace");
+  // ⌘⏎ in the palette opens worker-2 beside worker-1: both splits are v4 workspaces.
+  await app.keyboard.press("mod+k");
+  await app.waitFor("id:goto");
+  await app.type("id:goto", "@worker-2");
+  await app.waitUntil(() => !app.texts("id:goto").join(" ").includes("worker-1"));
+  await new Promise((r) => setTimeout(r, 50));
+  await app.keyboard.press("mod+enter");
+  await app.waitFor("id:splits");
+  await app.waitFor("id:split-0 >> id:workspace-header");
+  await app.waitFor("id:split-1 >> id:workspace-header");
+  expect(app.shows("id:splits >> id:agent-view")).toBe(false);
+  // worker-1's task chip opens the drawer (not the inspector).
+  await app.waitFor("id:split-0 >> id:workspace-task");
+  await app.press("id:split-0 >> id:workspace-task");
+  await app.waitFor("id:task-drawer");
+  const id = app.texts("id:drawer-id").join("");
+  expect(id.length).toBeGreaterThan(0);
+  expect(app.texts("id:split-0 >> id:workspace-task").join(" ")).toContain(id);
+  expect(app.shows("id:inspector")).toBe(false);
+});
+
+test("desktop: a host split keeps the one-line v3 agent view", async () => {
+  const app = await open(ENTRY, { width: 1600, height: 900, platform: "linux" });
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  await app.press("id:hook-open-host");
+  await app.waitFor("id:host-tab-view");
+  await app.waitFor("id:hpane-w1-p2");
+  expect(app.shows("id:host-tab-view >> id:agent-workspace")).toBe(false);
+  await app.waitFor("id:hpane-w1-p2 >> id:agent-view");
+});

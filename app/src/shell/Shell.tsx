@@ -4,23 +4,26 @@
 import { computed, effect, signal, untracked, View, windowSize } from "nsh";
 import { currentWindow, Menu, type WindowRef } from "nsh/desktop";
 import type { Store } from "../store";
-import { itemKey, Overlays, type NavItem, type OpenMode, type ShellApi } from "../screens";
+import { itemKey, Overlays, type NavItem, type OpenMode } from "../screens";
 import { activityFeed } from "../screens/activity";
 import { overlays, type PaletteCommand } from "../screens/overlays";
-import { openTaskDrawer, TaskDrawerHost } from "../screens/drawer";
+import { openTaskDrawer, TaskDrawerHost, type DrawerTab } from "../screens/drawer";
+import type { PaneHostApi } from "../screens/panes";
 import { FirstRun } from "../screens/firstrun";
 import { setInboxTaskOpener } from "../screens/inbox";
 import { DesktopBody, MainArea, OverlayPanel, selectedKey, ShellToolbar, StatusBar } from "./Desktop";
 import { InspectorPanel } from "./InspectorPanel";
 import { buildMenu, isMac, keymap, requestComposerFocus, SHORTCUTS, type MenuCommands } from "./menu";
 import { createMobileNav, MobileShell } from "./Mobile";
-import { createNav } from "./nav";
+import { createNav, type Nav } from "./nav";
 import { knownSpaces, Sidebar, sortAgentViews } from "./Sidebar";
 import { AppToasts, ErrorToasts } from "./Toasts";
 import { INSPECTOR_DOCK_MIN, layoutFor, currentProjectName } from "./status";
 
 export interface ShellProps {
   store: Store;
+  /** Test entries only: receives the desktop nav (e.g. to open a host split). */
+  onNav?(nav: Nav): void;
 }
 
 /**
@@ -100,7 +103,7 @@ export function Shell(props: ShellProps) {
     });
   });
 
-  const shell: ShellApi = {
+  const shell: PaneHostApi = {
     open(item: NavItem, mode?: OpenMode) {
       const axis = splitNext();
       if (axis && layout() === "desktop") {
@@ -125,7 +128,14 @@ export function Shell(props: ShellProps) {
       splitNext.set(null);
       overlays.openPalette();
     },
+    // The agent workspace's task chip, Diff ↗ and rail open the task drawer (§3.4) on
+    // desktop, the only layout that mounts it; elsewhere the inspector shows the agent.
+    openTask: (id, opts) => {
+      if (layout() === "desktop") openTaskDrawer(id, { tab: opts?.tab as DrawerTab | undefined, file: opts?.file });
+      else shell.inspect(nav.selection());
+    },
   };
+  props.onNav?.(nav);
 
   effect(() => nav.replaces.set(single()));
   // Notifications skip the agent the user is looking at (v4 store).
