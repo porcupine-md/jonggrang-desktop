@@ -12,7 +12,7 @@ import type { ScreenProps, ShellApi } from "../types";
 import { AddMachine } from "./AddMachine";
 import { connLine, connProblem, day, machineSlug, isStdio, machineKind, machineMeta, machineTarget, sortMachines, transportTag } from "./model";
 import { AgentLineRow, IconButton, MoreDots, ServerIcon, StdioProblem, TransportTag } from "./parts";
-import { agentLines, boardProject, projectMeta } from "./rows";
+import { agentLines, boardProject, projectGroups, projectMeta } from "./rows";
 
 export function MachinesScreen(props: ScreenProps) {
   const store = props.store;
@@ -23,6 +23,10 @@ export function MachinesScreen(props: ScreenProps) {
   // The branch in the current project's label comes from git status.
   effect(() => {
     if (store.online() && store.currentProject() && !store.gitStatus()) store.refreshGit().catch(() => {});
+  });
+  // Agent counts of every project (throttled in the store): re-read when the page shows or the list changes.
+  effect(() => {
+    if (store.online() && store.projects().length > 0) void store.refreshProjectTeams();
   });
 
   return (
@@ -80,6 +84,8 @@ function MachineSection(props: { store: Store; shell: ShellApi; machine: Machine
   const rename = signal<ConfirmSpec | null>(null);
   const busy = signal(false);
   const error = signal<string | null>(null);
+  const otherOpen = signal(false);
+  const groups = () => projectGroups(store);
   const name = () => props.machine.name;
   /** testIDs: the name with spaces and symbols as dashes ("This computer" → this-computer). */
   const id = () => machineSlug(name());
@@ -191,9 +197,27 @@ function MachineSection(props: { store: Store; shell: ShellApi; machine: Machine
               <Label size="sm" tone="muted">No projects on this machine yet.</Label>
             </InsetCard>
           </If>
-          <Each of={store.projects()} key={(p) => p.name}>
+          <Each of={groups().active} key={(p) => p.path || p.name}>
             {(p) => <ProjectSection store={store} shell={props.shell} machine={name()} project={p()} touch={props.touch} />}
           </Each>
+          <If when={groups().other.length > 0}>
+            <BaseButton
+              testID={`machine-${id()}-other`}
+              accessibilityLabel={`Other projects (${groups().other.length})`}
+              onPress={() => otherOpen.set(!otherOpen())}
+              class={`flex-row items-center gap-1.5 ${props.touch ? "min-h-11" : "min-h-7"}`}
+            >
+              <Icon name={otherOpen() ? "chevron-down" : "chevron"} size={14} />
+              <Label size="sm" tone="muted" medium>{`Other projects (${groups().other.length})`}</Label>
+            </BaseButton>
+            <If when={otherOpen()}>
+              <View testID={`machine-${id()}-other-list`} class="flex-col gap-1.5">
+                <Each of={groups().other} key={(p) => p.path || p.name}>
+                  {(p) => <ProjectSection store={store} shell={props.shell} machine={name()} project={p()} touch={props.touch} />}
+                </Each>
+              </View>
+            </If>
+          </If>
         </View>
       </If>
 
@@ -252,17 +276,14 @@ function ProjectSection(props: { store: Store; shell: ShellApi; machine: string;
             </View>
           </IconButton>
         </If>
-        <IconButton testID={`project-${name()}-toggle`} label={open() ? `Collapse ${name()}` : `Expand ${name()}`} onPress={() => open.set(!open())}>
-          <Icon name={open() ? "chevron-down" : "chevron"} size={14} />
-        </IconButton>
+        <If when={lines().length > 0}>
+          <IconButton testID={`project-${name()}-toggle`} label={open() ? `Collapse ${name()}` : `Expand ${name()}`} onPress={() => open.set(!open())}>
+            <Icon name={open() ? "chevron-down" : "chevron"} size={14} />
+          </IconButton>
+        </If>
       </View>
-      <If when={open()}>
+      <If when={open() && lines().length > 0}>
         <InsetCard testID={`project-${name()}-agents`}>
-          <If when={lines().length === 0}>
-            <View class="min-h-12 flex-row items-center px-3">
-              <Label size="sm" tone="muted">{props.project.running ? "No agents yet." : "The team is not running."}</Label>
-            </View>
-          </If>
           <Each of={lines()} key={(l) => l.name}>
             {(l, i) => (
               <AgentLineRow

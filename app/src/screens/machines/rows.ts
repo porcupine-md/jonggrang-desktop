@@ -2,7 +2,7 @@
 // agent with its harness, task, last activity, status and age. The current
 // project's agents come from team_status (task, harness, last_seen); other
 // projects on the connected machine only have their agent panes (pane_list).
-import type { Agent, Pane, Project, Store } from "../../store";
+import { paneInProject, type Agent, type Pane, type Project, type Store } from "../../store";
 import { resolveAgentStatus, type V3Status, v3Status } from "../../ui";
 import { inboxState, paneOf, previewLine, projectName } from "../inbox/model";
 import { agentStatusOf } from "./model";
@@ -162,15 +162,32 @@ export function agentLines(store: Store, project: string, now = Date.now()): Age
   return sortLines(
     store
       .panes()
-      .filter((p) => p.kind === "agent" && (p.project ?? p.agent?.project) === project)
+      .filter((p) => p.kind === "agent" && paneInProject(store.projects(), p, project, store.session()))
       .map((p) => paneLine(store, p, now)),
   );
+}
+
+/** A project's agent count: the team's (team_status {project}), else its agent rows. */
+export function agentCount(store: Store, project: string, rows: number): number {
+  return Math.max(store.projectAgentCount(project) ?? 0, rows);
+}
+
+/** Projects split for the machines home: the current one and those with agents first (most agents
+ * first, else the host's order), the rest (no agents, no team) for the collapsed "Other projects". */
+export function projectGroups(store: Store): { active: Project[]; other: Project[] } {
+  const current = boardProject(store);
+  const scored = store.projects().map((p, i) => ({ p, i, n: agentCount(store, p.name, agentLines(store, p.name).length) }));
+  const active = scored.filter((x) => x.n > 0 || x.p.name === current);
+  const other = scored.filter((x) => !(x.n > 0 || x.p.name === current));
+  active.sort((a, b) => Number(b.p.name === current) - Number(a.p.name === current) || b.n - a.n || a.i - b.i);
+  return { active: active.map((x) => x.p), other: other.map((x) => x.p) };
 }
 
 /** The project section's meta: `main · 6 agents` (branch only for the current project, when git status is loaded). */
 export function projectMeta(store: Store, project: Project, agents: number): string {
   const branch = boardProject(store) === project.name ? optStr(store.gitStatus()?.branch) : null;
-  const count = project.running ? `${agents} agent${agents === 1 ? "" : "s"}` : "stopped";
+  const n = agentCount(store, project.name, agents);
+  const count = project.running ? `${n} agent${n === 1 ? "" : "s"}` : "stopped";
   return [branch, count].filter(Boolean).join(" · ");
 }
 

@@ -481,6 +481,12 @@ impl Jg {
         json_call(move |r| async move { r.team_status().await }).await
     }
 
+    /// `team_status` of `project` (a name or path), whatever project the calls are scoped to:
+    /// the Machines page counts each project's agents before it is opened.
+    pub async fn team_status_of(project: String) -> Result<String, String> {
+        json_call(move |r| async move { r.with_project(project).team_status().await }).await
+    }
+
     /// `task_list`, optionally by status.
     pub async fn tasks(status: Option<String>) -> Result<String, String> {
         json_call(move |r| async move { r.task_list(status.as_deref()).await }).await
@@ -1292,6 +1298,9 @@ mod tests {
         let board: Value = serde_json::from_str(&block(Jg::team_status()).unwrap()).unwrap();
         assert_eq!(board["tasks"][0]["id"], "t1");
         assert_eq!(mock.calls_of("team_status")[0]["project"], "app");
+        mock.reply_json("team_status", json!({"project": "/q", "tasks": [], "agents": []}));
+        block(Jg::team_status_of("other".into())).unwrap();
+        assert_eq!(mock.calls_of("team_status")[1]["project"], "other");
 
         assert_eq!(block(Jg::pane_read("w1:p1".into(), Some(50), None)).unwrap(), "hello");
 

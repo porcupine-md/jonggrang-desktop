@@ -86,6 +86,8 @@ export interface Backend {
   projects(): Promise<ProjectList>;
   sessions(): Promise<SessionList>;
   teamStatus(): Promise<Board>;
+  /** team_status of `project` (name or path) whatever the scope; optional (older cores lack it). */
+  teamStatusOf?(project: string): Promise<Board>;
   tasks(status?: string): Promise<TaskSummary[]>;
   task(id: string): Promise<TaskDetail>;
   reviews(): Promise<TaskSummary[]>;
@@ -300,6 +302,7 @@ export function nativeBackend(): Backend {
     projects: async () => parse<ProjectList>(await Jg.projects()),
     sessions: async () => parse<SessionList>(await Jg.sessions()),
     teamStatus: async () => parse<Board>(await Jg.teamStatus()),
+    teamStatusOf: async (p) => parse<Board>(await Jg.teamStatusOf(p)),
     tasks: async (s) => parse<TaskSummary[]>(await Jg.tasks(opt(s))),
     task: async (id) => parse<TaskDetail>(await Jg.task(id)),
     reviews: async () => parse<TaskSummary[]>(await Jg.reviews()),

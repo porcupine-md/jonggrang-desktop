@@ -15,6 +15,7 @@ import { batch, computed, signal } from "nsh";
 import type { Backend } from "./backend";
 import { applyDelta, deltaOf } from "./delta";
 import { handled } from "./promise";
+import { isProjectAmbiguous, liveAgents, type ProjectTeam } from "./scope";
 import type {
   AgentAddInput,
   Board,
@@ -66,6 +67,8 @@ export interface StoreOptions {
   paneLines?: number;
   /** Most recent event batches kept for `onEvents` replay (oldest dropped). */
   eventBuffer?: number;
+  /** Shortest gap between two reads of every project's team (refreshProjectTeams, ms). */
+  projectTeamsMinMs?: number;
 }
 
 const DEFAULTS: Required<StoreOptions> = {
@@ -76,6 +79,7 @@ const DEFAULTS: Required<StoreOptions> = {
   eventRetryMs: 2000,
   paneLines: 200,
   eventBuffer: 200,
+  projectTeamsMinMs: 10000,
 };
 
 /** Called with each batch of events the loop receives (never empty, never a reset)
@@ -161,6 +165,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   const gitStatus = signal<GitStatus | null>(null);
   /** Actions waiting for the user's confirm on the host, oldest first (seeded, then live). */
   const confirms = signal<HostConfirm[]>([]);
+  /** Each running project's team (team_status {project}) by project name, for counts before it is opened. */
+  const projectTeams = signal<Record<string, ProjectTeam>>({});
 
   // --- derived ---
   const online = computed(() => conn().state === "online");
@@ -241,7 +247,19 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   }
 
   async function refreshTeam(): Promise<void> {
-    const [b, r] = await Promise.all([backend.teamStatus(), backend.reviews()]);
+    let b: Board;
+    let r: TaskSummary[];
+    try {
+      [b, r] = await Promise.all([backend.teamStatus(), backend.reviews()]);
+    } catch (e) {
+      // No project open on a host with several: there is no board yet, which is not an error.
+      if (!isProjectAmbiguous(e)) throw e;
+      batch(() => {
+        board.set(null);
+        reviews.set([]);
+      });
+      return;
+    }
     batch(() => {
       board.set(b);
       reviews.set(r);
@@ -334,6 +352,49 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     panes.set(panes().map((p) => (p.id === pane ? patch(p) : p)));
   }
 
+  let teamsAt = 0;
+  let teamsRunning: Promise<void> | null = null;
+  /** Reads every running project's team (one team_status {project} each, 4 at a time). Throttled to
+   * `projectTeamsMinMs` unless `force`; failures leave that project out (its count is then unknown). */
+  function refreshProjectTeams(force = false): Promise<void> {
+    const read = backend.teamStatusOf?.bind(backend);
+    if (!read || !online()) return Promise.resolve();
+    if (teamsRunning) return teamsRunning;
+    if (!force && Date.now() - teamsAt < opt.projectTeamsMinMs) return Promise.resolve();
+    teamsAt = Date.now();
+    const myGen = gen;
+    const names = [...new Set(projects().filter((p) => p.running).map((p) => p.name))];
+    const out: Record<string, ProjectTeam> = {};
+    const run = async () => {
+      for (let i = 0; i < names.length; i += 4) {
+        await Promise.all(
+          names.slice(i, i + 4).map((n) =>
+            read(n).then(
+              (b) => {
+                out[n] = { agents: liveAgents(b.agents ?? []), at: Date.now() };
+              },
+              () => undefined,
+            ),
+          ),
+        );
+        if (myGen !== gen) return;
+      }
+      projectTeams.set(out);
+    };
+    teamsRunning = run().finally(() => {
+      teamsRunning = null;
+    });
+    return teamsRunning;
+  }
+
+  /** Live agents of `project`: the open board's for the current project, else its last team read; null when unknown. */
+  function projectAgentCount(project: string): number | null {
+    const b = board();
+    if (b && currentProject() === project) return liveAgents(b.agents).length;
+    const t = projectTeams()[project];
+    return t ? t.agents.length : null;
+  }
+
   async function refreshWorkspaces(): Promise<void> {
     workspaces.set(await backend.workspaces());
   }
@@ -354,7 +415,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
   async function refreshAll(): Promise<void> {
     loading.set(true);
     const results = await Promise.allSettled([
-      refreshProjects(),
+      refreshProjects().then(() => refreshProjectTeams(true)),
       refreshTeam(),
       refreshWorkspaces(),
       refreshTabs(),
@@ -635,6 +696,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     reviewQueue,
     gitStatus,
     confirms,
+    projectTeams,
     // derived
     unseenPanes,
     online,
@@ -668,6 +730,8 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     refreshAll,
     refreshTeam,
     refreshMachines,
+    refreshProjectTeams,
+    projectAgentCount,
     /** Applies events as the loop would (tests, replays). */
     applyEvents: apply,
     /**
@@ -770,6 +834,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         reviewQueue.set(null);
         gitStatus.set(null);
         confirms.set([]);
+        projectTeams.set({});
       });
     },
     reconnect: () => backend.reconnect(),

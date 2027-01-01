@@ -6,7 +6,7 @@ import { Jg } from "jonggrang-native";
 import { expect, test } from "nsh/test";
 import { nativePaneStream, nativePair, type PaneWatchApi, type PairApi } from "./backend";
 import { applyDelta } from "./delta";
-import { createStore, EVENT_KINDS, isPairCancelled, MockBackend, mockData, kindOf, type PendingConfirm, type AgentSummary, type AgentUsage, type Board, type JgEvent, type PaneStreamEvent } from "./index";
+import { createStore, EVENT_KINDS, findProject, isPairCancelled, isProjectAmbiguous, MockBackend, projectOfPane, projectWorkspace, realHostBackend, mockData, kindOf, type PendingConfirm, type AgentSummary, type AgentUsage, type Board, type JgEvent, type PaneStreamEvent } from "./index";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 20, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 20 };
 
@@ -468,5 +468,63 @@ test("(f) a host without events_history: no confirms seeded, no error shown", as
   // Live events still work.
   store.applyEvents([{ type: "host", what: "confirm_pending", raw: { id: "live", tool: "pane_send" } }]);
   expect(store.confirms().map((c) => c.id)).toEqual(["live"]);
+  store.stop();
+});
+
+// --- real-host shape (research-v4 "Lead's own real-host test") ---
+
+async function realHostConnected() {
+  const mock = realHostBackend();
+  const store = createStore(mock, FAST);
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox");
+  await until(() => store.online() && store.projects().length > 0 && store.panes().length > 0);
+  return { mock, store };
+}
+
+test("real host: connecting with no project open shows no error and no board", async () => {
+  const { store } = await realHostConnected();
+  await until(() => !store.loading());
+  await new Promise((r) => setTimeout(r, 50));
+  expect(store.lastError()).toBe(null);
+  expect(store.board()).toBe(null);
+  store.stop();
+});
+
+test("real host: every running project's agents are counted before it is opened (gone ones left out)", async () => {
+  const { mock, store } = await realHostConnected();
+  await until(() => Object.keys(store.projectTeams()).length > 0);
+  expect(store.projectAgentCount("desktop")).toBe(3);
+  expect(store.projectAgentCount("core")).toBe(2);
+  expect(store.projectAgentCount("research")).toBe(0);
+  // Stopped projects are not asked; unknown stays null.
+  expect(store.projectAgentCount("demo")).toBe(null);
+  expect(mock.callsOf("teamStatusOf").map((c) => c[0])).not.toContain("demo");
+  // Throttled: a second read right away does not call the host again.
+  const n = mock.callsOf("teamStatusOf").length;
+  await store.refreshProjectTeams();
+  expect(mock.callsOf("teamStatusOf").length).toBe(n);
+  // Opening a project loads its board; the count then comes from it.
+  await store.setProject("desktop");
+  expect(store.lastError()).toBe(null);
+  expect(store.agents()).toHaveLength(4);
+  expect(store.projectAgentCount("desktop")).toBe(3);
+  store.stop();
+});
+
+test("real host: panes map to projects by agent project, then by workspace (paths, not names)", async () => {
+  const { store } = await realHostConnected();
+  const of = (id: string) => projectOfPane(store.projects(), store.panes().find((p) => p.id === id)!, store.session())?.name;
+  // pane.project is the parent dir /home/u/KOKO (itself a project): the agent's project wins.
+  expect(of("w5:p2")).toBe("desktop");
+  // A shell in w5: two projects claim w5, the latest used (desktop) owns it.
+  expect(of("w5:p4")).toBe("desktop");
+  expect(of("w1:p3")).toBe("core");
+  // lapis is on "w2" too, but in session ign: research owns main's w2.
+  expect(of("w2:p1")).toBe("research");
+  expect(projectWorkspace(findProject(store.projects(), "lapis"), store.session())).toBe(null);
+  expect(findProject(store.projects(), "/home/u/KOKO/desktop/")?.name).toBe("desktop");
+  expect(isProjectAmbiguous(new Error("pass project: more than one project (or none) is in scope"))).toBe(true);
   store.stop();
 });

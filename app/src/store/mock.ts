@@ -201,6 +201,10 @@ export class MockBackend implements Backend {
   stdioSupported = true;
   /** A local jonggrang is found: "This computer" is listed. */
   localFound = false;
+  /** Real-host shape: team_status without a project is refused while no project is in scope (project_ambiguous). */
+  ambiguousProject = false;
+  /** team_status of projects other than the current one (teamStatusOf), by project name. */
+  projectBoards: Record<string, Board> = {};
   /** jonggrang's own saved ssh machines (suggestions). */
   savedSsh: SavedSshMachine[] = [];
   /** Whether the core can set an ssh/local machine's session. */
@@ -620,7 +624,21 @@ export class MockBackend implements Backend {
     return this.call("sessions", [], () => (this.online(), { scope: "main", sessions: this.sessionList }));
   }
   teamStatus() {
-    return this.call("teamStatus", [], () => (this.online(), this.data.board));
+    return this.call("teamStatus", [], () => {
+      this.online();
+      if (this.ambiguousProject && !this.state.project) throw new Error("pass project: more than one project (or none) is in scope");
+      return this.data.board;
+    });
+  }
+  teamStatusOf(project: string) {
+    return this.call("teamStatusOf", [project], () => {
+      this.online();
+      const current = this.data.projects.projects.find((p) => p.path === this.data.board.project)?.name;
+      if (project === current) return this.data.board;
+      const b = this.projectBoards[project] ?? this.data.extras?.boards?.[project]?.board;
+      if (!b) throw new Error(`no project ${project}`);
+      return b;
+    });
   }
   tasks(status?: string) {
     return this.call("tasks", [status], () => this.data.board.tasks.filter((t) => !status || t.status === status));

@@ -1,6 +1,7 @@
 // Machines screens over the mock store (machines.entry.tsx).
 import { expect, open, test } from "nsh/test";
-import { type AgentLine, activityLine, ago, shortActivity, sortLines } from "./rows";
+import { createStore, realHostBackend } from "../../store";
+import { type AgentLine, activityLine, agentLines, ago, projectGroups, projectMeta, shortActivity, sortLines } from "./rows";
 
 const ENTRY = "./machines.entry.tsx";
 const joined = (app: { texts(s?: string | null): string[] }, sel: string) => app.texts(sel).join(" ");
@@ -362,4 +363,25 @@ test("agent rows sort needs you, working, failed, done, idle; ties keep their or
   const l = (name: string, status: AgentLine["status"]): AgentLine => ({ name, harness: "", task: "", activity: "", status, age: "", pane: null });
   const rows = [l("lead", "idle"), l("w1", "working"), l("w3", "done"), l("w2", "needs-you"), l("w4", "failed"), l("w5", "working")];
   expect(sortLines(rows).map((r) => r.name)).toEqual(["w2", "w1", "w5", "w4", "w3", "lead"]);
+});
+
+test("real host: projects with agents first, the rest grouped; counts before a project is opened", async () => {
+  const store = createStore(realHostBackend(), { teamDebounceMs: 10, paneTickMs: 50, eventTimeoutSec: 1, eventRetryMs: 20 });
+  store.start();
+  const end = Date.now() + 3000;
+  while (!(store.machines().length > 0)) await new Promise((r) => setTimeout(r, 10));
+  await store.connect("devbox");
+  while (!(store.online() && Object.keys(store.projectTeams()).length > 0 && store.panes().length > 0)) {
+    if (Date.now() > end) throw new Error("timed out");
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  expect(store.lastError()).toBe(null);
+  const g = projectGroups(store);
+  expect(g.active.map((p) => p.name)).toEqual(["desktop", "core"]);
+  expect(g.other.map((p) => p.name)).toEqual(["research", "pkgs", "lapis", "demo", "feat-test", "feat-test", "KOKO"]);
+  // Agent rows come from the panes even though pane.project is a parent dir.
+  expect(agentLines(store, "desktop").map((l) => l.name).sort()).toEqual(["lead", "worker-1", "worker-2"]);
+  const desktop = store.projects().find((p) => p.name === "desktop")!;
+  expect(projectMeta(store, desktop, agentLines(store, "desktop").length)).toBe("3 agents");
+  store.stop();
 });

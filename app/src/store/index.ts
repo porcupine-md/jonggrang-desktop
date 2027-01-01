@@ -17,7 +17,9 @@ export type { Backend } from "./backend";
 export { nativeBackend, mockRequested } from "./backend";
 export { isPairCancelled } from "./promise";
 export { applyDelta } from "./delta";
+export { findProject, isProjectAmbiguous, liveAgents, paneInProject, projectOfPane, projectWorkspace, type ProjectTeam } from "./scope";
 export { MOCK_TOOLS } from "./mock";
+export { realHostBackend, REAL_PROJECTS } from "./realHost";
 export { MockBackend, mockData, demoData, kindOf, type MockData, type MockExtras } from "./mock";
 export {
   createStore,
