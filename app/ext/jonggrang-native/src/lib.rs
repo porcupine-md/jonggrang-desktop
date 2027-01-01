@@ -792,8 +792,10 @@ impl Jg {
     /// terminal emits it (`\r` is Enter, `\u0003` ctrl+c, escape sequences and
     /// mouse reports as is), in 64 KiB calls. No confirm for an owned pane or
     /// an agent's pane. A 0.52 host rejects with `unsupported: …`.
+    /// Sent base64: the 0.53 host trims `data` before checking it is there,
+    /// so a lone Enter (`\r`) or space as utf8 is refused as "missing".
     pub async fn pane_write(pane: String, data: String) -> Result<String, String> {
-        tool_call(move |r| async move { r.pane_write(&pane, &data).await }).await
+        tool_call(move |r| async move { r.pane_write_bytes(&pane, data.as_bytes()).await }).await
     }
 
     /// `pane_resize` (0.53, control): sizes a pane this connection opened

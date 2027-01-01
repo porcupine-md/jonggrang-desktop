@@ -306,3 +306,12 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     state_since plus pending (agentModel promptKeyOf); without it, by
     state_since alone. Closing it: `pending` on NeedsInput (or #[serde(flatten)]
     extras).
+51. pane_write refuses whitespace-only utf8 data (0.53). jg-mcp
+    operator_tty.rs write() reads `data` with req_str, which trims before
+    its emptiness check, so a lone Enter ("\r"), space or tab written with
+    encoding utf8 fails "[bad_argument] pane_write: missing required
+    argument `data`" (found by e2e-real flow 15: `echo hi` typed, Return
+    refused). OPEN. The app sends every write base64 (jonggrang-native
+    pane_write → Remote::pane_write_bytes); bridge Remote::pane_write
+    (utf8) still has the bug for its other callers. Closing it: write()
+    takes the raw string (opt_str + is_empty check, no trim).

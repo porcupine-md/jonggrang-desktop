@@ -242,7 +242,10 @@ class Run:
     @staticmethod
     def st(ag):
         """An agent's state: `state` when the host reports one, else `status` (a needs-trust agent
-        has state null and status needs-trust)."""
+        has state null and status needs-trust; a 0.53 host reports state idle with status
+        needs-trust, so needs-trust wins)."""
+        if ag.get("status") == "needs-trust":
+            return "needs-trust"
         return ag.get("state") or ag.get("status")
 
     def agent(self, name):
@@ -780,6 +783,114 @@ class Run:
         s = self.scr.shot("relaunched")
         return f"window back {time.time() - t0:.1f}s after launch, straight into {self.name} (no First run)", s
 
+    # ---- flow 15: a shell of the app's own (SDK 0.53: pane_open_shell / pane_write / pane_resize)
+
+    def shells(self):
+        r = self.op.call("pane_list")
+        return {p.get("qualified_id") or p.get("id"): p for p in r.get("panes", []) if p.get("kind") == "shell"}
+
+    def shell_text(self, pane):
+        t = self.op.call("pane_read", pane=pane, lines=60)
+        return t if isinstance(t, str) else json.dumps(t)
+
+    def sidebar_runs(self, top, height, lo, hi):
+        """Runs of non-background pixels down x=20 of the sidebar, lo..hi px tall: (start, end) y."""
+        col = self.scr.pixels(20, top, 1, height)
+        counts = {}
+        for p in col:
+            counts[p] = counts.get(p, 0) + 1
+        bg = max(counts, key=counts.get)
+        runs, start = [], None
+        for i, p in enumerate(col + [bg]):
+            off = sum(abs(p[k] - bg[k]) for k in range(3)) > 10
+            if off and start is None:
+                start = i
+            elif not off and start is not None:
+                runs.append((top + start, top + i))
+                start = None
+        return [(a, b) for a, b in runs if lo <= b - a <= hi]
+
+    def shells_header(self):
+        """The y of the sidebar's "Shells (n)" header: under the Agents section, whose rows are 52
+        px apart from y 260 (the agents shown: count their 16 px avatars down x=20)."""
+        n = len(self.sidebar_runs(240, 500, 12, 20))
+        return 258 + 52 * n
+
+    def shell_row(self, header):
+        """The selected shell row under the Shells header (bg-raised, h-7): the lowest 22-32 px
+        run of non-background pixels down x=20. Returns its centre y or None."""
+        rows = self.sidebar_runs(header + 14, 760 - header - 14, 22, 32)
+        return (rows[-1][0] + rows[-1][1]) // 2 if rows else None
+
+    def stty(self, pane, tag):
+        """Types `stty size` into the focused shell; returns (rows, cols) from the pane's output."""
+        self.scr.type(f"echo {tag} $(stty size)", settle=0.2)
+        self.scr.key("Return", settle=0.5)
+        def got():
+            m = re.findall(rf"^{tag} (\d+) (\d+)\s*$", self.shell_text(pane), re.M)
+            return (int(m[-1][0]), int(m[-1][1])) if m else None
+        return wait_for(got, 15, f"`{tag}` stty size output in the shell", interval=0.5)
+
+    def f15_shell(self):
+        before = set(self.shells())
+        self.scr.key("Escape")
+        self.scr.key("ctrl+k", settle=0.8)
+        self.scr.type("New shell", settle=1.2)
+        self.scr.key("Return", settle=2.0)
+        new = wait_for(lambda: [p for p in self.shells() if p not in before], 20, "a new shell pane on the host")
+        pane = new[0]
+        time.sleep(2)
+        # Type into the framed terminal (a click gives it the keyboard): raw pane_write on 0.53, no
+        # candi confirm for a shell the app opened.
+        self.scr.click(600, 350, settle=0.8)
+        self.scr.type("echo hi", settle=1.0)
+        typed = self.shell_text(pane)
+        self.scr.key("Return", settle=0.5)
+        try:
+            wait_for(lambda: re.search(r"^hi\s*$", self.shell_text(pane), re.M), 15,
+                     "`hi` on its own line in the shell (typing reached it with no confirm)", interval=0.5)
+        except FlowFail as e:
+            raise FlowFail(f"{e}; host pane before Return: {typed[-200:]!r}; after: {self.shell_text(pane)[-200:]!r}")
+        s1 = self.scr.shot("shell-echo-hi")
+        size1 = self.stty(pane, "S1")
+        # Resize the window: the app resizes its own shell to the view's grid (pane_resize).
+        wid = self.scr.app_window()
+        # 1100x680 keeps the desktop layout (under ~1024 px the tablet layout remounts the view,
+        # which leaves focus mode); click the terminal again after each resize all the same.
+        self.scr.x("windowsize", wid, 1100, 680)
+        time.sleep(3)
+        self.scr.click(600, 350, settle=0.8)
+        size2 = self.stty(pane, "S2")
+        s2 = self.scr.shot("shell-resized")
+        self.scr.x("windowsize", wid, W, H)
+        time.sleep(3)
+        self.scr.click(600, 350, settle=0.8)
+        size3 = self.stty(pane, "S3")
+        if not (size2[0] < size1[0] and size2[1] < size1[1]):
+            raise FlowFail(f"the shell kept its size after the window shrank: {size1} -> {size2} (rows, cols)")
+        if size3 != size1:
+            raise FlowFail(f"the shell did not follow the window back: {size1} -> {size3} (rows, cols)")
+        # Close it: the sidebar row's context menu, Close Shell…, then the dialog's Close shell.
+        self.scr.key("Escape", "Escape", settle=0.8)  # leave focus mode (Esc Esc)
+        header = self.shells_header()
+        self.scr.click(60, header, settle=1.0)  # "Shells (1)": the section starts collapsed
+        y = self.shell_row(header)
+        if y is None:
+            raise FlowFail(f"no selected shell row under the sidebar's Shells header (y {header}) to close it from")
+        self.scr.x("mousemove", 100, y, "click", 3)
+        time.sleep(0.8)
+        red = lambda p: p[0] > 170 and p[1] < 120 and p[2] < 120
+        item = self.scr.find(100, max(0, y - 200), 300, 400, red)
+        if not item:
+            raise FlowFail("the shell row's context menu shows no Close Shell… entry")
+        self.scr.click(item[0] + 10, item[1] + 3, settle=1.0)
+        btn = wait_for(lambda: self.solid_button(340, 200, 600, 400, red), 5, "the Close shell button")
+        s3 = self.scr.shot("shell-close-dialog")
+        self.scr.click(btn[0], btn[1], settle=1.5)
+        wait_for(lambda: pane not in self.shells(), 15, f"{pane} gone on the host")
+        return (f"{pane}: `echo hi` printed hi ({s1}); stty size {size1} -> {size2} at 1100x680 ({s2}) -> {size3} "
+                f"back at {W}x{H}; closed from the sidebar ({s3})"), None
+
     # ---- report
 
     def report(self, meta):
@@ -818,6 +929,8 @@ FLOWS = [
     (11, "switch project and back", "f11_switch"),
     (12, "Inbox counts match the board", "f12_inbox"),
     (13, "palette opens and filters instantly", "f13_palette"),
+    # 15 runs before 14: it needs the app open, and 14 quits it.
+    (15, "open a shell, type echo hi, resize, close (0.53 host)", "f15_shell"),
     (14, "quit and relaunch, state is kept (opens straight in)", "f14_relaunch"),
 ]
 

@@ -257,6 +257,33 @@ export interface AgentFeatures {
   harness_status: boolean;
   /** 0.51: pane_list {all_sessions} lists every candi session in scope; pane calls take qualified ids. */
   pane_sessions?: boolean;
+  /** 0.53: the interactive terminal (pane_open_shell / pane_write / pane_resize). */
+  shell?: boolean;
+  /** 0.53: the `ping` tool (the latency check; older hosts time host_info). */
+  ping?: boolean;
+  /** 0.53: structured error codes, and agent state the app trusts as is: idle within seconds of an
+   * interrupt, working while a tool call is in flight, stacked prompts as `needs_input.pending`. */
+  v053?: boolean;
+}
+
+/** `pane_open_shell`'s reply (0.53): the shell pane this connection opened and owns. */
+export interface OpenedShell {
+  pane: string;
+  /** `<session>/<pane>`: the id the other pane calls take. */
+  qualified_id?: string | null;
+  session?: string | null;
+  tab?: string | null;
+  cwd?: string | null;
+  owned?: boolean;
+}
+
+/** The latency check (native `ping`): a 0.53 host's `ping`, else a timed host_info. */
+export interface HostPing {
+  rtt_ms: number;
+  server_time_ms?: number | null;
+  version?: string | null;
+  /** `ping` or `host_info`. */
+  via?: string | null;
 }
 
 /** One `agent_transcript` event (0.50). */

@@ -14,6 +14,7 @@ import {
   paneConfirm,
   parseTerminalData,
   pasteText,
+  rawTerminalData,
   typingRefusal,
   resolvePane,
   siblings,
@@ -28,6 +29,10 @@ import { DEFAULT_KEYBAR, type KeyId } from "../../ui";
 export const TYPE_FLUSH_MS = 400;
 /** Focus mode: typed text is batched only this long (every keystroke goes out almost at once). */
 export const FOCUS_FLUSH_MS = 30;
+/** 0.53 raw typing: bytes typed this close together go out in one pane_write. */
+export const WRITE_FLUSH_MS = 12;
+/** 0.53: the host shell is resized this long after the view's grid settles. */
+export const RESIZE_SETTLE_MS = 250;
 /** Two Esc presses this close together leave focus mode. */
 export const ESC_ESC_MS = 350;
 
@@ -157,6 +162,57 @@ export function createPaneController(store: Store, item: () => NavItem) {
     feed.setFast(on);
   }
 
+  // 0.53: raw input (pane_write), batched a few ms so a paste or a fast burst is one call.
+  let raw = "";
+  let rawTimer: number | undefined;
+  function flushRaw(): void {
+    if (rawTimer !== undefined) clearTimeout(rawTimer);
+    rawTimer = undefined;
+    const p = pane();
+    const d = raw;
+    raw = "";
+    if (!p || !d) return;
+    const id = p.id;
+    serial(() => store.paneWrite(id, d, SHOWN));
+  }
+  /** Sends what the Terminal reported as is (pane_write): the shell sees exactly the keys typed. */
+  function write(data: string): void {
+    const p = pane();
+    if (!p || !store.canAct() || refused()) return;
+    const d = rawTerminalData(data);
+    if (!d) return;
+    if (focused() && d === "\x1b") {
+      const now = Date.now();
+      if (now - lastEsc < ESC_ESC_MS) {
+        // The first Esc went out already: leave focus mode on the second.
+        lastEsc = 0;
+        setFocused(false);
+        return;
+      }
+      lastEsc = now;
+    }
+    raw += d;
+    if (rawTimer === undefined) rawTimer = setTimeout(flushRaw, WRITE_FLUSH_MS);
+  }
+
+  // 0.53: a shell this connection opened follows the view's size (pane_resize). Other panes are
+  // shared with the host's own UI and keep theirs.
+  const owned = computed(() => store.ownsPane(paneId()));
+  let sizeTimer: number | undefined;
+  let sentSize = "";
+  function fit(cols: number, rows: number): void {
+    const id = untracked(paneId);
+    if (!id || cols < 2 || rows < 1 || !untracked(owned) || !store.canAct()) return;
+    if (sizeTimer !== undefined) clearTimeout(sizeTimer);
+    sizeTimer = setTimeout(() => {
+      sizeTimer = undefined;
+      const key = `${id}:${cols}x${rows}`;
+      if (key === sentSize) return;
+      sentSize = key;
+      void store.paneResize(id, cols, rows);
+    }, RESIZE_SETTLE_MS);
+  }
+
   /** Sends parsed terminal input: text batched, keys immediately. */
   function send(steps: PaneInput[]): void {
     const p = pane();
@@ -214,8 +270,13 @@ export function createPaneController(store: Store, item: () => NavItem) {
     tabPanes,
     canAct,
     approvable,
-    /** What the Terminal reports (`onData`). */
-    onData: (data: string) => send(parseTerminalData(data, validKey)),
+    /** What the Terminal reports (`onData`): raw through pane_write on a 0.53 host, else parsed
+     * into pane_send text and pane_keys names. */
+    onData: (data: string) => (store.canWrite() ? write(data) : send(parseTerminalData(data, validKey))),
+    /** 0.53: the pane is a shell this connection opened (resizable; typing needs no confirm). */
+    owned,
+    /** The grid the view has room for (PaneView `onFit`): an owned shell is resized to it. */
+    fit,
     /** A named key (key bar, Esc button). */
     key: (k: string) => send(validKey(k) ? [{ key: k }] : []),
     /** A paste: literal text, not followed by Enter; multi-line goes bracketed (`pasteText`). */
@@ -277,6 +338,8 @@ export function createPaneController(store: Store, item: () => NavItem) {
     keys: (names: string[]) => send(names.filter(validKey).map((key) => ({ key }))),
     dispose: () => {
       if (buffer) flushText(false);
+      if (raw) flushRaw();
+      if (sizeTimer !== undefined) clearTimeout(sizeTimer);
       setFocused(false);
     },
   };

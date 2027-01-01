@@ -16,6 +16,8 @@ import type {
   HarnessInfo,
   HostLeaseRequest,
   HostNeedsInput,
+  HostPing,
+  OpenedShell,
   HostPrompt,
   HostTranscriptEvent,
   Board,
@@ -348,6 +350,14 @@ export class MockBackend implements Backend {
       last_tool: { name: "Edit", input_summary: "src/api/users.ts", at: now + 190, added: 9, removed: 1 },
     });
     m.leaseRequestList = [{ id: 1, path: "src/api/users.ts", reason: "needs the user type", from_task: "signup", from_agent: "worker-2", to_task: "api-routes", to_agent: "worker-3", glob: "src/api/**", at: now }];
+    return m;
+  }
+
+  /** The v52 fixture on a 0.53 host: the interactive terminal (pane_open_shell / pane_write /
+   * pane_resize; shells it opened need no confirm) and ping. Agent state is the host's as is. */
+  static v53(): MockBackend {
+    const m = MockBackend.v52();
+    m.tools = [...m.tools, ...MOCK_TOOLS_053];
     return m;
   }
 
@@ -952,7 +962,10 @@ export class MockBackend implements Backend {
     return this.call("agentFeatures", [], (): AgentFeatures => {
       this.online();
       const has = (t: string) => this.tools.includes(t);
-      return { transcript: has("agent_transcript"), agent_state: has("agent_transcript"), prompt_queue: has("agent_prompt_list"), interrupt: has("agent_interrupt"), harness_status: has("harness_status") };
+      const f: AgentFeatures = { transcript: has("agent_transcript"), agent_state: has("agent_transcript"), prompt_queue: has("agent_prompt_list"), interrupt: has("agent_interrupt"), harness_status: has("harness_status") };
+      // 0.53 only: older hosts' replies keep their shape (tests compare them).
+      if (has("ping")) Object.assign(f, { shell: has("pane_open_shell"), ping: true, v053: true });
+      return f;
     });
   }
   agentTranscript(agent: string, after?: string | null, limit?: number) {
@@ -1198,8 +1211,65 @@ export class MockBackend implements Backend {
       if (i < 0) throw new Error(`no pane ${pane} in this operator's scope (see pane_list)`);
       const [p] = this.data.panes.splice(i, 1);
       delete this.data.paneText[pane];
+      this.ownedPanes.delete(pane);
       this.emit({ type: "pane", action: "closed", pane, tab: p.tab ?? undefined, workspace: p.workspace ?? undefined });
       return "(ok)" as unknown;
+    });
+  }
+  /** 0.53: panes this connection opened (pane_open_shell): typing and resize need no confirm. */
+  ownedPanes = new Set<string>();
+  /** Sizes pane_resize set, by pane. */
+  paneSizes: Record<string, { cols: number; rows: number }> = {};
+  /** 0.53: pane_write into a shell pane this connection does not own is refused as a real host's
+   * operator does with nobody attached to confirm (true), or allowed (false). */
+  writeNeedsConfirm = true;
+  paneOpenShell(cwd?: string, command?: string, tab?: string) {
+    return this.call("paneOpenShell", [cwd, command, tab], () => {
+      this.online();
+      this.needs("pane_open_shell");
+      const ws = this.data.workspaces.find((w) => w.focused)?.id ?? "w1";
+      const tabId = tab ?? `${ws}:t${10 + this.data.tabs.length}`;
+      if (!tab) this.data.tabs.push({ id: tabId, workspace: ws, label: "shell", focused: false, panes: 1 });
+      const session = this.grantValue?.session ?? "main";
+      const p = this.addShell(ws, tabId, cwd, session);
+      this.ownedPanes.add(p.id);
+      if (command) this.appendPane(p.id, `${command}\n`);
+      const bare = p.id.slice(p.id.indexOf("/") + 1);
+      return { pane: bare, qualified_id: p.id, session, tab: tabId, cwd: cwd ?? null, owned: true } as OpenedShell;
+    });
+  }
+  paneWrite(pane: string, data: string) {
+    return this.call("paneWrite", [pane, data], () => {
+      this.online();
+      this.needs("pane_write");
+      const p = this.data.panes.find((x) => x.id === pane);
+      if (!p) throw new Error(`[not_found] pane_write: no pane ${pane} in this operator's scope (see pane_list)`);
+      if (this.writeNeedsConfirm && !p.agent && !this.ownedPanes.has(pane)) {
+        throw new Error("[confirm_nobody] pane_write: pane_write denied: nobody attached to confirm (no candi client is attached to the operator's session)");
+      }
+      // A shell echoes what is typed; Enter runs `echo X` as a shell would.
+      const out = data.replace(/\r/g, "\n");
+      this.appendPane(pane, out);
+      const m = /(?:^|\n|\$ )echo ([^\n]*)\n$/.exec((this.data.paneText[pane] ?? ""));
+      if (m && data.endsWith("\r")) this.appendPane(pane, `${m[1]}\n$ `);
+      return { written: data.length } as unknown;
+    });
+  }
+  paneResize(pane: string, cols: number, rows: number) {
+    return this.call("paneResize", [pane, cols, rows], () => {
+      this.online();
+      this.needs("pane_resize");
+      if (!this.ownedPanes.has(pane)) throw new Error(`[refused] pane_resize: pane ${pane} is not one this connection opened`);
+      this.paneSizes[pane] = { cols, rows };
+      return { cols, rows } as unknown;
+    });
+  }
+  ping() {
+    return this.call("ping", [], (): HostPing => {
+      this.online();
+      if (this.tools.includes("ping")) return { rtt_ms: this.latency, server_time_ms: 1798790000000, version: "0.53.0", via: "ping" };
+      this.needs("host_info");
+      return { rtt_ms: this.latency, server_time_ms: null, version: null, via: "host_info" };
     });
   }
   workspaceFocus(workspace: string) {
@@ -1647,6 +1717,9 @@ export const MOCK_TOOLS_050 = ["agent_transcript", "agent_prompt_list", "agent_p
 
 /** Tools a 0.52 host adds (MockBackend.v52). */
 export const MOCK_TOOLS_052 = ["lease_requests", "lease_release", "lease_keep"];
+
+/** Tools a 0.53 host adds (MockBackend.v53). */
+export const MOCK_TOOLS_053 = ["pane_open_shell", "pane_write", "pane_resize", "ping"];
 
 const MOCK_KEY_NAMES = [
   "enter", "esc", "tab", "backspace", "space", "up", "down", "left", "right", "menu", "plus", "minus", "comma",

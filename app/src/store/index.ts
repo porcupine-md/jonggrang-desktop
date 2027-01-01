@@ -24,7 +24,7 @@ export { applyDelta } from "./delta";
 export * from "./drafts";
 export * from "./taskSteps";
 export { findProject, isProjectAmbiguous, liveAgents, paneInProject, projectOfPane, projectWorkspace, qualifyPane, type ProjectTeam } from "./scope";
-export { MOCK_TOOLS, MOCK_TOOLS_050 } from "./mock";
+export { MOCK_TOOLS, MOCK_TOOLS_050, MOCK_TOOLS_053 } from "./mock";
 export { realHostBackend, REAL_PROJECTS } from "./realHost";
 export { MockBackend, mockData, demoData, kindOf, v4Data, V4_AGENTS, V4_SCREENS, type MockData, type MockExtras } from "./mock";
 export {

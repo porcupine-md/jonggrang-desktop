@@ -4,7 +4,7 @@ Real-host end-to-end run of the desktop app
     scripts/e2e-real/run.sh [--keep] [--only 2,5,9] [--frozen] [--wait]
     scripts/e2e-real/run.sh --robust [--minutes N] [--idle] [--keep] [--wait]
 
-The first form runs the 14 flows below. The second is the robustness run (see "Robust mode").
+The first form runs the 15 flows below. The second is the robustness run (see "Robust mode").
 
 One run at a time (lock)
 ------------------------
@@ -81,6 +81,11 @@ Flows
 12 the Inbox "Needs you" cards equal the host's prompts + approvals; the sidebar badge agrees
 13 the palette opens and filters in under a second (screen polling)
 14 quit (Ctrl+Q, then TERM) and relaunch: no First run, straight into the project
+15 (runs before 14) a shell of the app's own, on a 0.53 host: palette "New shell", click the
+   terminal, type `echo hi` (pane_read shows `hi` on its own line: typing needed no candi
+   confirm); `stty size` typed in it before, after shrinking the window to 1100x680 (still the desktop layout) (smaller:
+   pane_resize followed the view) and after restoring 1280x800 (the first size again); then
+   Close Shell… from the selected sidebar row's context menu and the dialog: the pane is gone
 
 Caveats
 -------

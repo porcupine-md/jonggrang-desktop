@@ -350,6 +350,7 @@ export function AgentView(props: AgentViewProps) {
               tools={tools}
               feedMode={c.feed.mode()}
               active={typing()}
+              onFit={c.owned() && canAct() ? c.fit : undefined}
             />
           </View>
         </If>

@@ -722,14 +722,36 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     await Promise.all([refreshConfirms(), refreshFeatures()]);
   }
 
+  /** 0.53: shells this connection opened (pane_open_shell): typing, resize and close need no
+   * candi confirm. Cleared with the connection (the host forgets them too). */
+  const ownedPanes = signal<string[]>([]);
+  /** 0.53: typing goes to the pane raw (pane_write) instead of parsed into pane_send / pane_keys. */
+  const canWrite = computed(() => !!agentFeatures()?.shell && supports("pane_write"));
+
   let pinging = false;
   /** BB-11: times one host_info round trip for the sidebar footer (at connect, then every
    * latencyPingMs while online), so the number follows the live connection instead of the value
    * measured at connect. One ping at a time; a ping that outlives its connection is dropped. */
   function pingLatency(connecting = false): void {
-    if (pinging || (!connecting && !online()) || !supports("host_info")) return;
-    pinging = true;
+    if (pinging || (!connecting && !online())) return;
     const g = gen;
+    // 0.53: the cheap `ping` tool (the core times it); before, a timed host_info.
+    if (agentFeatures()?.ping) {
+      pinging = true;
+      backend.ping().then(
+        (r) => {
+          pinging = false;
+          if (g === gen && typeof r.rtt_ms === "number") latencyMs.set(r.rtt_ms);
+        },
+        (e) => {
+          pinging = false;
+          quiet(e);
+        },
+      );
+      return;
+    }
+    if (!supports("host_info")) return;
+    pinging = true;
     const t0 = Date.now();
     backend.hostInfo().then(
       (h) => {
@@ -1465,6 +1487,15 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
    * Resolves with the new pane's id (null when the reply names none) after the pane list is re-read.
    */
   async function newShell(): Promise<string | null> {
+    // 0.53: a shell this connection owns (typing, resize and close need no candi confirm), in the
+    // scoped project's workspace at its root.
+    if (agentFeatures()?.shell && supports("pane_open_shell")) {
+      const r = await act("newShell", () => backend.paneOpenShell());
+      const id = r.qualified_id || (r.pane ? qid(r.pane) : null);
+      if (id) ownedPanes.set([...ownedPanes().filter((x) => x !== id), id]);
+      await refreshPanes().catch(background);
+      return id;
+    }
     const root = openProject()?.path ?? currentRoot() ?? scopeOf(currentProject()) ?? findProject(projects(), board()?.project)?.path;
     const cwd = root && isPath(root) ? root : undefined;
     const mine = openProjectPanes();
@@ -1500,6 +1531,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     batch(() => {
       panes.set(panes().filter((p) => p.id !== pane));
       unread.set(unread().filter((id) => id !== pane));
+      if (ownedPanes().includes(pane)) ownedPanes.set(ownedPanes().filter((id) => id !== pane));
     });
     refreshPanes().catch(background);
   }
@@ -1774,6 +1806,7 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
         hostInfo.set(null);
         latencyMs.set(null);
         agentFeatures.set(null);
+        ownedPanes.set([]);
         harnesses.set(null);
         layouts.set({});
         reviewQueue.set(null);
@@ -1881,6 +1914,18 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
       act(`paneSend:${p}`, () => backend.paneSend(p, text, enter), opts?.refusalShown ? isConfirmRefusal : undefined),
     paneKeys: (p: string, keys: string[], opts?: { refusalShown?: boolean }) =>
       act(`paneKeys:${p}`, () => backend.paneKeys(p, keys), opts?.refusalShown ? isConfirmRefusal : undefined),
+    /** 0.53: raw terminal input to the pane (pane_write); `opts` as paneSend. */
+    paneWrite: (p: string, data: string, opts?: { refusalShown?: boolean }) =>
+      act(`paneWrite:${p}`, () => backend.paneWrite(p, data), opts?.refusalShown ? isConfirmRefusal : undefined),
+    /** 0.53: sizes a shell this connection opened (pane_resize). Errors stay quiet (the shell keeps
+     * its size): no toast for a resize. */
+    paneResize: (p: string, cols: number, rows: number): Promise<unknown> =>
+      canAct() ? backend.paneResize(p, cols, rows).catch((e: unknown) => (background(e), undefined)) : Promise.resolve(undefined),
+    /** 0.53: whether typing goes raw through pane_write (paneWrite). */
+    canWrite,
+    /** 0.53: shells this connection opened; ownsPane(p): typing / resize / close need no confirm. */
+    ownedPanes,
+    ownsPane: (p: string | null | undefined): boolean => !!p && ownedPanes().includes(p),
     paneZoom: (p: string, m?: ZoomMode) => act(`paneZoom:${p}`, () => backend.paneZoom(p, m)),
     paneFocus: (p: string) => act(`paneFocus:${p}`, () => backend.paneFocus(p)),
     /** The open project's panes (no board), by its root and session: never another project's. */

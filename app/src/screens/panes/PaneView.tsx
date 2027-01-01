@@ -140,6 +140,9 @@ export interface PaneViewProps {
   onTerminal?: (ref: TerminalRef) => void;
   /** Focus mode: the Terminal takes the keyboard focus (and gets it back when set again). */
   active?: boolean;
+  /** The grid the room holds at the current font size, whenever it changes (a shell the app
+   * opened is resized to it: pane_resize, 0.53). */
+  onFit?: (cols: number, rows: number) => void;
 }
 
 /** What the display controls need from one PaneView: its font size and mode. */
@@ -219,6 +222,17 @@ export function PaneView(props: PaneViewProps) {
   const width = computed(() =>
     wrapping() ? room().w : Math.max(room().w, Math.ceil((cols() + SLACK_COLS) * CELL_EM * CELL_SLACK * fontSize())),
   );
+
+  // The room's grid at this font size, for a host pane that follows the view (onFit). The
+  // callback only schedules work (no signal write inside the effect).
+  effect(() => {
+    const r = room();
+    const size = fontSize();
+    if (!props.onFit || r.w <= 0 || r.h <= 0) return;
+    const cols = Math.floor(r.w / (CELL_EM * CELL_SLACK * size));
+    const rows = Math.floor(r.h / Math.round(size * LINE_EM));
+    untracked(() => props.onFit!(cols, rows));
+  });
 
   props.tools?.attach(() => ({ fontSize: fontSize(), base: base(), fitting: fitting(), wrapping: wrapping() }));
 

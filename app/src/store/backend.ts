@@ -23,6 +23,8 @@ import type {
   GrepOptions,
   GrepResult,
   HostInfo,
+  HostPing,
+  OpenedShell,
   KeyNames,
   PendingConfirm,
   TaskLedger,
@@ -141,6 +143,16 @@ export interface Backend {
   tabCreate(label?: string, cwd?: string, workspace?: string, focus?: boolean): Promise<unknown>;
   /** `pane_close`. */
   paneClose(pane: string): Promise<unknown>;
+  /** `pane_open_shell` (0.53): a shell this connection owns (typing, resize and close need no
+   * candi confirm) in the scoped project's workspace, in `cwd` (relative to the project root).
+   * Older hosts reject `unsupported:`. */
+  paneOpenShell(cwd?: string, command?: string, tab?: string): Promise<OpenedShell>;
+  /** `pane_write` (0.53): `data` to the pane's pty as the terminal emits it (raw bytes). */
+  paneWrite(pane: string, data: string): Promise<unknown>;
+  /** `pane_resize` (0.53): sizes a pane this connection opened; any other is refused. */
+  paneResize(pane: string, cols: number, rows: number): Promise<unknown>;
+  /** The latency check: `ping` on a 0.53 host, a timed host_info before. */
+  ping(): Promise<HostPing>;
   tabFocus(tab: string): Promise<unknown>;
   workspaceFocus(workspace: string): Promise<unknown>;
   layoutApply(tab: string, preset?: LayoutPreset, board?: BoardPlacement): Promise<unknown>;
@@ -400,7 +412,11 @@ export function nativeBackend(): Backend {
     paneFocus: async (p) => parse(await Jg.paneFocus(p)),
     paneSplit: async (p, c, d) => parse(await Jg.paneSplit(p, opt(c), opt(d))),
     tabCreate: async (l, c, w, f) => parse(await Jg.tabCreate(opt(l), opt(c), opt(w), opt(f))),
-    paneClose: async (p) => parse(await Jg.paneClose(p)),
+    paneClose: async (p) => reply(await Jg.paneClose(p)),
+    paneOpenShell: async (c, cmd, t) => parse<OpenedShell>(await Jg.paneOpenShell(opt(c), opt(cmd), opt(t))),
+    paneWrite: async (p, d) => reply(await Jg.paneWrite(p, d)),
+    paneResize: async (p, c, r) => reply(await Jg.paneResize(p, c, r)),
+    ping: async () => parse<HostPing>(await Jg.ping()),
     tabFocus: async (t) => parse(await Jg.tabFocus(t)),
     workspaceFocus: async (w) => parse(await Jg.workspaceFocus(w)),
     layoutApply: async (t, p, b) => parse(await Jg.layoutApply(t, opt(p), opt(b))),

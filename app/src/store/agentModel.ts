@@ -269,6 +269,9 @@ export function busyOf(i: {
   lastTool?: HostLastTool | null;
   hostQueued?: boolean;
   stopped?: boolean;
+  /** 0.53: the host's state is right as is (working while a tool call is in flight, idle soon
+   * after an interrupt): the BB-H2 tool-call and program_status guesses are left out. */
+  trustHost?: boolean;
   /** Epoch ms. */
   now: number;
 }): boolean {
@@ -277,7 +280,7 @@ export function busyOf(i: {
   const st = i.hostState;
   if (st === "needs_input" || st === "failed" || st === "blocked") return false;
   if (i.hostQueued) return true;
-  if (st !== "idle") return false;
+  if (st !== "idle" || i.trustHost) return false;
   const at = i.lastTool?.at ?? null;
   if (at != null && i.stateSince != null && at > i.stateSince && i.now / 1000 - at < TOOL_IN_FLIGHT_SECS) return true;
   const ps = i.pane?.program_status ?? null;
@@ -1111,6 +1114,11 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
    * transcript). The agent reads idle once it has, until that host state changes. */
   const stops = signal<Record<string, { key: string; at: number; txFrom: number; quiet: number; stopped: boolean }>>({});
   const features = () => host.features?.() ?? null;
+  /** 0.53: the host's agent state is right as is (idle within seconds of an interrupt, working
+   * while a tool call is in flight, stacked prompts as needs_input with `pending`), so the app's
+   * own guesses for older hosts (optimistic idle after Stop, the quiet-pane box sweep, a screen
+   * box over a `working` state) are off. One code path, feature-detected. */
+  const trustHost = () => !!features()?.v053 && !!features()?.agent_state;
   const hostQueueOn = () => !!features()?.prompt_queue && !!host.agentPromptList;
 
   // --- derived ---
@@ -1138,6 +1146,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
     const reqs = leaseRequests();
     const lanes = userLanes();
     const f = features();
+    const trusted = trustHost();
     const done = answered();
     const tools = lastTool();
     const stopMarks = stops();
@@ -1159,7 +1168,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       // leaves `working` (e2e: 20 s+). Idle from then until the host's next state change.
       const stop = stopMarks[a.name];
       const stopLive = !!stop && stop.key === stopKeyOf(a, pane, !!f?.agent_state);
-      const stopped = stopLive && (stop.stopped || interruptedIn(hostTx()[a.id]?.items, stop.txFrom));
+      // 0.53: no optimistic idle: "Stopping…" until the host's own state changes (a few seconds).
+      const stopped = !trusted && stopLive && (stop.stopped || interruptedIn(hostTx()[a.id]?.items, stop.txFrom));
       const hostState = answeredHere ? "working" : stopped && rawHostState === "working" ? "idle" : rawHostState;
       let needs = parsed;
       if (parsed && parsed.kind === "question" && !parsed.prompt) {
@@ -1172,7 +1182,9 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         // The host's prompt, with the screen's labels. Otherwise a box on the screen still needs
         // you whatever the host says: the trust dialog comes before Claude's hooks run, and stacked
         // prompts after parallel tool calls leave the host at `working` (v6 F3, F4).
-        needs = open ? needsInputOfHost(a.needs_input as HostNeedsInput, parsed, pendingToolTarget(txItems), pendingToolName(txItems)) : isScreenBox(needs) ? needs : null;
+        // 0.53 reports stacked prompts itself (`pending`): only the trust dialog (before any hook) still counts from the screen.
+        const screenBox = trusted ? isTrustPrompt(needs) : isScreenBox(needs);
+        needs = open ? needsInputOfHost(a.needs_input as HostNeedsInput, parsed, pendingToolTarget(txItems), pendingToolName(txItems)) : screenBox ? needs : null;
       }
       const confirm = paneId ? (confirms.find((c) => c.pane === paneId) ?? null) : null;
       const appr = task ? q?.approvals.find((x) => x.task === task.id) : undefined;
@@ -1188,6 +1200,7 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         lastTool: a.last_tool ?? null,
         hostQueued: queued[a.name]?.hostId != null && !needs,
         stopped,
+        trustHost: trusted,
         now,
       });
       const states = agentStatesOf({
@@ -1480,7 +1493,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
         delete next[name];
         continue;
       }
-      if (!m.stopped && pane && host.online()) void checkPane(pane.id);
+      // 0.53: the host's state says when it stopped; no screen reads for it.
+      if (!m.stopped && pane && host.online() && !trustHost()) void checkPane(pane.id);
     }
     if (next) stops.set(next);
   }
@@ -1520,7 +1534,8 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       const ps = panes.find((p) => p.id === v.pane)?.program_status ?? null;
       const waits = blockedOnPrompt(ps) || v.hostState === "needs_input";
       const at = rawOutput.get(v.pane);
-      const quiet = (v.busy || v.state === "working") && (at == null || now - at >= quietMs);
+      // 0.53 reports stacked prompts: no quiet-pane sweep for a box behind `working` (v6 F4).
+      const quiet = !trustHost() && (v.busy || v.state === "working") && (at == null || now - at >= quietMs);
       if (waits || quiet) out.add(v.pane);
     }
     return [...out];

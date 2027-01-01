@@ -261,6 +261,7 @@ export function LivePane(props: LivePaneProps) {
         }
       >
         <PaneView testID="pane" text={c.text()} fontSize={12} softWrap label={`${c.label()} pane`} onData={props.store.canAct() ? c.onData : undefined}
+          onFit={c.owned() && props.store.canAct() ? c.fit : undefined}
           source={c.feed.source}
           cols={c.feed.mode() === "stream" ? c.feed.cols() : undefined}
           revision={c.feed.revision()}

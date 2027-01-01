@@ -399,6 +399,32 @@ export function typingRefusal(e: unknown): string | null {
   return null;
 }
 
+/**
+ * What a `Terminal` reports (`onData`) as raw pty input for `pane_write` (0.53): as typed, with
+ * the emulator's own answers to queries (device attributes, cursor position, focus, OSC colour
+ * replies) left out, since the host's pane answers those itself.
+ */
+export function rawTerminalData(data: string): string {
+  if (!data.includes("\x1b")) return data;
+  let out = "";
+  let i = 0;
+  while (i < data.length) {
+    const j = data.indexOf("\x1b", i);
+    if (j < 0) {
+      out += data.slice(i);
+      break;
+    }
+    out += data.slice(i, j);
+    const ans = ANSWER.exec(data.slice(j));
+    if (ans) i = j + ans[0].length;
+    else {
+      out += "\x1b";
+      i = j + 1;
+    }
+  }
+  return out;
+}
+
 /** typingRefusal's text when no candi client is attached to answer the confirm. */
 export const REFUSAL_NOBODY = "Typing into a shell needs your OK in candi on the host, and no candi is attached there.";
 
