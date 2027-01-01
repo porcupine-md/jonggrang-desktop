@@ -277,13 +277,30 @@ test("New shell on <machine>: palette splits a project pane in its root and open
   await app.press("id:shell-menu-confirm-cancel");
   await app.waitFor("id:shell-menu-confirm", { state: "gone" });
   expect(app.texts("id:calls").join("")).not.toContain("paneClose");
+  // Nobody on candi to confirm: the host refuses; the dialog says so in app wording, the row stays.
+  await app.press("id:btn-refuse-close");
   await app.rightClick("id:row-shell");
   await app.waitFor("text:Close Shell…");
   await app.press("text:Close Shell…");
   await app.waitFor("id:shell-menu-confirm");
   await app.press("id:shell-menu-confirm-confirm");
-  await app.waitUntil(() => app.texts("id:calls").join("").includes("paneClose"));
+  await app.waitFor("id:shell-menu-confirm-error");
+  const refusal = app.texts("id:shell-menu-confirm-error").join(" ");
+  expect(refusal).toContain("Nobody on the host to confirm");
+  expect(refusal).not.toContain("[confirm_nobody]");
+  expect(app.shows("id:row-shell")).toBe(true);
+  await app.press("id:shell-menu-confirm-cancel");
+  await app.waitFor("id:shell-menu-confirm", { state: "gone" });
+  expect(app.shows("id:row-shell")).toBe(true);
+
+  await app.press("id:btn-refuse-close");
+  await app.rightClick("id:row-shell");
+  await app.waitFor("text:Close Shell…");
+  await app.press("text:Close Shell…");
+  await app.waitFor("id:shell-menu-confirm");
+  await app.press("id:shell-menu-confirm-confirm");
   await app.waitFor("id:row-shell", { state: "gone" });
+  expect(app.texts("id:calls").join("").match(/paneClose/g)).toHaveLength(2);
 });
 
 test("phone: palette is full screen and lists the same groups as on desktop", async () => {

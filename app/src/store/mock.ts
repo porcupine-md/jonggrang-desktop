@@ -1056,7 +1056,8 @@ export class MockBackend implements Backend {
       const from = this.data.panes.find((x) => x.id === pane);
       if (!from) throw new Error(`no pane ${pane} in this operator's scope (see pane_list)`);
       const p = this.addShell(from.workspace, from.tab ?? "w1:t1", cwd, from.session);
-      return { pane: p.id, tab: p.tab } as unknown;
+      // candi's reply as the host passes it through (jg-runtime fixtures/pane_split.json): a bare id.
+      return { type: "pane_info", pane: this.paneInfo(p) } as unknown;
     });
   }
   tabCreate(label?: string, cwd?: string, workspace?: string, focus?: boolean) {
@@ -1065,8 +1066,18 @@ export class MockBackend implements Backend {
       const tab = `${ws}:t${10 + this.data.tabs.length}`;
       this.data.tabs.push({ id: tab, workspace: ws, label: label ?? "shell", focused: !!focus, panes: 1 });
       const p = this.addShell(ws, tab, cwd);
-      return { tab, pane: p.id } as unknown;
+      // As fixtures/tab_create.json: the new tab's root pane and the tab.
+      return {
+        type: "tab_created",
+        root_pane: this.paneInfo(p),
+        tab: { tab_id: tab, workspace_id: ws, label: label ?? "shell", focused: !!focus, pane_count: 1 },
+      } as unknown;
     });
+  }
+  /** candi's pane_info object for `p` (bare pane_id, as candi knows no sessions). */
+  private paneInfo(p: Pane) {
+    const bare = p.id.includes("/") ? p.id.slice(p.id.indexOf("/") + 1) : p.id;
+    return { pane_id: bare, tab_id: p.tab, workspace_id: p.workspace, cwd: p.cwd, focused: p.focused, agent_status: "unknown" };
   }
   paneClose(pane: string) {
     return this.call("paneClose", [pane], () => {

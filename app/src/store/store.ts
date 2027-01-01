@@ -1238,10 +1238,22 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     });
     return [...mine.filter((p) => p.focused), ...mine.filter((p) => !p.focused)];
   }
-  /** The pane id a pane_split / tab_create reply names, keyed as the store keys panes. */
+  /**
+   * The pane id a pane_split / tab_create reply names, keyed as the store keys panes. The host
+   * passes candi's reply through: pane_split `{type: "pane_info", pane: {pane_id, ...}}`,
+   * tab_create `{type: "tab_created", root_pane: {pane_id, ...}, tab: {...}}`. Flat string
+   * fields are read too.
+   */
   function newPaneOf(reply: unknown, from: string | null): string | null {
-    const r = (reply ?? {}) as Record<string, unknown>;
-    const raw = [r.qualified_id, r.pane, r.new_pane, r.id].find((x): x is string => typeof x === "string" && x.length > 0);
+    const r = (reply && typeof reply === "object" ? reply : {}) as Record<string, unknown>;
+    const idOf = (x: unknown): unknown => {
+      if (typeof x === "string") return x;
+      const o = (x && typeof x === "object" ? x : {}) as Record<string, unknown>;
+      return o.qualified_id ?? o.pane_id ?? o.id;
+    };
+    const raw = [r.qualified_id, idOf(r.pane), idOf(r.root_pane), idOf(r.new_pane), r.pane_id, r.id].find(
+      (x): x is string => typeof x === "string" && x.length > 0,
+    );
     if (!raw) return null;
     // A bare id from a split lives in the source pane's session; from tab_create, in the own one.
     const src = from?.includes("/") ? from.slice(0, from.indexOf("/")) : null;
@@ -1263,7 +1275,11 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     await refreshPanes().catch(background);
     return id;
   }
-  /** Close shell: pane_close (the caller confirms first), then drops it from the pane list. */
+  /**
+   * Close shell: pane_close (the caller confirms first), then drops it from the pane list. Only
+   * after the host said yes: a refusal (a shell pane needs a candi confirm, `confirm_nobody` with
+   * nobody attached) rejects and the pane stays.
+   */
   async function paneClose(pane: string): Promise<void> {
     await act(`paneClose:${pane}`, () => backend.paneClose(pane));
     batch(() => {

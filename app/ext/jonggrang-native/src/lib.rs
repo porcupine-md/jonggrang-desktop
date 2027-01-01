@@ -743,8 +743,8 @@ impl Jg {
 
     /// `pane_split` (0.51): a new shell beside `pane`, in `cwd`; `direction`
     /// `right` (default) or `down`. A bare pane id means the pane in the open
-    /// project's candi session (the project slot is filled). JSON: the new
-    /// pane (`{pane, ...}`).
+    /// project's candi session (the project slot is filled). JSON: candi's
+    /// reply, `{"type": "pane_info", "pane": {"pane_id": "w1:p2", ...}}` (bare id).
     pub async fn pane_split(pane: String, cwd: Option<String>, direction: Option<String>) -> Result<String, String> {
         let a: PaneSplitArgs = args(compact(json!({"pane": pane, "cwd": cwd, "direction": direction})))?;
         json_call(move |r| async move { r.run(a).await }).await
@@ -752,7 +752,8 @@ impl Jg {
 
     /// `tab_create`: a new tab with one shell pane in `cwd`. It takes no
     /// project or session: it lands in the operator's own session, so prefer
-    /// `pane_split` from a pane of the open project. JSON: `{tab, pane, ...}`.
+    /// `pane_split` from a pane of the open project. JSON: candi's reply,
+    /// `{"type": "tab_created", "root_pane": {"pane_id", ...}, "tab": {"tab_id", ...}}`.
     pub async fn tab_create(
         label: Option<String>,
         cwd: Option<String>,
@@ -1542,15 +1543,28 @@ mod tests {
         assert!(block(Jg::pane_zoom("w1:p1".into(), Some("sideways".into()))).is_err());
 
         // New shell: pane_split names the open project; tab_create takes none; pane_close.
-        mock.reply_json("pane_split", json!({"pane": "w1:p9"}))
-            .reply_json("tab_create", json!({"tab": "w1:t3", "pane": "w1:p10"}))
-            .reply_json("pane_close", json!({"closed": "w1:p9"}));
+        // Replies as the host sends them (candi's, jg-runtime fixtures pane_split/tab_create.json).
+        mock.reply_json(
+            "pane_split",
+            json!({"type": "pane_info", "pane": {"pane_id": "w1:p9", "tab_id": "w1:t1", "workspace_id": "w1", "cwd": "/p"}}),
+        )
+        .reply_json(
+            "tab_create",
+            json!({"type": "tab_created",
+                   "root_pane": {"pane_id": "w1:p10", "tab_id": "w1:t3", "workspace_id": "w1", "cwd": "/p"},
+                   "tab": {"tab_id": "w1:t3", "workspace_id": "w1", "label": "shell", "pane_count": 1}}),
+        )
+        .reply_json("pane_close", json!({"closed": "w1:p9"}));
         let sp: Value =
             serde_json::from_str(&block(Jg::pane_split("w1:p1".into(), Some("/p".into()), None)).unwrap()).unwrap();
-        assert_eq!(sp["pane"], "w1:p9");
+        assert_eq!(sp["pane"]["pane_id"], "w1:p9");
         assert_eq!(mock.calls_of("pane_split")[0], json!({"pane": "w1:p1", "cwd": "/p", "project": "app"}));
         assert!(block(Jg::pane_split("w1:p1".into(), None, Some("diagonal".into()))).is_err());
-        block(Jg::tab_create(Some("shell".into()), Some("/p".into()), None, Some(true))).unwrap();
+        let tc: Value = serde_json::from_str(
+            &block(Jg::tab_create(Some("shell".into()), Some("/p".into()), None, Some(true))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(tc["root_pane"]["pane_id"], "w1:p10");
         assert_eq!(mock.calls_of("tab_create")[0], json!({"label": "shell", "cwd": "/p", "focus": true}));
         block(Jg::pane_close("w1:p9".into())).unwrap();
         assert_eq!(mock.calls_of("pane_close")[0], json!({"pane": "w1:p9", "project": "app"}));

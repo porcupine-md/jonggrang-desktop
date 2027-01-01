@@ -9,6 +9,8 @@ import { applyDelta } from "./delta";
 import { TwoSessionHost } from "./realHost";
 import { shortReason } from "./store";
 import { errorText, isTeamNotRunning, TEAM_NOT_RUNNING } from "../ui/errors";
+import { openNewShell } from "../screens/overlays/menus";
+import type { NavItem, ShellApi } from "../screens/types";
 import { createStore, EVENT_KINDS, findProject, isPairCancelled, isProjectAmbiguous, MockBackend, projectOfPane, projectWorkspace, realHostBackend, mockData, kindOf, type PendingConfirm, type AgentSummary, type AgentUsage, type Board, type JgEvent, type PaneStreamEvent } from "./index";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 20, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 20 };
@@ -986,4 +988,69 @@ test("New shell: pane_split from the open project's pane in its root; tab_create
   expect(mock.callsOf("tabCreate")[0].slice(0, 2)).toEqual(["shell", root]);
   expect(mock.callsOf("paneSplit")).toHaveLength(1);
   expect(store.panes().some((p) => p.id === id2)).toBe(true);
+});
+
+test("New shell on a 0.51 host: candi's pane_info / tab_created replies give the qualified id, and the shell opens", async () => {
+  const mock = new TwoSessionHost(true);
+  const main = mock.bySession.main.panes;
+  const shellPane = (id: string, tab: string) => ({ ...main[0], id, tab, title: "shell", focused: false, kind: "shell" as const, agent: null });
+  // The host's replies, trimmed from jg-runtime fixtures pane_split.json / tab_create.json: bare ids.
+  mock.paneSplit = async (pane: string, cwd?: string) => {
+    mock.calls.push(["paneSplit", [pane, cwd]]);
+    main.push(shellPane("w1:p2", "w1:t1"));
+    return { type: "pane_info", pane: { pane_id: "w1:p2", tab_id: "w1:t1", workspace_id: "w1", cwd, agent_status: "unknown" } };
+  };
+  mock.tabCreate = async (label?: string, cwd?: string) => {
+    mock.calls.push(["tabCreate", [label, cwd]]);
+    main.push(shellPane("w1:p3", "w1:t2"));
+    return {
+      type: "tab_created",
+      root_pane: { pane_id: "w1:p3", tab_id: "w1:t2", workspace_id: "w1", cwd, agent_status: "unknown" },
+      tab: { tab_id: "w1:t2", workspace_id: "w1", label, pane_count: 1 },
+    };
+  };
+  const store = createStore(mock, { ...FAST, switchCheckMs: 50 });
+  store.start();
+  await until(() => store.machines().length === 1);
+  await store.connect("devbox", DESKTOP);
+  await until(() => store.online() && store.panes().length === 2 && store.supports("pane_split"));
+  const opened: NavItem[] = [];
+  const shell = { open: (item: NavItem) => opened.push(item) } as unknown as ShellApi;
+
+  await openNewShell({ store, shell });
+  expect(mock.callsOf("paneSplit")[0]).toEqual(["main/w1:p1", DESKTOP]);
+  expect(opened).toHaveLength(1);
+  expect(opened[0]).toMatchObject({ kind: "agent", pane: "main/w1:p2", name: "shell" });
+  expect(store.panes().some((p) => p.id === "main/w1:p2")).toBe(true);
+
+  // Without pane_split: tab_create, whose root_pane is the new shell (the operator's own session).
+  mock.tools = mock.tools.filter((t) => t !== "pane_split");
+  await store.refreshHost();
+  await until(() => !store.supports("pane_split"));
+  expect(await store.newShell()).toBe("main/w1:p3");
+  await openNewShell({ store, shell });
+  expect(mock.callsOf("tabCreate")[0]).toEqual(["shell", DESKTOP]);
+  expect(opened.at(-1)).toMatchObject({ kind: "agent", pane: "main/w1:p3" });
+  store.stop();
+});
+
+test("Close shell refused on the host (confirm_nobody): rejects in app wording, the pane stays", async () => {
+  const { mock, store } = await connected();
+  const id = (await store.newShell())!;
+  mock.failures.paneClose =
+    "[confirm_nobody] pane_close denied: nobody attached to confirm (no candi client is attached to the operator's session)";
+  const err = await store.paneClose(id).then(
+    () => null,
+    (e: unknown) => e,
+  );
+  expect(err).not.toBeNull();
+  expect(errorText(err)).toContain("Nobody on the host to confirm");
+  expect(errorText(err)).not.toContain("[confirm_nobody]");
+  expect(store.panes().some((p) => p.id === id)).toBe(true);
+  await new Promise((r) => setTimeout(r, 60));
+  expect(store.panes().some((p) => p.id === id)).toBe(true);
+  delete mock.failures.paneClose;
+  await store.paneClose(id);
+  expect(store.panes().some((p) => p.id === id)).toBe(false);
+  store.stop();
 });

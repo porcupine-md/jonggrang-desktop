@@ -68,6 +68,14 @@ mount(() => (
           <Button testID="btn-agent" label="Go to Agent" onPress={() => controller.openGoToAgent()} />
           <Button testID="btn-sessions" label="Sessions" onPress={() => controller.openSessions()} />
           <Button testID="btn-shortcuts" label="Shortcuts" onPress={() => controller.openShortcuts()} />
+          <Button
+            testID="btn-refuse-close"
+            label="Refuse pane_close"
+            onPress={() => {
+              if (mock.failures.paneClose) delete mock.failures.paneClose;
+              else mock.failures.paneClose = "[confirm_nobody] pane_close denied: nobody attached to confirm (no candi client is attached to the operator's session)";
+            }}
+          />
         </View>
         <ItemContextMenu testID="row-menu" store={store} shell={shell} item={worker1}>
           <View testID="row-worker-1" class="h-8 justify-center px-2">
