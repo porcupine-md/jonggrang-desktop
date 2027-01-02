@@ -3,6 +3,7 @@ import { expect, open, test } from "nsh/test";
 import { createStore, realHostBackend } from "../../store";
 import { TwoSessionHost } from "../../store/realHost";
 import { installDoneText, installErrorText } from "./model";
+import { friendlyPairError, NOT_A_LINK_HINT } from "./Pairing";
 import { type AgentLine, activityLine, agentLines, ago, isOpenProject, paneOfProject, projectGroups, projectMeta, shortActivity, sortLines } from "./rows";
 
 const ENTRY = "./machines.entry.tsx";
@@ -150,6 +151,32 @@ test("pairs from a jonggrang://pair link and shows a refusal", async () => {
   expect(joined(app, "id:pair-progress")).toContain("Declined on the host");
   expect(joined(app, "id:pair-progress")).toContain("wrong or used code");
   expect(app.shows("id:pair-error")).toBe(false);
+});
+
+test("pairing link field: plain text shows a hint, a pairing link clears it", async () => {
+  const app = await open(ENTRY, { width: 390, height: 844 });
+  await app.press("id:harness-mobile");
+  await app.waitFor("id:machines-pair");
+  await app.press("id:machines-pair");
+  expect(app.shows("id:pair-link-hint")).toBe(false);
+  await app.type("id:pair-link", "hello-not-a-link");
+  await app.waitFor("id:pair-link-hint");
+  expect(joined(app, "id:pair-link-hint")).toBe(NOT_A_LINK_HINT);
+  expect(app.shows("id:pair-error")).toBe(false);
+  await app.clear("id:pair-link");
+  await app.waitUntil(() => !app.shows("id:pair-link-hint"));
+  await app.type("id:pair-link", "jonggrang://pair?t=jgt1x&c=ABCD2345");
+  await app.waitFor("id:pair-offer");
+  expect(app.shows("id:pair-link-hint")).toBe(false);
+});
+
+test("pairing errors: SDK parse errors read as a damaged link, with the raw text as detail", () => {
+  const raw = "invalid input: bad ticket encoding: non-zero trailing bits at 6";
+  expect(friendlyPairError(raw)).toEqual({ text: "This pairing link is damaged or incomplete. Copy it again.", detail: raw });
+  expect(friendlyPairError("invalid input: pairing URI without a version (v=1)").text).toContain("damaged or incomplete");
+  expect(friendlyPairError("pairing URI version 3 is newer than this client understands (1): update it").text).toContain("newer jonggrang");
+  // Anything else is shown as it is, with no duplicate detail line.
+  expect(friendlyPairError("pairing refused: wrong code")).toEqual({ text: "pairing refused: wrong code", detail: null });
 });
 
 test("pairing progress: expired code, and Cancel while waiting", async () => {

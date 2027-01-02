@@ -91,7 +91,15 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
                 {(route, index) => (
                   <NavPage
                     testID={`page-${t().id}-${index()}`}
-                    headerVisible={!ownsChrome(route)}
+                    // iOS/Android: the system header only on pushed pages. A tab root draws its own large
+                    // title, and an empty system bar there was a ~105 pt band under the status bar.
+                    headerVisible={index() > 0 && !ownsChrome(route)}
+                    title={itemLabel(route)}
+                    headerRight={
+                      index() > 0 && !ownsChrome(route) ? (
+                        <IconButton testID="mobile-search" icon="⌕" label="Go to anything" size="lg" onPress={props.shell.openPalette} />
+                      ) : undefined
+                    }
                     header={
                       index() > 0 && !ownsChrome(route) ? (
                         <View class="h-11 flex-row items-center gap-2 border-b border-hairline bg-background px-2">
@@ -101,8 +109,16 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
                         </View>
                       ) : undefined
                     }
-                    class="flex-1"
+                    // The page's own fill: without it the native page background (lighter) showed
+                    // through the content's pb-20, as a band behind the floating pill bar.
+                    class="flex-1 bg-background"
                   >
+                    {/* With no system header a tab root starts under the status bar: inset it by hand
+                        (on this inner view: a NavPage's own padding is not laid out headless). */}
+                    <View
+                      class="flex-1 flex-col"
+                      style={index() === 0 && !ownsChrome(route) ? { paddingTop: "env(safe-area-inset-top)" } : undefined}
+                    >
                     <If when={index() === 0 && !ownsSettings(route)}>
                       {/* A tab root: the screen draws its own large title; settings sits at the top right
                           (Machines puts it beside its title itself, so there is no empty band above). */}
@@ -114,6 +130,7 @@ export function MobileShell(props: { store: Store; shell: ShellApi; nav: MobileN
                     </If>
                     <View testID="content" class={`flex-1 flex-col ${ownsChrome(route) ? "" : "pb-20"}`}>
                       <ScreenHost store={props.store} shell={index() === 0 ? rootShell : props.shell} item={route} />
+                    </View>
                     </View>
                   </NavPage>
                 )}
