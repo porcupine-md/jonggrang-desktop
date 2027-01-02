@@ -3,8 +3,9 @@
 //   1. top row: search (palette) and the sidebar toggle (room for the macOS window controls);
 //   2. project switcher: letter avatar, project, `machine › path · branch`. It opens the list
 //      of machines › projects (projects with no agents fold under "More");
-//   3. nav: Board ⌘⇧B, Agents ⌘⇧A, Inbox ⌘⇧I with the amber attention count;
-//   4. "Agents" with + (agent_add), then agent rows (⌘1…⌘9): harness, name, task id (`role ·
+//   3. nav: Board ⌘⇧B, Inbox ⌘⇧I with the amber attention count (no "Agents" row: the list
+//      below is the agents; ⌘⇧A still opens the last-opened agent, see Shell.tsx);
+//   4. "Agents" with its count and + (agent_add), then agent rows (⌘1…⌘9): harness, name, task id (`role ·
 //      task` for non-workers), the §2 status mark, then the last activity line (last tool call,
 //      "Waiting on <dep>"; amber when it needs you, red when it failed) and the red count of
 //      what needs you, else the blue new-output dot, else the age;
@@ -39,8 +40,6 @@ export interface SidebarProps {
   /** Key of the selected item (highlights its row). */
   selected: string | null;
   open: (item: NavItem, mode?: OpenMode) => void;
-  /** Agents nav (⌘⇧A): opens the last selected agent, else the first. */
-  openAgents?: () => void;
   /** Top row: hide the sidebar. Omitted: no toggle (tablet overlay). */
   onToggleSidebar?: () => void;
   /** Linux: the ☰ application menu (there is no toolbar on desktop). */
@@ -397,14 +396,6 @@ export function Sidebar(props: SidebarProps) {
   const board: NavItem = { kind: "view", view: "board" };
   const machinesView: NavItem = { kind: "view", view: "machines" };
   const shellItem = (pane: string): NavItem => agentItem(shellName(store, pane), pane);
-  /** The open tab is one of the project's shells: its row is highlighted, not "Agents". */
-  const shellSelected = () => shellPanes(store).some((p) => sel(shellItem(p.id)));
-  const agentSelected = () => (props.selected ?? "").startsWith("agent:") && !shellSelected();
-  const openAgents = () => {
-    if (props.openAgents) return props.openAgents();
-    const first = agents()[0];
-    if (first) props.open(agentItem(first.name, first.pane));
-  };
 
   /** The switcher's second line: `machine › path · branch`. */
   const where = () => {
@@ -567,7 +558,6 @@ export function Sidebar(props: SidebarProps) {
 
         <View testID="side-nav" class="flex-col gap-0.5 px-2 py-2">
           <NavRow testID="side-board" label="Board" icon="kanban" hint={shortcutLabel(SHORTCUTS.board())} selected={sel(board)} onPress={() => props.open(board)} />
-          <NavRow testID="side-agents" label="Agents" icon="grid" count={agents().length} hint={shortcutLabel(SHORTCUTS.agents())} selected={agentSelected()} onPress={openAgents} />
           <NavRow testID="side-inbox" label="Inbox" icon="tray" amber count={store.attentionCount()} hint={shortcutLabel(SHORTCUTS.inbox())} selected={sel(inbox)} onPress={() => props.open(inbox)} />
         </View>
 
@@ -583,8 +573,9 @@ export function Sidebar(props: SidebarProps) {
         </If>
         <If when={agents().length > 0 || shellPanes(store).length > 0 || (store.online() && store.statusLoaded())}>
           <View testID="side-agent-list" class={`flex-col ${store.online() ? "" : "opacity-60"}`}>
-            <View class="h-7 flex-row items-center pl-4 pr-2">
-              <Label class="flex-1" size="sm" tone="muted" medium>Agents</Label>
+            <View testID="side-agents-header" class="h-7 flex-row items-center gap-1.5 pl-4 pr-2">
+              <Label size="sm" tone="muted" medium>Agents</Label>
+              <Label testID="side-agents-count" class="flex-1" size="sm" tone="faint">{String(agents().length)}</Label>
               <If when={store.mode() !== "read-only"}>
                 <IconButton testID="side-add-agent" icon="plus" tone="muted" size="sm" label={addAgentLabel()} disabled={!canAddAgent()} onPress={() => addDialog.set(addAgentSpec())} />
               </If>

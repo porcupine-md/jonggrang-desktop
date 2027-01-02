@@ -404,7 +404,6 @@ export function Shell(props: ShellProps) {
       shell={shell}
       selected={selectedKey(nav)}
       open={(item, mode) => shell.open(item, mode)}
-      openAgents={showAgents}
       onToggleSidebar={docked ? toggleSidebar : undefined}
       onMenu={docked && !isMac() ? popupMenu : undefined}
       onConnectAnother={connectAnother}

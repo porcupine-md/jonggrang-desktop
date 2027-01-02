@@ -123,8 +123,16 @@ test("desktop: v6 F13 keys: ⌘⇧B/A/I views, ⌘1… agents, Ctrl+Tab cycles a
   // Ctrl+Tab: the next one.
   await app.keyboard.press("ctrl+tab");
   await app.waitUntil(() => app.texts("id:inspector").join(" ").includes(order[2 % order.length]));
-  // The Agents nav shows the count.
-  expect(app.texts("id:side-agents").join(" ")).toContain(String(order.length));
+  // No "Agents" nav row: the count sits in the Agents section header.
+  expect(app.shows("id:side-agents")).toBe(false);
+  expect(app.texts("id:side-agents-count")).toEqual([String(order.length)]);
+  // ⌘⇧A from another view reopens the last-opened agent; only its row is highlighted.
+  const last = order[2 % order.length];
+  await app.keyboard.press("mod+shift+b");
+  expect(app.shows("id:screen-board")).toBe(true);
+  await app.keyboard.press("mod+shift+a");
+  await app.waitUntil(() => app.accessibility(`id:side-agent-${last}`)?.selected === true);
+  expect(order.filter((n) => app.accessibility(`id:side-agent-${n}`)?.selected)).toEqual([last]);
 });
 
 test("desktop: overlays palette lists tasks, menu commands and opens as split", async () => {

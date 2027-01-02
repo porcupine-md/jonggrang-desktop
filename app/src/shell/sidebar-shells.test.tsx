@@ -27,8 +27,9 @@ test("Shells: new shells are named shell 1, shell 2 (folder beside); an open she
   expect(app.texts().filter((t) => /^shell [0-9]$/.test(t))).toEqual(["shell 1", "shell 2"]);
   // The mock's terminal title ("shell") says nothing new: the folder is the second line.
   expect(app.texts("id:side-agent-list").join(" ")).toContain("/home/me/code/app");
-  // The second shell is open (New shell opens it): its row is selected, "Agents" is not.
-  expect(app.accessibility("id:side-agents")!.selected).toBe(false);
+  // The second shell is open (New shell opens it): only its row is selected, no agent row.
+  expect(app.shows("id:side-agents")).toBe(false);
+  expect(app.accessibility("id:side-agent-worker-1")?.selected ?? false).toBe(false);
   const ids = shellRowIds(app.layoutTree());
   expect(ids).toHaveLength(2);
   expect(ids.map((id) => app.accessibility(`id:${id}`)?.selected ?? false)).toEqual([false, true]);
