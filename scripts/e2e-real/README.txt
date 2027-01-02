@@ -81,7 +81,8 @@ Flows
 12 the Inbox "Needs you" cards equal the host's prompts + approvals; the sidebar badge agrees
 13 the palette opens and filters in under a second (screen polling)
 14 quit (Ctrl+Q, then TERM) and relaunch: no First run, straight into the project
-15 (runs before 14) a shell of the app's own, on a 0.53 host: palette "New shell", click the
+15 (runs before 14) a shell of the app's own: palette "New shell" (on 0.54 pane_list must name it
+   "shell N"), click the
    terminal, type `echo hi` (pane_read shows `hi` on its own line: typing needed no candi
    confirm); `stty size` typed in it before, after shrinking the window to 1100x680 (still the desktop layout) (smaller:
    pane_resize followed the view) and after restoring 1280x800 (the first size again); then

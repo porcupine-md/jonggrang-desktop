@@ -408,6 +408,7 @@ class Run:
         self.pick_first_run_project()
         btn = wait_for(self.first_run_button, 30, "First run's Open app button", interval=1.0)
         s1 = self.scr.shot("first-run")
+        login = self.claude_login()
         self.scr.click(btn[0], btn[1], settle=2)
         wait_for(lambda: self.last_opened() == self.name, 30, f"lastOpened = {self.name}")
         # The throwaway team starts with Claude's "Trust this folder?" dialog (up --ask). Answer it
@@ -424,8 +425,24 @@ class Run:
             self.scr.click(1219, 80, settle=3)
             wait_for(lambda: not trusting(), 60, "every trust prompt to be answered", interval=2)
         s3 = self.scr.shot("board")
-        return (f"opened {self.name} from First run (lastOpened saved); trusted {', '.join(waiting) or 'nothing'} "
-                f"from the banner", s3)
+        return (f"opened {self.name} from First run (lastOpened saved; {login}, see {s1}); trusted "
+                f"{', '.join(waiting) or 'nothing'} from the banner", s3)
+
+    def claude_login(self):
+        """The host's harness_status for claude, as First run's login row should show it (0.54
+        logged_in_source: "claude signed in · credential file" / "· env key"). Only names the
+        source; the row itself is checked on the first-run shot."""
+        try:
+            r = self.op.call("harness_status")
+        except FlowFail as e:
+            return f"harness_status failed: {e}"
+        rows = r if isinstance(r, list) else (r.get("harnesses") or r.get("items") or []) if isinstance(r, dict) else []
+        c = next((h for h in rows if isinstance(h, dict) and h.get("harness") == "claude"), None)
+        if c is None:
+            return "host harness_status has no claude row"
+        words = {"credential_file": "credential file", "env": "env key"}.get(c.get("logged_in_source"))
+        src = f" · {words}" if words else ("" if "logged_in_source" in c else " (0.53 host: no source)")
+        return f"host login row: claude logged_in={c.get('logged_in')}{src}"
 
     def f2_goal(self):
         self.scr.key("ctrl+shift+b", settle=1.5)
@@ -783,7 +800,8 @@ class Run:
         s = self.scr.shot("relaunched")
         return f"window back {time.time() - t0:.1f}s after launch, straight into {self.name} (no First run)", s
 
-    # ---- flow 15: a shell of the app's own (SDK 0.53: pane_open_shell / pane_write / pane_resize)
+    # ---- flow 15: a shell of the app's own (SDK 0.53+: pane_open_shell / pane_write / pane_resize;
+    # 0.54: pane_open_shell {name})
 
     def shells(self):
         r = self.op.call("pane_list")
@@ -839,6 +857,13 @@ class Run:
         self.scr.key("Return", settle=2.0)
         new = wait_for(lambda: [p for p in self.shells() if p not in before], 20, "a new shell pane on the host")
         pane = new[0]
+        # 0.54 pane names: the app's New shell passes "shell N", and pane_list shows it as `name`
+        # (a 0.54 host always has the key, null without a name; a 0.53 host has no key).
+        info = self.shells().get(pane, {})
+        pname = info.get("name")
+        if "name" in info and not re.fullmatch(r"shell \d+", pname or ""):
+            raise FlowFail(f"the new shell {pane} is named {pname!r} in pane_list, not \"shell N\"")
+        named = f"named {pname!r} in pane_list" if "name" in info else "unnamed (0.53 host: no pane names)"
         time.sleep(2)
         # Type into the framed terminal (a click gives it the keyboard): raw pane_write on 0.53, no
         # candi confirm for a shell the app opened.
@@ -888,7 +913,7 @@ class Run:
         s3 = self.scr.shot("shell-close-dialog")
         self.scr.click(btn[0], btn[1], settle=1.5)
         wait_for(lambda: pane not in self.shells(), 15, f"{pane} gone on the host")
-        return (f"{pane}: `echo hi` printed hi ({s1}); stty size {size1} -> {size2} at 1100x680 ({s2}) -> {size3} "
+        return (f"{pane} {named}: `echo hi` printed hi ({s1}); stty size {size1} -> {size2} at 1100x680 ({s2}) -> {size3} "
                 f"back at {W}x{H}; closed from the sidebar ({s3})"), None
 
     # ---- report
@@ -930,7 +955,7 @@ FLOWS = [
     (12, "Inbox counts match the board", "f12_inbox"),
     (13, "palette opens and filters instantly", "f13_palette"),
     # 15 runs before 14: it needs the app open, and 14 quits it.
-    (15, "open a shell, type echo hi, resize, close (0.53 host)", "f15_shell"),
+    (15, "open a shell (named on 0.54), type echo hi, resize, close", "f15_shell"),
     (14, "quit and relaunch, state is kept (opens straight in)", "f14_relaunch"),
 ]
 
