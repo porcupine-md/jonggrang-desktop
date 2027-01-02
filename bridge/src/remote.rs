@@ -5,7 +5,7 @@ use std::sync::Arc;
 use jonggrang_sdk::api::{
     AgentAddArgs, AgentLaunch, AgentRestartArgs, AgentStopped, MemoryHit, MemoryView, PromptResult, AgentStopArgs, AgentSummary, AgentPromptArgs, BoardStatus,
     DiffArgs, EventsHistoryArgs, FilesReadArgs, MemoryGetArgs, MemorySearchArgs, PaneKeysArgs, PaneList,
-    PaneListArgs, PaneReadArgs, PaneSendArgs, ProjectList, ProjectsListArgs, ReviewApproveArgs,
+    PaneListArgs, PaneSendArgs, ProjectList, ProjectsListArgs, ReviewApproveArgs,
     ReviewRejectArgs, SessionList, SessionListArgs, TabList, TabListArgs, TaskAddArgs,
     TaskCancelArgs, TaskDetail, TaskGetArgs, TaskListArgs, TaskRetryArgs, TaskSummary,
     TeamStatusArgs, Tool, WorkspaceList, WorkspaceListArgs,
@@ -355,16 +355,14 @@ impl Remote {
     }
 
     /// `pane_read`: the pane's recent text (plain, no ANSI attributes);
-    /// `screen` for the visible screen instead of scrollback lines.
+    /// `screen` for the visible screen instead of scrollback lines. A
+    /// scrollback read goes out as `ansi: true` and is stripped here: on a
+    /// host before 0.54 a plain-text scrollback read makes candi scroll an
+    /// idle full-screen agent (pi, Claude Code) up and back down to harvest
+    /// its history, which jumps every view of it ([`plain_of_ansi`]).
     pub async fn pane_read(&self, pane: &str, lines: Option<u64>, screen: bool) -> Result<String> {
-        let mut a = PaneReadArgs::new(pane);
-        if let Some(n) = lines {
-            a = a.lines(n);
-        }
-        if screen {
-            a = a.screen(true);
-        }
-        self.run(a).await
+        let how = crate::tools::PaneRead { lines, screen, ..Default::default() };
+        self.pane_read_with(pane, &how).await
     }
 
     /// `diff`: the working-tree diff, or one task's.
@@ -678,5 +676,85 @@ pub fn restore_needs_input_pending(board: &mut Value, host_text: &str) {
         if let Some(n) = a.get_mut("needs_input").and_then(Value::as_object_mut) {
             n.insert("pending".into(), (*p).clone());
         }
+    }
+}
+
+/// `text` (a `pane_read {ansi: true}` reply) as the plain-text read gives
+/// it: escape sequences (CSI, OSC, DCS/SOS/PM/APC and two-byte escapes)
+/// removed and each line's trailing spaces trimmed.
+///
+/// Why [`Remote::pane_read`] never sends a plain-text scrollback read: on
+/// jonggrang 0.53 and older, the operator asks candi for `lines + 256` rows
+/// of `recent` text, and candi answers a text read of an idle full-screen
+/// agent with mouse reporting (pi, Claude Code full screen) by sending it
+/// wheel events to scroll its history into view and back (one read: 43
+/// repaints, 103 KB). An ANSI read, a `screen` read and the pane stream never
+/// do that (jonggrang2 0.54 made the harvest a `scroll_history` opt-in).
+pub(crate) fn plain_of_ansi(text: &str) -> String {
+    const ESC: char = '\u{1b}';
+    let mut out = String::with_capacity(text.len());
+    let mut it = text.chars().peekable();
+    while let Some(c) = it.next() {
+        if c != ESC {
+            out.push(c);
+            continue;
+        }
+        match it.next() {
+            // CSI: parameters and intermediates, then one final byte.
+            Some('[') => {
+                for c in it.by_ref() {
+                    if ('\u{40}'..='\u{7e}').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            // OSC (BEL or ST ends it), DCS, SOS, PM, APC (ST ends them).
+            Some(k @ (']' | 'P' | 'X' | '^' | '_')) => {
+                while let Some(c) = it.next() {
+                    if k == ']' && c == '\u{7}' {
+                        break;
+                    }
+                    if c == ESC && it.peek() == Some(&'\\') {
+                        it.next();
+                        break;
+                    }
+                }
+            }
+            // nF: intermediates, then a final byte (charset designations).
+            Some(c) if ('\u{20}'..='\u{2f}').contains(&c) => {
+                for c in it.by_ref() {
+                    if !('\u{20}'..='\u{2f}').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            // A two-byte escape (ESC 7, ESC =, ...) or a lone ESC at the end.
+            _ => {}
+        }
+    }
+    let mut plain = String::with_capacity(out.len());
+    for (i, line) in out.split('\n').enumerate() {
+        if i > 0 {
+            plain.push('\n');
+        }
+        plain.push_str(line.trim_end_matches(' '));
+    }
+    plain
+}
+
+#[cfg(test)]
+mod plain_tests {
+    use super::plain_of_ansi;
+
+    #[test]
+    fn strips_escapes_and_trailing_pad() {
+        let ansi = "\u{1b}[1;38;2;1;2;3mpi\u{1b}[0m ready   \n\u{1b}]8;;https://x\u{7}link\u{1b}]8;;\u{1b}\\ \u{1b}(Bok\u{1b}=\n\u{1b}Pq#0\u{1b}\\end\u{1b}";
+        assert_eq!(plain_of_ansi(ansi), "pi ready\nlink ok\nend");
+    }
+
+    #[test]
+    fn plain_text_is_unchanged() {
+        let t = "$ cargo test\n   Compiling app v0.1.0\n\n\u{2502} wide \u{6f22}\u{5b57}\ttab";
+        assert_eq!(plain_of_ansi(t), t);
     }
 }

@@ -145,14 +145,16 @@ async fn typed_calls_fill_the_project_and_decode() {
     let agents = r.agents().await.unwrap();
     assert_eq!(agents[0].name, "worker-1");
     assert_eq!(agents[0].extra["new_field"], json!(3));
-    assert_eq!(r.pane_read("w1:p1", Some(50), false).await.unwrap(), "\u{1b}[31mred\u{1b}[0m");
+    // A scrollback read goes out as ANSI and comes back plain (a plain-text
+    // one makes candi before 0.54 scroll an idle full-screen agent).
+    assert_eq!(r.pane_read("w1:p1", Some(50), false).await.unwrap(), "red");
     r.review_approve("t1", Some("lgtm")).await.unwrap();
 
     let calls = mock.calls();
     assert_eq!(calls[0], ("team_status".into(), json!({"project": "app"})));
     // SDK 0.51: pane tools take `project` (a bare id means that project's
     // session); a 0.50 host ignores the argument.
-    assert_eq!(calls[2], ("pane_read".into(), json!({"pane": "w1:p1", "lines": 50, "project": "app"})));
+    assert_eq!(calls[2], ("pane_read".into(), json!({"pane": "w1:p1", "lines": 50, "ansi": true, "project": "app"})));
     assert_eq!(
         calls[3],
         ("review_approve".into(), json!({"task": "t1", "note": "lgtm", "project": "app"}))

@@ -288,6 +288,32 @@ mod stdio {
         assert!(matches!(&got[2], Event::PaneChange { what, raw, .. } if what == "process" && raw.get("exit_code").is_none()));
     }
 
+    /// The scroll jump (jonggrang2 operator-no-geometry-claim-3): on a host
+    /// before 0.54 every plain-text `pane_read` of scrollback makes candi
+    /// wheel-scroll an idle full-screen agent (pi) up and back down. No
+    /// read the app makes may be one: scrollback reads go out as ANSI and
+    /// come back plain, screen reads stay plain.
+    #[tokio::test]
+    async fn pane_reads_never_scroll_an_agent_on_a_053_host() {
+        let t = open(&["v053"]).await;
+        let r = Remote::new(t.clone()).with_project("/p");
+        let scroll: Value = serde_json::from_str(&r.pane_read("w1:p1", Some(40), false).await.unwrap()).unwrap();
+        assert_eq!(scroll, json!({"pane": "w1:p1", "lines": 40, "ansi": true, "project": "/p"}));
+        let all: Value = serde_json::from_str(&r.pane_read("w1:p1", None, false).await.unwrap()).unwrap();
+        assert_eq!(all["ansi"], json!(true));
+        let screen: Value = serde_json::from_str(&r.pane_read("w1:p1", None, true).await.unwrap()).unwrap();
+        assert_eq!((screen["screen"].as_bool(), screen.get("ansi")), (Some(true), None));
+        let page = jg_bridge::PaneRead { lines: Some(200), offset: Some(400), ..Default::default() };
+        let paged: Value = serde_json::from_str(&r.pane_read_with("w1:p1", &page).await.unwrap()).unwrap();
+        assert_eq!((paged["ansi"].as_bool(), paged["offset"].as_u64()), (Some(true), Some(400)));
+        // An ANSI read asked for as such keeps its escapes.
+        let ansi = jg_bridge::PaneRead { lines: Some(10), ansi: true, ..Default::default() };
+        assert!(r.pane_read_with("w1:p1", &ansi).await.unwrap().starts_with("\u{1b}[1;32m{"));
+        let scrolls = t.call_text("scrolls", json!({})).await.unwrap();
+        assert_eq!(scrolls, "[]", "a plain-text scrollback read reached the host");
+        t.close().await;
+    }
+
     #[tokio::test]
     async fn a_052_host_falls_back() {
         let t = open(&["v052"]).await;

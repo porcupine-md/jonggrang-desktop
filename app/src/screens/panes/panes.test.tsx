@@ -452,7 +452,7 @@ test("keymap from key_names: a key the host cannot name goes as its raw sequence
   expect(parseTerminalData("\x1b[5~")).toEqual([{ key: "pageup" }]);
 });
 
-test("stream: live pane over the stream, marked seen, older output paged in", async () => {
+test("stream: live agent pane over the stream, marked seen, no scrollback paging", async () => {
   const app = await open(ENTRY, { width: 1200, height: 800, platform: "linux" });
   await app.waitUntil(() => app.texts("id:pane-feed").join("") === "stream");
   let log = await calls(app);
@@ -467,14 +467,14 @@ test("stream: live pane over the stream, marked seen, older output paged in", as
   // Live output reaches the view without polling.
   await app.press("id:ctl-text");
   await app.waitUntil(() => app.texts("id:pane-last").join("").includes("all tests pass"));
-  // Older output: pane_read with an offset past what the stream gave; an empty page hides the button.
-  await desktopMenu(app, "older");
-  log = await calls(app);
-  expect(log).toMatch(/paneReadAnsi\(\["w1:p2",\{"offset":\d+,"lines":200,"ansi":true\}\]\)/);
-  // The empty page hides the entry.
+  // An agent's earlier output is its Conversation: no "Load earlier output" (a full-screen
+  // harness keeps no history in candi's scrollback), only a note, and no paging read.
   await app.press("id:action-more");
   await app.waitFor("id:agent-menu-wrap");
   expect(app.shows("id:agent-menu-older")).toBe(false);
+  expect(app.shows("id:agent-menu-older-note")).toBe(true);
+  log = await calls(app);
+  expect(log).not.toMatch(/paneReadAnsi\(\["w1:p2",\{"offset"/);
 });
 
 test("0.47 host: the stream is refused, the view polls pane_read", async () => {

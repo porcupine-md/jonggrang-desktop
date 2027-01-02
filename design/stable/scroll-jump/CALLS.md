@@ -37,9 +37,10 @@ this app.
 | task / team events | `team_status`, `task_get`, `review_list`, `lease_requests` | 50 ms trailing debounce | none |
 | while online | `ping` (0.53) or a timed `host_info` | every 15 s | none |
 | a pane view is open (AgentView, LivePane) | `pane/subscribe` stream (scrollback 1000), `pane_read {screen: true}` for the first frame | continuous | none (no size sent) |
-| a pane view is open, older host or no stream | `pane_read {lines}` | 4 Hz while visible; every `hiddenEvery` ticks (4th) while hidden | none |
+| a pane view is open, older host or no stream | `pane_read {lines, ansi: true}`, stripped to plain text by the bridge | 4 Hz while visible; every `hiddenEvery` ticks (4th) while hidden | none |
 | focus mode, no stream | `pane_read {screen: true}` | every 120 ms | none |
-| "Load earlier output" | `pane_read {offset, lines: 200, ansi: true}` | on click | none |
+| "Load earlier output" (shell panes only; an agent pane points to its Conversation) | `pane_read {offset, lines: 200, ansi: true}` | on click | none |
+| agent conversation with no host transcript (pi, opencode, a 0.49 host) | `pane_read {lines, ansi: true}`, stripped by the bridge | 1 Hz while open | none |
 | agent conversation | `agent_transcript`, `agent_prompt_list` | on open and on agent events | none |
 | user sends a prompt | `agent_prompt` (text, wait) | on send | none (prompt typing does not resize; jonggrang2 checked this) |
 | user Stop / queue actions | `agent_interrupt`, `agent_prompt_cancel`, `agent_prompt_send_now` | on click | none |
@@ -57,6 +58,23 @@ this app.
 
 The explicit layout actions (zoom, divider drag, layout preset, close) change candi's layout
 because the user asked for it. None of them runs on a timer, on mount or on focus.
+
+## The real cause (jonggrang2 0.54, operator-no-geometry-claim-3)
+
+On jonggrang 0.53 and older, a **plain-text** `pane_read` of scrollback (no `screen`, no
+`ansi`) made candi wheel-scroll an idle full-screen agent with mouse reporting (pi, Claude Code
+full screen) up to harvest its history and back down: the up-then-down jump, in the TUI and in
+every pane stream. One `pane_read {lines: 40}` gave 43 pi repaints (103 KB). candi keys this on the
+agent it detects in the pane, so a shell running `claude` counts too. ANSI reads, `screen: true`
+reads and `pane/subscribe` never trigger it (candi `alt_screen_read_spec` harvests only
+`format: text`, `source: recent`).
+
+Since task `no-lines-read` the bridge never sends one, on any host: `Remote::pane_read` and
+`pane_read_with` send a scrollback read as `ansi: true` and strip it (`remote::plain_of_ansi`),
+so every app caller (the 4 Hz poll fallback, the agent conversation's scrollback parse, the
+composer) is covered whatever the pane is. `screen: true` reads stay plain. The fake operator
+counts plain scrollback reads (`scrolls`); `sdk053.rs` asserts none reach a 0.53 host. On 0.54+
+the same path is used (the harvest is a `scroll_history` opt-in there, which the app never asks for).
 
 ## Follow-ups
 

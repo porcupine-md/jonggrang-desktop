@@ -116,9 +116,13 @@ export function LivePane(props: LivePaneProps) {
           { id: "smaller", label: "Smaller text", disabled: !t.canShrink() },
           { id: "larger", label: "Larger text", disabled: !t.canGrow() },
           { id: "fit", label: "Fit width", checked: t.fitting() },
-          ...(c.feed.mode() === "stream" && c.feed.hasOlder()
-            ? [{ id: "older", label: "Load earlier output", disabled: c.feed.loadingOlder() }]
-            : []),
+          // An agent's history is its transcript (the Conversation): a full-screen harness keeps
+          // none in candi's scrollback, and harvesting it scrolls the agent on hosts before 0.54.
+          ...(c.feed.mode() === "stream" && c.isAgent()
+            ? [{ id: "older-note", label: "Earlier output: see Conversation", disabled: true }]
+            : c.feed.mode() === "stream" && c.feed.hasOlder()
+              ? [{ id: "older", label: "Load earlier output", disabled: c.feed.loadingOlder() }]
+              : []),
         ]
       : [];
     const actions = canAct() && c.isAgent() ? ACTIONS : [];

@@ -128,7 +128,7 @@ mod stdio {
         assert_eq!(r.pane_list(None).await.unwrap().panes.len(), 1);
         let echo: Value =
             serde_json::from_str(&r.pane_read("jg-api/w1:p1", Some(5), false).await.unwrap()).unwrap();
-        assert_eq!(echo, json!({"pane": "jg-api/w1:p1", "lines": 5, "project": "/p"}));
+        assert_eq!(echo, json!({"pane": "jg-api/w1:p1", "lines": 5, "ansi": true, "project": "/p"}));
         r.close().await;
     }
 

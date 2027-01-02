@@ -39,3 +39,23 @@ Gaps, said plainly:
 
 Files: e2e-run*/sidecar/sizes.csv (pane sizes once a second), repaints.csv, summary.txt,
 sidecar.log, report.md (the app flows), run.log.
+
+## The real cause, fixed: no plain-text scrollback reads (task no-lines-read, 2027-01-02)
+
+Host: jonggrang 0.53.1 (candi 0.9.5), where a plain-text `pane_read` of scrollback makes candi
+wheel-scroll an idle full-screen agent to harvest its history (jonggrang2
+operator-no-geometry-claim-3). Session `jgsj-102553`: a throwaway pi team (`jonggrang up --lead pi
+--workers pi`; the pi lead stopped its worker, so one idle pi agent, w1:p1), a candi TUI attached
+in tmux at 160x45. Driver: `bridge/tests/real_scroll_jump.rs` (ignored; `JG_REAL_SESSION`,
+`JG_REAL_ROOT`), run under the e2e flock. It counts the bytes pi writes (its `pane/subscribe`
+stream) in each phase:
+
+| Phase | Reads | pi output |
+|---|---|---|
+| idle, no reads | none, 10 s | 0 B |
+| before: what the app sent until now | plain `pane_read {lines: 40}` every 2 s, 20 s (10 reads) | **815 032 B** |
+| after: the app's reads through the bridge now | 593 `Remote::pane_read` calls in 120 s: `lines: 400` at 4 Hz, `lines: 60` and `screen: true` at 1 Hz | **0 B** |
+
+The test passes (after ≤ the idle rate + 1 KB). Not covered: the full app under Xvfb (run.sh starts
+a claude team and its flows). The bridge is the one path every app `paneRead` goes through, so
+the driver runs the same code as the app.

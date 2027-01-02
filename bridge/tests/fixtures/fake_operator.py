@@ -18,7 +18,10 @@ arguments (the ssh target), so one script covers every case:
   `s` (own, bare ids) and `jg-api` (qualified ids), each with `session`
   and `qualified_id`; without `v051`, `pane_list` answers the own
   session's panes in the 0.50 shape (no session fields, extra arguments
-  ignored). `pane_read` echoes its arguments as JSON.
+  ignored). `pane_read` echoes its arguments as JSON (in SGR colours and
+  padded with spaces when `ansi`); like candi before 0.54, a plain-text
+  scrollback read (no `screen`, no `ansi`) counts as a wheel-scroll
+  harvest of an idle agent, listed by the `scrolls` tool (with `v053`).
 
 - `v052`: a 0.52 host (implies `v051`): when the client offers
   `capabilities.experimental["jonggrang/events"]` the initialize reply
@@ -74,6 +77,9 @@ WAITS = {}
 PUSH = False
 NSTREAM = [0]
 WRITES = []
+# pane_read calls that made the (pre-0.54) candi wheel-scroll an idle
+# full-screen agent to harvest its history: every plain-text scrollback read.
+SCROLLS = []
 # The stable data.code of each finer jonggrang.code (0.53 host_code).
 HOST_CODE = {"unknown_tool": "not_found", "project_not_found": "not_found",
              "no_board": "not_found", "out_of_scope": "refused",
@@ -198,7 +204,7 @@ for line in sys.stdin:
                     text(i, json.dumps({"cursor": "c%d" % os.getpid(), "events": []}))
             threading.Thread(target=wait, daemon=True).start()
     elif V053 and method == "tools/call" and p.get("name") in (
-            "ping", "pane_open_shell", "pane_write", "pane_resize", "writes"):
+            "ping", "pane_open_shell", "pane_write", "pane_resize", "writes", "scrolls"):
         name, a = p.get("name"), p.get("arguments") or {}
         if name == "ping":
             text(id_, json.dumps({"server_time_ms": 1767225600000,
@@ -223,6 +229,8 @@ for line in sys.stdin:
                 text(id_, "refused: pane %s is shared with the local UI" % a.get("pane"), True, "refused")
             else:
                 text(id_, json.dumps({"pane": a["pane"], "cols": a["cols"], "rows": a["rows"]}))
+        elif name == "scrolls":
+            text(id_, json.dumps(SCROLLS))
         else:
             text(id_, json.dumps(WRITES))
     elif method == "ping":
@@ -335,7 +343,14 @@ for line in sys.stdin:
                 else:
                     text(id_, json.dumps({"panes": own}))
         elif name == "pane_read":
-            text(id_, json.dumps(a))
+            # Like candi before 0.54: a plain-text scrollback read (no screen,
+            # no ansi) of the idle pi in w1:p1 scrolls it up and back down.
+            if not a.get("screen") and not a.get("ansi"):
+                SCROLLS.append(a)
+            if a.get("ansi"):
+                text(id_, "\x1b[1;32m" + json.dumps(a) + "\x1b[0m   ")
+            else:
+                text(id_, json.dumps(a))
         elif name == "events_wait":
             text(id_, json.dumps({"cursor": "c%d" % os.getpid(), "events": []}))
         else:

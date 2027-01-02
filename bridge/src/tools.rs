@@ -213,14 +213,19 @@ impl Remote {
     }
 
     /// `pane_read` with paging (`offset`) and ANSI attributes (0.48 hosts;
-    /// older ones ignore `ansi` and `offset`).
+    /// older ones ignore `ansi` and `offset`). A plain scrollback read (no
+    /// `screen`, no `ansi`) is sent with `ansi: true` and stripped: a
+    /// plain-text one makes candi before 0.54 scroll an idle full-screen
+    /// agent to harvest its history ([`crate::remote::plain_of_ansi`]).
     pub async fn pane_read_with(&self, pane: &str, how: &PaneRead) -> Result<String> {
+        let plain = !how.screen && !how.ansi;
         let mut a = PaneReadArgs::new(pane);
         a.lines = how.lines;
         a.offset = how.offset;
         a.screen = how.screen.then_some(true);
-        a.ansi = how.ansi.then_some(true);
-        self.run(a).await
+        a.ansi = (how.ansi || plain).then_some(true);
+        let text = self.run(a).await?;
+        Ok(if plain { crate::remote::plain_of_ansi(&text) } else { text })
     }
 
     /// `mark_seen`: one pane, a workspace, or everything (`all`); with

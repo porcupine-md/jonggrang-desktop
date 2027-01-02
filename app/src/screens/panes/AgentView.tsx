@@ -97,7 +97,10 @@ export function AgentView(props: AgentViewProps) {
         { id: "fit", label: "Fit Width", checked: t.fitting() },
         { id: "wrap", label: "Wrap Long Lines", checked: paneDisplay.wrap() },
       ];
-      if (c.feed.mode() === "stream" && c.feed.hasOlder()) display.push({ id: "older", label: "Load Earlier Output", disabled: c.feed.loadingOlder() });
+      // An agent's history is its transcript (the Conversation): a full-screen harness keeps none
+      // in candi's scrollback, and harvesting it scrolls the agent on hosts before 0.54.
+      if (c.feed.mode() === "stream" && c.isAgent()) display.push({ id: "older-note", label: "Earlier Output: See Conversation", disabled: true });
+      else if (c.feed.mode() === "stream" && c.feed.hasOlder()) display.push({ id: "older", label: "Load Earlier Output", disabled: c.feed.loadingOlder() });
       list.push(...display.map((m, i) => (i === 0 && list.length ? { ...m, separator: true } : m)));
     }
     if (canAct()) {
