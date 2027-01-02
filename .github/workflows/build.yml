@@ -264,14 +264,13 @@ jobs:
           xcrun stapler staple "$APP"
           spctl --assess --type execute -v "$APP"
 
-      - name: Make the .dmg and .zip
+      # Only the .dmg ships on macOS (the notarization zip above is temporary).
+      - name: Make the .dmg
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           mkdir -p dist
           BASE="dist/${APP_NAME}-${VERSION}-macos-universal"
-          # The zip is made from the (stapled, when notarized) .app.
-          ditto -c -k --keepParent "$APP" "$BASE.zip"
           # A drag-to-install dmg: the .app beside a link to /Applications.
           STAGE="$RUNNER_TEMP/dmg"
           mkdir -p "$STAGE"
@@ -303,9 +302,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: jonggrang-${{ steps.meta.outputs.version }}-macos
-          path: |
-            dist/*.dmg
-            dist/*.zip
+          path: dist/*.dmg
           if-no-files-found: error
 
   release:
@@ -316,6 +313,23 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      # The tag must name the version the bundles were built with: v<version>
+      # from app/nsh.json (e.g. v0.3.0). Fail before publishing anything.
+      - name: Check the tag matches the app version
+        id: meta
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="$(jq -r .version app/nsh.json)"
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::tag $TAG does not match app/nsh.json version $VERSION (expected v$VERSION)"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
       - name: Download all bundles
         uses: actions/download-artifact@v8.0.2
         with:
@@ -326,15 +340,14 @@ jobs:
         uses: softprops/action-gh-release@v3.1.1
         with:
           tag_name: ${{ github.ref_name }}
-          name: Jonggrang ${{ github.ref_name }}
-          body: 'macOS (universal, signed and notarized .dmg/.zip) and Linux (.deb, .AppImage, .tar.gz) bundles built by CI.'
+          name: Jonggrang Desktop v${{ steps.meta.outputs.version }}
+          body: 'macOS (universal, signed and notarized .dmg) and Linux (.deb, .AppImage, .tar.gz)'
           draft: false
           prerelease: false
-          # Every pattern must match: both jobs always produce all five.
+          # Every pattern must match: both jobs always produce all four.
           fail_on_unmatched_files: true
           files: |
             dist/*.dmg
-            dist/*.zip
             dist/*.deb
             dist/*.AppImage
             dist/*.tar.gz

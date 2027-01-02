@@ -82,14 +82,14 @@ cargo run --example probe -- machines
 
 ## CI / releases
 
-[`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes to `main` and
-`feat/nsh-native-app`, on pull requests to `main`, on `v*` tags and by hand (workflow_dispatch).
+[`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes to `main`, on pull
+requests, on `v*` tags and by hand (workflow_dispatch).
 It has two build jobs:
 
 - **linux** (ubuntu-24.04): `cargo test --locked` in `bridge/`, `nsh check && nsh test` in `app/`,
   then `nsh package --target linux` as `.tar.gz`, `.deb` and `.AppImage` (the AppImage needs
   `icon` in `app/nsh.json`; it is skipped with a warning until the app has one).
-- **macos**: a universal (Apple silicon + Intel) `.app`, packed as `.dmg` and `.zip`. It is
+- **macos**: a universal (Apple silicon + Intel) `.app`, shipped as a `.dmg`. It is
   **signed** with the Developer ID certificate whenever the secrets are present. On `v*` tags and
   manual runs it is also **notarized** and stapled (the `.app` and the `.dmg`). Fork PRs, which have
   no secrets, build unsigned.
@@ -110,11 +110,12 @@ The macOS job uses these repository secrets:
 To cut a release, bump `version` in `app/nsh.json`, commit, then push a tag:
 
 ```sh
-git tag v0.1.0 && git push origin v0.1.0
+git tag v0.3.0 && git push origin v0.3.0
 ```
 
-The `release` job then creates the GitHub release with the `.dmg`, `.zip`, `.deb`, `.AppImage` and
-`.tar.gz`. The build number is the workflow run number.
+The `release` job then creates the GitHub release with the `.dmg`, `.deb`, `.AppImage` and
+`.tar.gz`; it fails when the tag is not `v` + the `app/nsh.json` version. The build number is the
+workflow run number.
 
 ## Pairing with a host
 

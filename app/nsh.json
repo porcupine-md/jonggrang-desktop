@@ -1,7 +1,7 @@
 {
   "name": "Jonggrang",
   "id": "dev.jonggrang.app",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "build": 1,
   "icon": "assets/icon.svg",
   "theme": "theme.json",
