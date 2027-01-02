@@ -26,7 +26,10 @@ import {
   type ToolItem,
   type ToolKind,
 } from "./model";
-import { hasMarkdown, markdownBlocks, type MdBlock, type MdSpan } from "./markdown";
+import { hasMarkdown } from "./markdown";
+import { Markdown } from "./Markdown";
+
+export { Markdown };
 
 export interface TranscriptItemProps {
   /** One shown item (from `shownItems`), or a raw transcript item (drawn at normal density). */
@@ -143,74 +146,6 @@ function SystemLine(props: { item: TranscriptItem; from: string; title: string; 
       <If when={open()}>
         <Text testID="tx-system-line-text" class="pl-5 text-[12.5px] leading-[18px] text-muted-foreground">{props.text}</Text>
       </If>
-    </View>
-  );
-}
-
-/** Inline spans: **bold** semibold, `code` mono on a raised chip. */
-function Spans(props: { spans: MdSpan[] }) {
-  return (
-    <Each of={props.spans}>
-      {(sp) =>
-        sp().code ? (
-          <Text testID={sp().bold ? "tx-md-bold-code" : "tx-md-code-span"} class={`rounded-[3px] bg-raised font-mono text-[12.5px] text-strong ${sp().bold ? "font-semibold" : ""}`}>
-            {sp().text}
-          </Text>
-        ) : sp().bold ? (
-          <Text testID="tx-md-bold" class="font-semibold text-strong">{sp().text}</Text>
-        ) : (
-          <Text>{sp().text}</Text>
-        )
-      }
-    </Each>
-  );
-}
-
-const HEADING_SIZE = ["", "text-[17px] leading-[24px]", "text-[16px] leading-[22px]", "text-[15px] leading-[21px]"];
-
-/** Assistant markdown (v5 real-host round): headings, lists, **bold**, `code`, ``` fences as mono blocks. */
-export function Markdown(props: { text: string }) {
-  const blocks = () => markdownBlocks(props.text);
-  const block = (b: MdBlock) => {
-    switch (b.type) {
-      case "heading":
-        return (
-          <Text testID="tx-md-heading" class={`${HEADING_SIZE[b.level] ?? "text-[14px] leading-[21px]"} font-semibold text-strong`}>
-            <Spans spans={b.spans} />
-          </Text>
-        );
-      case "code":
-        return (
-          <View testID="tx-md-code" class="rounded-md border border-hairline bg-surface px-3 py-2">
-            <Text class="font-mono text-[12.5px] leading-[18px] text-foreground">{b.text}</Text>
-          </View>
-        );
-      case "list":
-        return (
-          <View testID="tx-md-list" class="gap-1">
-            <Each of={b.items}>
-              {(it) => (
-                <View testID="tx-md-item" class="flex-row gap-2 pl-1">
-                  <Text class="min-w-3 text-[14px] leading-[21px] text-muted-foreground">{it().marker}</Text>
-                  <Text class="flex-1 text-[14px] leading-[21px] text-foreground">
-                    <Spans spans={it().spans} />
-                  </Text>
-                </View>
-              )}
-            </Each>
-          </View>
-        );
-      case "para":
-        return (
-          <Text testID="tx-md-para" class="text-[14px] leading-[21px] text-foreground">
-            <Spans spans={b.spans} />
-          </Text>
-        );
-    }
-  };
-  return (
-    <View testID="tx-markdown" class="gap-2">
-      <Each of={blocks()}>{(b) => block(b())}</Each>
     </View>
   );
 }

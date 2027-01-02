@@ -1,6 +1,10 @@
-// Assistant markdown for the Conversation (v5 real-host round, v6 F14): inline spans (**bold**,
-// `code`, and bold around code) and blocks (headings, lists, ``` fences, paragraphs). Pure, so
-// transcript.test.tsx checks it without drawing.
+// Assistant markdown for the Conversation. Drawing is NSH's TextView (Markdown.tsx): CommonMark +
+// GFM tables, task lists, strikethrough, quotes, rules, links. This module holds the pure parts:
+// `hasMarkdown` (draw as markdown or as one plain text), `agentMarkdown` (the source as TextView
+// should read it) and `tableMarkdown` (a parsed table back to GFM, for "Copy as markdown").
+// `mdSpans` / `markdownBlocks` are the earlier hand parser (v5 real-host round, v6 F14), kept for
+// callers and tests that read blocks without drawing.
+import type { TextViewInline, TextViewTable } from "nsh/base";
 
 /** A run of inline text: plain, **bold**, `code`, or bold code (`**`x`**`). */
 export interface MdSpan {
@@ -130,6 +134,155 @@ export function markdownBlocks(text: string): MdBlock[] {
   return out;
 }
 
-/** The text has markdown worth rendering (else it is drawn as one plain paragraph). */
-export const hasMarkdown = (text: string): boolean => /(^|\n)\s*(#{1,6}\s|[-*+]\s|\d{1,3}[.)]\s|```|~~~)|`[^`\n]+`|\*\*[^*\n]+\*\*/.test(text);
+/** A GFM table's delimiter row: `|---|:--:|`, `--- | ---:` (with at least one pipe). */
+const DELIM_ROW = /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/;
+const isDelimRow = (line: string): boolean => line.includes("|") && DELIM_ROW.test(line);
+const FENCE = /^\s*(`{3,}|~{3,})/;
+
+/** Walks lines outside ``` / ~~~ fences: `fn(i, lines)` for each. */
+function outsideFences(text: string, fn: (i: number, lines: string[]) => void): string[] {
+  const lines = text.replace(/\r\n/g, "\n").split("\n");
+  let fence: string | null = null;
+  for (let i = 0; i < lines.length; i++) {
+    const f = FENCE.exec(lines[i]);
+    if (f) {
+      const ch = f[1][0];
+      fence = fence === null ? ch : fence === ch ? null : fence;
+      fn(-1, lines);
+      continue;
+    }
+    if (fence === null) fn(i, lines);
+  }
+  return lines;
+}
+
+/** Line i starts a GFM table: it has a pipe and the next line is a delimiter row. */
+const tableStart = (lines: string[], i: number) => lines[i].includes("|") && i + 1 < lines.length && isDelimRow(lines[i + 1]);
+
+/** The text holds a GFM table (outside fences) whose delimiter row has arrived. */
+export function hasTable(text: string): boolean {
+  let found = false;
+  outsideFences(text, (i, lines) => {
+    if (i >= 0 && tableStart(lines, i)) found = true;
+  });
+  return found;
+}
+
+/** The text has markdown worth rendering (else it is drawn as one plain paragraph): headings, lists
+ * and task lists, fences, `code`, **bold**, ~~strike~~, links and URLs, quotes, rules, tables. A
+ * table counts only once its delimiter row arrived, so a streaming header alone stays plain text. */
+export const hasMarkdown = (text: string): boolean =>
+  /(^|\n)\s*(#{1,6}\s|[-*+]\s|\d{1,3}[.)]\s|```|~~~|>\s?\S|(-{3,}|\*{3,}|_{3,})\s*(\n|$))|`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[[^\]\n]+\]\([^)\s]+\)|https?:\/\/\S/.test(text) ||
+  hasTable(text);
+
+/** One table row with each `|` inside a code span escaped (`\|`), so GFM keeps it in its cell. */
+export function escapeCodePipes(row: string): string {
+  let out = "";
+  let i = 0;
+  while (i < row.length) {
+    const c = row[i];
+    if (c === "\\") {
+      out += row.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (c !== "`") {
+      out += c;
+      i++;
+      continue;
+    }
+    let n = 0;
+    while (row[i + n] === "`") n++;
+    // The closing run: exactly n backticks.
+    let close = -1;
+    for (let j = i + n; j < row.length; ) {
+      if (row[j] !== "`") {
+        j++;
+        continue;
+      }
+      let m = 0;
+      while (row[j + m] === "`") m++;
+      if (m === n) {
+        close = j;
+        break;
+      }
+      j += m;
+    }
+    if (close === -1) {
+      out += row.slice(i, i + n);
+      i += n;
+      continue;
+    }
+    let body = "";
+    for (let k = i + n; k < close; k++) body += row[k] === "|" && row[k - 1] !== "\\" ? "\\|" : row[k];
+    out += row.slice(i, i + n) + body + row.slice(close, close + n);
+    i = close + n;
+  }
+  return out;
+}
+
+/**
+ * The source as TextView should read it. GFM splits a table row at every unescaped `|`, even in a
+ * code span, so an agent's `` `a | b` `` cell broke in two: inside table rows (outside fences)
+ * those pipes are escaped. Everything else is passed through as written.
+ */
+export function agentMarkdown(text: string): string {
+  let inTable = false;
+  return outsideFences(text, (i, lines) => {
+    if (i < 0) {
+      inTable = false;
+      return;
+    }
+    if (!lines[i].trim()) inTable = false;
+    else if (!inTable && tableStart(lines, i)) inTable = true;
+    if (inTable && lines[i].includes("`")) lines[i] = escapeCodePipes(lines[i]);
+  }).join("\n");
+}
+
+/** Inline content back to markdown, pipes escaped (for a table cell). */
+function inlineMarkdown(xs: TextViewInline[]): string {
+  return xs
+    .map((x): string => {
+      switch (x.type) {
+        case "text":
+          return x.text.replace(/\|/g, "\\|");
+        case "code": {
+          const tick = x.code.includes("`") ? "``" : "`";
+          const pad = x.code.startsWith("`") || x.code.endsWith("`") ? " " : "";
+          return `${tick}${pad}${x.code.replace(/\|/g, "\\|")}${pad}${tick}`;
+        }
+        case "strong":
+          return `**${inlineMarkdown(x.content)}**`;
+        case "emphasis":
+          return `*${inlineMarkdown(x.content)}*`;
+        case "strikethrough":
+          return `~~${inlineMarkdown(x.content)}~~`;
+        case "link":
+          return `[${inlineMarkdown(x.content)}](${x.url})`;
+        case "keyboard":
+          return x.text;
+        case "math":
+          return `$${x.tex}$`;
+        case "break":
+          return "<br>";
+        case "footnoteReference":
+          return `[^${x.label}]`;
+        default:
+          return "content" in x && Array.isArray(x.content) ? inlineMarkdown(x.content) : "";
+      }
+    })
+    .join("");
+}
+
+const ALIGN_ROW = { none: "---", left: ":---", center: ":---:", right: "---:" } as const;
+
+/** A parsed table as GFM: header, delimiter row with each column's alignment, body rows. */
+export function tableMarkdown(t: TextViewTable): string {
+  const rows = t.rows ?? [];
+  const cols = Math.max(t.head.length, t.align?.length ?? 0, ...rows.map((r) => r.length));
+  const row = (cells: { content: TextViewInline[] }[]) =>
+    `| ${Array.from({ length: cols }, (_, i) => (cells[i] ? inlineMarkdown(cells[i].content) : "")).join(" | ")} |`;
+  const align = `| ${Array.from({ length: cols }, (_, i) => ALIGN_ROW[t.align?.[i] ?? "none"]).join(" | ")} |`;
+  return [row(t.head), align, ...rows.map(row)].join("\n");
+}
 
