@@ -11,7 +11,8 @@
 #
 # What nsh 0.12 needs (from `nsh package --help` and its error messages):
 # - Android: ANDROID_HOME (or ANDROID_SDK_ROOT) pointing at an Android SDK with
-#   platform-tools, build-tools (nsh suggests 35.0.1) and an NDK under
+#   platform-tools, build-tools (nsh suggests 35.0.1), platforms;android-36
+#   (nsh compiles against its android.jar) and an NDK under
 #   $ANDROID_HOME/ndk/<version> (or ANDROID_NDK_HOME); r28c was used in the
 #   spike. nsh drives the NDK clang itself, so cargo-ndk is not required.
 #   Default APK ABIs: arm64-v8a + armeabi-v7a; x86_64 for the emulator.
@@ -20,6 +21,8 @@ set -uo pipefail
 
 IOS_TARGETS=(aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios)
 ANDROID_TARGETS=(aarch64-linux-android armv7-linux-androideabi x86_64-linux-android)
+# SDK platform nsh 0.12 builds against (its error names platforms;android-36).
+ANDROID_PLATFORM=36
 
 if [[ "${1:-}" == "--print-targets" ]]; then
   case "${2:-}" in
@@ -167,10 +170,13 @@ if [[ "$WANT" == all || "$WANT" == android ]]; then
     else
       miss "build-tools" "sdkmanager \"build-tools;35.0.1\""
     fi
-    if ls -d "$sdk"/platforms/android-* >/dev/null 2>&1; then
-      ok "platform $(ls -1 "$sdk/platforms" | sort -V | tail -n1)"
+    # nsh 0.12 compiles the APK against android-36's android.jar and fails
+    # without it, whatever other platforms are installed.
+    if [[ -f "$sdk/platforms/android-$ANDROID_PLATFORM/android.jar" ]]; then
+      ok "platform android-$ANDROID_PLATFORM"
     else
-      warn "no SDK platform installed" "sdkmanager \"platforms;android-35\""
+      miss "platform android-$ANDROID_PLATFORM (nsh compiles against it)" \
+        "sdkmanager \"platforms;android-$ANDROID_PLATFORM\""
     fi
   fi
 
@@ -204,7 +210,11 @@ if [[ "$WANT" == all || "$WANT" == android ]]; then
     skip "cargo-ndk not installed (optional; nsh does not need it)"
   fi
   if have nsh; then
-    if nsh component list 2>/dev/null | grep -Eq '^android +installed'; then
+    # nsh 0.12 prints the component table on stderr, so read both streams.
+    # Capture first: with pipefail, grep -q closing the pipe early would make
+    # nsh die of SIGPIPE and the check report "not installed".
+    components="$(nsh component list 2>&1)"
+    if grep -Eq '^android +installed' <<<"$components"; then
       ok "nsh android runtime component"
     else
       skip "nsh android runtime not installed yet (nsh downloads it on first use, or: nsh component add android)"

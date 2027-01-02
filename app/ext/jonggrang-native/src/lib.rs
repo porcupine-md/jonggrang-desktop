@@ -123,9 +123,25 @@ fn compact(v: Value) -> Value {
 fn bridge() -> Result<Bridge, String> {
     let mut s = lock();
     if s.bridge.is_none() {
-        s.bridge = Some(Bridge::open_default("jonggrang-desktop").map_err(err)?);
+        s.bridge = Some(open_bridge()?);
     }
     Ok(s.bridge.clone().expect("bridge"))
+}
+
+/// Desktop: jonggrang's tunnel dir and `$XDG_CONFIG_HOME/jonggrang-desktop`, shared with the
+/// CLI. An Android app sets neither `$XDG_CONFIG_HOME` nor `$HOME`, so there (and on iOS if
+/// they are missing) the same layout goes under the NSH app data dir
+/// (`filesDir/nsh/<app id>` on Android).
+fn open_bridge() -> Result<Bridge, String> {
+    const CLIENT: &str = "jonggrang-desktop";
+    let has_home = ["XDG_CONFIG_HOME", "HOME"]
+        .iter()
+        .any(|k| std::env::var_os(k).is_some_and(|v| !v.is_empty()));
+    if has_home || !cfg!(any(target_os = "ios", target_os = "android")) {
+        return Bridge::open_default(CLIENT).map_err(err);
+    }
+    let dir = nsh_core::data_dir().ok_or("no app data directory for the device key")?;
+    Bridge::open(dir.join("jonggrang").join("tunnel"), dir.join(CLIENT), CLIENT).map_err(err)
 }
 
 /// The connected host, scoped to the current project.
