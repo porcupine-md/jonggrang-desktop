@@ -71,6 +71,7 @@ pub const STDIO_CODES: &[&str] = &[
     "jonggrang_missing",
     "jonggrang_old",
     "exited",
+    "startup",
     "unsupported",
 ];
 
@@ -348,8 +349,16 @@ pub struct SavedSshMachine {
 /// - exit 127 / "not found": `[jonggrang_missing]` ([`Error::Refused`]).
 /// - clap's "unexpected argument '--operator'": `[jonggrang_old]`
 ///   ([`Error::VersionMismatch`]).
+/// - jonggrang 0.54's startup line `{"jonggrang_error": {code, message,
+///   hint}}` (exit 80-88), when present, wins over the text matching below:
+///   `[startup] <code>: <message> (hint: <hint>)`, as
+///   [`Error::VersionMismatch`] for code `version` (no retry), else
+///   [`Error::Refused`] (retried with backoff: `not_running` may pass).
 /// - otherwise `[exited]` ([`Error::Closed`]): reconnect.
 pub fn classify_exit(cmd_kind: TransportKind, what: &str, code: Option<i32>, stderr: &str) -> Error {
+    if let Some(e) = startup_reason(stderr, code) {
+        return e;
+    }
     let tail = stderr.trim();
     let with_tail = |msg: String| {
         if tail.is_empty() {
@@ -396,6 +405,27 @@ pub fn classify_exit(cmd_kind: TransportKind, what: &str, code: Option<i32>, std
         None => "killed".into(),
     };
     Error::Closed(with_tail(format!("[exited] the operator server of {what} ended ({how})")))
+}
+
+/// The `[startup]` error from the last `{"jonggrang_error": …}` line of a
+/// 0.54+ operator server's stderr (docs/operator-mcp.md, Startup
+/// failures), else `None` (older hosts, ssh's own failures). The text is
+/// `[startup] <code>: <message> (hint: <hint>)`; the hint part is left out
+/// when empty. Only the server's message and hint are kept, not the rest of
+/// stderr (its human line says the same).
+pub fn startup_reason(stderr: &str, exit_code: Option<i32>) -> Option<Error> {
+    let e = stderr.lines().rev().find_map(|l| jonggrang_sdk::startup_error(l, exit_code))?;
+    let jonggrang_sdk::Error::Startup { code, message, hint, .. } = e else {
+        return None;
+    };
+    let message = message.trim();
+    let hint = hint.trim();
+    let text = if hint.is_empty() {
+        format!("[startup] {code}: {message}")
+    } else {
+        format!("[startup] {code}: {message} (hint: {hint})")
+    };
+    Some(if code == "version" { Error::VersionMismatch(text) } else { Error::Refused(text) })
 }
 
 type Pending = Arc<Mutex<Option<HashMap<u64, oneshot::Sender<Result<Value>>>>>>;
@@ -1416,6 +1446,15 @@ mod tests {
         let e = ssh(2, "error: unexpected argument '--operator' found\n\nUsage: jonggrang mcp");
         assert!(matches!(e, Error::VersionMismatch(_)));
         assert_eq!(stdio_code(&e), Some("jonggrang_old"));
+        // 0.54: the startup JSON line wins over text matching (even "not found" in its text).
+        let err = "jonggrang: operator: project `nope` not found\nhint: run projects_list\n\
+                   {\"jonggrang_error\":{\"code\":\"not_found\",\"message\":\"project `nope` not found\",\"hint\":\"run projects_list\"}}";
+        let e = classify_exit(TransportKind::Ssh, "ssh h", Some(81), err);
+        assert!(matches!(&e, Error::Refused(m) if m == "[startup] not_found: project `nope` not found (hint: run projects_list)"), "{e:?}");
+        let v = r#"{"jonggrang_error":{"code":"version","message":"too old","hint":""}}"#;
+        assert!(matches!(classify_exit(TransportKind::Local, "local", Some(83), v), Error::VersionMismatch(m) if m == "[startup] version: too old"));
+        // No JSON line (0.53): the old matching.
+        assert!(startup_reason("jonggrang: not found", Some(127)).is_none());
         let e = classify_exit(TransportKind::Local, "local", Some(1), "boom");
         assert!(matches!(e, Error::Closed(_)));
         assert_eq!(stdio_code(&e), Some("exited"));

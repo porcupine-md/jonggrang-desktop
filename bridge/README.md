@@ -93,6 +93,7 @@ Candi session, like `jonggrang attach --remote <target> -s S`:
 | `unreachable` | exit 255 otherwise, or no `initialize` in 30 s | `Unreachable` | retries |
 | `jonggrang_missing` | exit 127 / not found | `Refused` | retries |
 | `jonggrang_old` | no `mcp --operator`, or an unknown MCP version | `VersionMismatch` | stops |
+| `startup` | 0.54+: the operator's own `{"jonggrang_error": {code, message, hint}}` stderr line (exit 80-88), as `[startup] <code>: <message> (hint: <hint>)`; checked before the rows above | `VersionMismatch` for code `version`, else `Refused` | stops / retries with backoff |
 | `exited` | the child ended | `Closed` | reconnects |
 
 ## SDK version
@@ -100,10 +101,10 @@ Candi session, like `jonggrang attach --remote <target> -s S`:
 `jonggrang-sdk` comes from git, pinned to a public rev:
 
 ```toml
-jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "d3a4053ead963327daa64d8f5c5a540b7d5705d1" } # v0.53.0 tag
+jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "feaa00c6fe870f4584ba3a13b2bce225dc63322c" } # v0.54.0 tag
 ```
 
-The v0.53.0 tag is `d3a4053e`.
+The v0.54.0 tag is `feaa00c6`.
 `spikes/mobile-sdk/Cargo.toml` should use the same rev (it still names the
 0.48 rev `4a5dd289` until a task that leases it bumps it). To bump it,
 change `rev` in both, then refresh the lockfiles:

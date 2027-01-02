@@ -61,3 +61,17 @@ export interface ProjectTeam {
   /** Epoch ms of the read. */
   at: number;
 }
+
+/** The name New shell gives its pane (0.54 `name`): `shell N`, N one more than the highest `shell N`
+ * among the panes' names and titles (so a closed shell's number is not reused while a later one
+ * still shows), from 1. */
+export function nextShellName(panes: readonly { name?: string | null; title?: string | null }[]): string {
+  let n = 0;
+  for (const p of panes) {
+    for (const t of [p.name, p.title]) {
+      const m = /^shell (\d+)$/.exec(t?.trim() ?? "");
+      if (m) n = Math.max(n, Number(m[1]));
+    }
+  }
+  return `shell ${n + 1}`;
+}

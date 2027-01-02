@@ -74,9 +74,9 @@ pub struct Remote {
 #[derive(Default)]
 struct Caps {
     sessions: tokio::sync::OnceCell<bool>,
-    /// Whether `pane_write` takes utf8 data byte-exact (host >= 0.53.1):
-    /// set from the first `ping` / `host_info` version seen.
-    write_utf8: std::sync::OnceLock<bool>,
+    /// The host's jonggrang version, from the first `ping` / `host_info`
+    /// seen: decides utf8 `pane_write` (>= 0.53.1) and pane `name` (0.54).
+    version: std::sync::OnceLock<String>,
 }
 
 /// Whether `tools/list` definitions show 0.51's cross-session panes:
@@ -174,12 +174,12 @@ impl Remote {
     /// Records the host's jonggrang version (from `ping` / `host_info`) for
     /// the per-connection choices that depend on it. First one wins.
     pub(crate) fn note_host_version(&self, version: &str) {
-        let _ = self.caps.write_utf8.set(crate::terminal::writes_utf8_exact(version));
+        let _ = self.caps.version.set(version.to_owned());
     }
 
-    /// Whether this host's `pane_write` takes utf8 as is, when known yet.
-    pub(crate) fn known_write_utf8(&self) -> Option<bool> {
-        self.caps.write_utf8.get().copied()
+    /// The host's version when a `ping` / `host_info` saw it already.
+    pub(crate) fn known_host_version(&self) -> Option<String> {
+        self.caps.version.get().cloned()
     }
 
     /// Reports a connection error to the owning connection; returns it.
@@ -259,16 +259,13 @@ impl Remote {
         self.run(TeamStatusArgs::new()).await
     }
 
-    /// `team_status` as the app's JSON: the typed [`BoardStatus`] plus
-    /// `needs_input.pending` (0.53: stacked permission prompts), which the
-    /// SDK's `NeedsInput` drops (API_GAPS 50), copied back from the host's
-    /// text per agent id.
+    /// `team_status` as the app's JSON: the typed [`BoardStatus`]. Since SDK
+    /// 0.54 `NeedsInput` carries `pending` (stacked permission prompts, sent
+    /// by 0.53+ hosts; `null` from older ones) and keeps unknown fields in
+    /// `extra` (API_GAPS 50, CLOSED), so no raw-text fix-up is needed.
     pub async fn team_status_json(&self) -> Result<Value> {
-        let text = self.run_text(TeamStatusArgs::new()).await?;
-        let board = TeamStatusArgs::decode(text.clone())?;
-        let mut v = serde_json::to_value(&board).map_err(|e| Error::Invalid(e.to_string()))?;
-        restore_needs_input_pending(&mut v, &text);
-        Ok(v)
+        let board = self.team_status().await?;
+        serde_json::to_value(&board).map_err(|e| Error::Invalid(e.to_string()))
     }
 
     /// `task_list`, optionally by status (`queued`, `review`, `approval`, ...).
@@ -647,35 +644,6 @@ mod task_ledger_tests {
         assert_eq!(l[0], TaskLedger { task: "a".into(), claimed_at: Some(200.0), claimed_by: Some("a3".into()), done_at: Some(400.0), commit: Some("9f2c3e1".into()) });
         assert_eq!(l[1].claimed_at, Some(210.0));
         assert_eq!(l[1].commit, None);
-    }
-}
-
-/// Copies each agent's `needs_input.pending` from the host's `team_status`
-/// text into `board` (the serialized [`BoardStatus`]), matched by agent id.
-/// A text that is not JSON, or agents without it, change nothing.
-pub fn restore_needs_input_pending(board: &mut Value, host_text: &str) {
-    let Ok(raw) = serde_json::from_str::<Value>(host_text) else {
-        return;
-    };
-    let pending: std::collections::HashMap<&str, &Value> = raw["agents"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|a| {
-            let p = a.get("needs_input")?.get("pending")?;
-            p.is_u64().then_some((a.get("id")?.as_str()?, p))
-        })
-        .collect();
-    if pending.is_empty() {
-        return;
-    }
-    for a in board["agents"].as_array_mut().into_iter().flatten() {
-        let Some(p) = a["id"].as_str().and_then(|id| pending.get(id)) else {
-            continue;
-        };
-        if let Some(n) = a.get_mut("needs_input").and_then(Value::as_object_mut) {
-            n.insert("pending".into(), (*p).clone());
-        }
     }
 }
 

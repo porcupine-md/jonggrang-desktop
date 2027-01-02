@@ -37,6 +37,9 @@ pub struct ShellPane {
     pub tab: Option<String>,
     #[serde(default)]
     pub cwd: Option<String>,
+    /// 0.54: the `name` it was opened with (null without one or on older hosts).
+    #[serde(default)]
+    pub name: Option<String>,
     /// Always true: this connection owns it.
     #[serde(default)]
     pub owned: bool,
@@ -66,12 +69,10 @@ pub struct HostPing {
     pub via: String,
 }
 
-/// Whether a host of jonggrang `version` passes `pane_write` utf8 data
-/// byte-exact: 0.53.1 and later. 0.53.0's jg-mcp trimmed it before its
-/// emptiness check, refusing a lone `\r`, space or tab (API_GAPS #51).
-/// Reads the first three numbers (`v0.54.0`, `0.53.1-dev` work); an
-/// unreadable version counts as old (base64 is safe on every 0.53 host).
-pub fn writes_utf8_exact(version: &str) -> bool {
+/// Whether jonggrang `version` is at least `min` (major, minor, patch).
+/// Reads the first three numbers (`v0.54.0`, `0.53.1-dev` work; a missing
+/// patch counts as 0); an unreadable version counts as old.
+pub fn version_at_least(version: &str, min: (u64, u64, u64)) -> bool {
     let mut n = version
         .trim()
         .trim_start_matches('v')
@@ -79,9 +80,24 @@ pub fn writes_utf8_exact(version: &str) -> bool {
         .take(3)
         .map(|s| s.parse::<u64>().ok());
     match (n.next().flatten(), n.next().flatten(), n.next().unwrap_or(Some(0))) {
-        (Some(a), Some(b), Some(c)) => (a, b, c) >= (0, 53, 1),
+        (Some(a), Some(b), Some(c)) => (a, b, c) >= min,
         _ => false,
     }
+}
+
+/// Whether a host of jonggrang `version` passes `pane_write` utf8 data
+/// byte-exact: 0.53.1 and later. 0.53.0's jg-mcp trimmed it before its
+/// emptiness check, refusing a lone `\r`, space or tab (API_GAPS #51).
+/// An unreadable version counts as old (base64 is safe on every 0.53 host).
+pub fn writes_utf8_exact(version: &str) -> bool {
+    version_at_least(version, (0, 53, 1))
+}
+
+/// Whether a host of jonggrang `version` titles the panes it opens:
+/// `pane_open_shell`, `pane_split` and `tab_create` take `name` from 0.54.0
+/// (API_GAPS #45). Older hosts are never sent it.
+pub fn names_panes(version: &str) -> bool {
+    version_at_least(version, (0, 54, 0))
 }
 
 /// Standard base64 (with padding) of `bytes`, for `pane_write`.
@@ -135,16 +151,21 @@ impl Remote {
     /// workspace (a new `shell` tab, or a split of `tab`), in `cwd`
     /// (default: the project root), with `command` typed into it. This
     /// connection owns it: writes, resizes and close need no confirm.
+    ///
+    /// `name` (0.54) titles the pane in candi and `pane_list`; it is sent
+    /// only to a host that takes it ([`Remote::pane_name_arg`]).
     pub async fn pane_open_shell(
         &self,
         cwd: Option<&str>,
         command: Option<&str>,
         tab: Option<&str>,
+        name: Option<&str>,
     ) -> Result<ShellPane> {
         let mut a = PaneOpenShellArgs::new();
         a.cwd = cwd.map(str::to_owned);
         a.command = command.map(str::to_owned);
         a.tab = tab.map(str::to_owned);
+        a.name = self.pane_name_arg(name).await;
         let v: Value = self.run(a).await?;
         serde_json::from_value(v)
             .map_err(|e| jonggrang_sdk::Error::Protocol(format!("pane_open_shell result: {e}")))
@@ -185,13 +206,27 @@ impl Remote {
     /// host is >= 0.53.1 ([`writes_utf8_exact`]). Pings once if no
     /// version is known yet; an error counts as "no" and is not remembered.
     pub async fn pane_write_utf8(&self) -> bool {
-        if let Some(k) = self.known_write_utf8() {
-            return k;
+        self.host_version().await.is_some_and(|v| writes_utf8_exact(&v))
+    }
+
+    /// The host's jonggrang version: the first one a `ping` / `host_info`
+    /// on this connection saw, else one [`Remote::host_ping`] now. `None`
+    /// when that fails (not remembered: the next call pings again).
+    pub async fn host_version(&self) -> Option<String> {
+        if let Some(v) = self.known_host_version() {
+            return Some(v);
         }
-        match self.host_ping().await {
-            Ok(p) => writes_utf8_exact(&p.version),
-            Err(_) => false,
-        }
+        self.host_ping().await.ok().map(|p| p.version)
+    }
+
+    /// `name` when this host titles new panes with it ([`names_panes`],
+    /// 0.54), else `None`, so an older host is never sent an argument it
+    /// does not know. Pass the result as `name` of `pane_open_shell`,
+    /// `pane_split` or `tab_create`.
+    pub async fn pane_name_arg(&self, name: Option<&str>) -> Option<String> {
+        let name = name.map(str::trim).filter(|n| !n.is_empty())?;
+        let v = self.host_version().await?;
+        names_panes(&v).then(|| name.to_owned())
     }
 
     /// `pane_write` of raw bytes (base64 on the wire, on every host: bytes

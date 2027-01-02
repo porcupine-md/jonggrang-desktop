@@ -5,6 +5,7 @@
 import { expect, test } from "nsh/test";
 import { createStore, MockBackend, type AgentSummary } from "./index";
 import { busyOf } from "./agentModel";
+import { nextShellName } from "./scope";
 
 const FAST = { teamDebounceMs: 10, paneTickMs: 20, hiddenEvery: 4, eventTimeoutSec: 1, eventRetryMs: 20, paneRefreshMs: 10 };
 const MODEL = { quietMs: 30, tickMs: 20, recheckMs: 60, workingWindowMs: 300, notify: () => undefined, setBadge: () => undefined };
@@ -47,6 +48,10 @@ test("0.53 New shell: pane_open_shell, owned; typing and resize go straight to i
   expect(mock.callsOf("paneOpenShell").length).toBe(1);
   expect(mock.callsOf("tabCreate").length + mock.callsOf("paneSplit").length).toBe(0);
   await until(() => store.panes().some((p) => p.id === id));
+  // 0.54: "shell N" names it (pane_list name / title); the next one is "shell 2".
+  expect(mock.callsOf("paneOpenShell")[0][3]).toBe("shell 1");
+  expect(store.panes().find((p) => p.id === id)?.title).toBe("shell 1");
+
   expect(store.ownsPane(id)).toBe(true);
   // Typing: raw bytes, no candi confirm for an owned shell.
   await store.paneWrite(id!, "echo hi\r");
@@ -188,4 +193,24 @@ test("0.53 stacked prompts: a box on the screen behind a `working` host is not a
     expect(store.agentView("worker-3")?.needsInput?.kind ?? null).toBe(expected);
     store.stop();
   }
+});
+
+test("0.54 New shell names: shell N after the highest shell N among pane names and titles", async () => {
+  expect(nextShellName([])).toBe("shell 1");
+  expect(nextShellName([{ title: "shell" }, { title: "claude" }])).toBe("shell 1");
+  expect(nextShellName([{ name: "shell 2", title: "shell 2" }, { title: "shell 7" }, { name: "shell x" }])).toBe("shell 8");
+  const mock = MockBackend.v53();
+  const store = await open(mock);
+  await store.newShell();
+  await store.newShell();
+  expect(mock.callsOf("paneOpenShell").map((c) => c[3])).toEqual(["shell 1", "shell 2"]);
+  // 0.54 pane_resize answers data.code refused for a pane the host does not count as ours: never
+  // an error in the app (no toast, no background status).
+  const id = store.ownedPanes()[0];
+  mock.ownedPanes.delete(id);
+  await store.paneResize(id, 90, 20);
+  expect(mock.callsOf("paneResize").length).toBe(1);
+  expect(store.backgroundError()).toBe(null);
+  expect(store.lastError()).toBe(null);
+  store.stop();
 });

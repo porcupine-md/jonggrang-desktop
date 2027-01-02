@@ -1,12 +1,11 @@
 jg-bridge: gaps in jonggrang-sdk / the operator API for a fully native UI
 ==========================================================================
 
-Status against jonggrang 0.53.0 (git rev d3a4053e, the v0.53.0 tag: the
-SDK the bridge builds on) and the installed 0.53.1 (CHANGELOG up to
-[0.53.1]); re-audited by gaps-audit-053b, 51 closed by jg-0531. Still OPEN: 23 (NSH QR), 29 (startup failure reasons
-from ssh text), 31 opencode transcripts, 32 Claude answer keys, 34
-(logged_in from a credential file), 37 (by design), 45 (no pane name),
-50 (SDK NeedsInput has no `pending`). Everything else is CLOSED, each with the
+Status against jonggrang 0.54.0 (git rev feaa00c6, the v0.54.0 tag: the
+SDK the bridge builds on, and the installed host; CHANGELOG up to
+[0.54.0]); re-audited by gaps-audit-053b, 51 closed by jg-0531, 29 / 34 /
+45 / 50 closed by sdk-054. Still OPEN: 23 (NSH QR), 31 opencode
+transcripts, 32 Claude answer keys, 37 (by design). Everything else is CLOSED, each with the
 version and the bridge/app code that uses it. Items 1-30 were first
 checked against 0.48.0, 31-38 against 0.49.0 and 0.50.0, 39-49 against
 0.51.0, 50 against 0.52.0, 51 against 0.53.0. Each entry: the gap, then
@@ -153,7 +152,20 @@ STDIO (ssh / local, `jonggrang mcp --operator`)
     ssh: a second ssh login).
 29. No machine-readable reason for startup failures: ssh and "jonggrang
     not installed / too old" are told apart from exit codes and stderr
-    text (bridge::classify_exit). OPEN (ssh side is inherent).
+    text (bridge::classify_exit). CLOSED in 0.54: `jonggrang mcp
+    --operator` prints `{"jonggrang_error": {code, message, hint}}` on
+    stderr and exits 80-88 per code (no_project, not_found, not_running,
+    version, mode, config, auth, usage, internal). Bridge:
+    stdio.rs startup_reason (jonggrang_sdk::startup_error over the
+    stderr tail), checked first in classify_exit: `[startup] <code>:
+    <message> (hint: <hint>)`, Error::VersionMismatch for `version`, else
+    Error::Refused (retried with backoff). App: ui/errors.ts stdioError
+    code `startup` (title "jonggrang on <host> could not start: <message>",
+    the host's hint, `startup` = the code), shown by machines/parts.tsx
+    StdioProblem and first run's "jonggrang found" step (install command
+    for `version`, `jonggrang attach --remote` for `not_running` over
+    ssh). Older hosts and ssh's own failures (exit 255, 127, clap's
+    `--operator` error) keep the text matching; that part is inherent.
 30. No CLI/SDK way to install jonggrang on a remote host. `jonggrang
     attach --remote` installs this same binary to ~/.local/bin on the host
     when it is missing (`jonggrang runtime`), but no command or SDK call
@@ -202,9 +214,15 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
 34. No harness sign-in status. CLOSED in 0.50: harness_status
     (Remote::harness_status -> HarnessList: per harness installed, path,
     version, logged_in true|false|"unknown", transcript) and
-    host_info.harnesses. OPEN detail: logged_in is decided from the
-    presence of a credential file only; pi and opencode without one report
-    "unknown".
+    host_info.harnesses. The detail (logged_in from a credential file
+    only; pi / opencode "unknown") is CLOSED in 0.54: real local checks for
+    every harness, and `logged_in_source` (credential_file, env, none,
+    unknown; absent from older hosts) next to logged_in (SDK
+    HarnessInfo.logged_in_source, passed through by Remote::harness_status).
+    App: store HarnessInfo.logged_in_source; first run's login row says
+    where the login was found ("claude signed in · credential file" /
+    "· env key", firstrun/model.ts loginSource / loginText), never a value
+    or the `how` path / variable.
 35. No lease-request calls for the operator. CLOSED in 0.52 by the
     operator tools lease_requests, lease_release {task, glob, commit} and
     lease_keep {request_id, reason} (Remote::lease_requests /
@@ -291,8 +309,18 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
 45. tab_create / pane_split take no project or session and cannot name the
     pane (a new shell shows as its program). Partly CLOSED in 0.53:
     tab_create / pane_split take session / project, and pane_open_shell
-    {cwd} gives the app its own shells. OPEN: no `name` on tab_create /
-    pane_split / pane_open_shell, so a shell still shows as its program.
+    {cwd} gives the app its own shells. CLOSED in 0.54: tab_create /
+    pane_split / pane_open_shell take `name` (candi's pane label;
+    pane_list `name` / `title`). Bridge: Remote::pane_name_arg sends it
+    only to a host whose ping / host_info version is >= 0.54.0
+    (names_panes; version cached per connection in Remote caps), so 0.53
+    hosts never see the argument; Remote::pane_open_shell(.., name),
+    native paneOpenShell / paneSplit / tabCreate take `name`. App: New
+    shell (store.newShell) names it "shell N" (scope.ts nextShellName: one
+    more than the highest "shell N" among pane names and titles). A host
+    candi without pane.rename answers `unsupported:` after opening the
+    pane (never with the candi 0.54 ships); the app then shows the error
+    and the pane appears untitled on the next pane refresh.
 46. GTK host: application menu accelerators may fire before the keymap
     bindings focus mode adds (overFocused) while typing into a pane.
     CLOSED (verified under Xvfb + xdotool on a real 0.51 host, agent pane):
@@ -333,10 +361,11 @@ V4 DESKTOP (design/v4-SPEC.md §5), checked against 0.49
     answer_keys) has no `pending` field and no flatten, so the count of
     stacked prompts is dropped from team_status; only the agent.state
     event's raw data.detail carries it. 0.53 hosts send `pending` in
-    team_status too; the SDK still drops it. OPEN upstream. The bridge
-    restores it (Remote::team_status_json + restore_needs_input_pending,
-    used by native team_status / team_status_of; tests/sdk053.rs). The
-    store also reads it from
+    team_status too; the SDK dropped it. CLOSED in SDK 0.54: NeedsInput
+    has `pending` and keeps unknown fields in `extra` (PromptOption too),
+    for every host version, so Remote::team_status_json is the typed
+    board serialized as is (restore_needs_input_pending is gone;
+    tests/sdk054.rs). The store also reads it from
     agent.state (applyAgentState) and keys an answered prompt by
     state_since plus pending (agentModel promptKeyOf); without it, by
     state_since alone. Closing it: `pending` on NeedsInput (or #[serde(flatten)]

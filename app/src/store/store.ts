@@ -17,7 +17,7 @@ import type { Backend } from "./backend";
 import { createAgentModel, type AgentModelOptions, type LeaseRequest } from "./agentModel";
 import { applyDelta, applyTaskEvent, deltaOf } from "./delta";
 import { handled } from "./promise";
-import { findProject, isProjectAmbiguous, liveAgents, projectOfPane, qualifyPane, type ProjectTeam } from "./scope";
+import { findProject, isProjectAmbiguous, liveAgents, nextShellName, projectOfPane, qualifyPane, type ProjectTeam } from "./scope";
 import type {
   AgentAddInput,
   AgentFeatures,
@@ -1488,10 +1488,12 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
    * Resolves with the new pane's id (null when the reply names none) after the pane list is re-read.
    */
   async function newShell(): Promise<string | null> {
+    // 0.54: titled "shell N" so it shows by name in candi and pane_list (older hosts: not sent).
+    const name = nextShellName(panes());
     // 0.53: a shell this connection owns (typing, resize and close need no candi confirm), in the
     // scoped project's workspace at its root.
     if (agentFeatures()?.shell && supports("pane_open_shell")) {
-      const r = await act("newShell", () => backend.paneOpenShell());
+      const r = await act("newShell", () => backend.paneOpenShell(undefined, undefined, undefined, name));
       const id = r.qualified_id || (r.pane ? qid(r.pane) : null);
       if (id) ownedPanes.set([...ownedPanes().filter((x) => x !== id), id]);
       await refreshPanes().catch(background);
@@ -1508,14 +1510,14 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     if (mine.length > 0 && canTab && (own(mine[0]) || !canSplit)) {
       const ws = mine[0].workspace ?? undefined;
       const bare = ws?.includes("/") ? ws.slice(ws.lastIndexOf("/") + 1) : ws;
-      reply = await act("newShell", () => backend.tabCreate("shell", cwd, own(mine[0]) ? bare : undefined));
+      reply = await act("newShell", () => backend.tabCreate("shell", cwd, own(mine[0]) ? bare : undefined, undefined, name));
     } else if (mine.length > 0 && canSplit) {
       // Widest first; the focused pane (first in `mine`) wins a tie.
       const best = mine.reduce((a, b) => (widthShare(b) > widthShare(a) + 1e-6 ? b : a));
       from = best.id;
-      reply = await act("newShell", () => backend.paneSplit(best.id, cwd, "down"));
+      reply = await act("newShell", () => backend.paneSplit(best.id, cwd, "down", name));
     } else {
-      reply = await act("newShell", () => backend.tabCreate("shell", cwd));
+      reply = await act("newShell", () => backend.tabCreate("shell", cwd, undefined, undefined, name));
     }
     const id = newPaneOf(reply, from);
     await refreshPanes().catch(background);
@@ -1930,10 +1932,11 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     /** 0.53: sizes a shell this connection opened (pane_resize). Never any other pane: candi sizes
      * agent panes and the user's shells from the tab every attached client shares, and a resize
      * there makes every harness in the tab repaint (the scroll jump). Errors stay quiet (the shell
-     * keeps its size): no toast for a resize. */
+     * keeps its size): no toast for a resize. A `[refused]` answer (0.54: data.code refused, a pane
+     * the host no longer counts as ours) is dropped outright, not even a background status. */
     paneResize: (p: string, cols: number, rows: number): Promise<unknown> =>
       canAct() && ownedPanes().includes(p)
-        ? backend.paneResize(p, cols, rows).catch((e: unknown) => (background(e), undefined))
+        ? backend.paneResize(p, cols, rows).catch((e: unknown) => (/\[refused\]|^refused:/.test(message(e)) ? undefined : background(e), undefined))
         : Promise.resolve(undefined),
     /** 0.53: whether typing goes raw through pane_write (paneWrite). */
     canWrite,

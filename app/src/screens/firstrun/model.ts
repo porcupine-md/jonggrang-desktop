@@ -2,7 +2,7 @@
 // ok / running / pending / warn / error with one line and, when something is
 // wrong, the fix command to run. No UI here, so every state is easy to test.
 import type { ConnState, HostInfo, Machine, Project } from "../../store";
-import { INSTALL_COMMAND, stdioError } from "../../ui";
+import { INSTALL_COMMAND, stdioError, type StdioError } from "../../ui";
 
 export type Choice = "local" | "ssh" | "pair";
 export type StepState = "ok" | "running" | "pending" | "warn" | "error";
@@ -15,6 +15,20 @@ export type LoginState = "ok" | "logged_out" | "missing" | "unknown";
 export interface HarnessLogin {
   harness: string;
   state: LoginState;
+  /** 0.54 `logged_in_source`, where the sign-in was found: "credential file" or "env key" (never
+   * a value; absent on an older host or when nothing was found). */
+  source?: string;
+}
+
+/** A 0.54 `logged_in_source` as the login row's words; null for none / unknown / an older host. */
+export function loginSource(src: string | null | undefined): string | null {
+  return src === "credential_file" ? "credential file" : src === "env" ? "env key" : null;
+}
+
+/** A login row's text: `claude signed in · credential file`, `pi sign-in unknown`, … */
+export function loginText(l: HarnessLogin): string {
+  const state = { ok: "signed in", unknown: "sign-in unknown", missing: "not installed", logged_out: "not logged in" }[l.state];
+  return `${l.harness} ${state}${l.state === "ok" && l.source ? ` · ${l.source}` : ""}`;
 }
 
 export interface Step {
@@ -137,6 +151,14 @@ export function newProjectName(raw: string): { name: string | null; error: strin
  */
 export const newProjectCommand = (name: string): string => `cd "$(jonggrang projects new ${name})" && jonggrang up`;
 
+/** The command that fixes jonggrang itself on the machine: attach for a stopped one over ssh, the
+ * install for a missing / old one; a 0.54 startup failure other than `version` has none (its hint
+ * says what to do). */
+function jgFix(p: StdioError, ssh: boolean, host: string): string | null {
+  if (p.code === "startup") return p.startup === "version" ? INSTALL_COMMAND : p.startup === "not_running" && ssh ? `jonggrang attach --remote ${host}` : null;
+  return p.code === "exited" && ssh ? `jonggrang attach --remote ${host}` : INSTALL_COMMAND;
+}
+
 /** The four checks, in order. A step after a failed or unfinished one is pending (◯). */
 export function checklist(i: CheckInput): Step[] {
   const host = hostLabel(i.machine);
@@ -147,7 +169,7 @@ export function checklist(i: CheckInput): Step[] {
   const connecting = mine && (state === "connecting" || (state === "idle" && i.conn.reason == null));
   const problem = mine && !online && !connecting && i.conn.reason ? stdioError(i.conn.reason, host) : null;
   // jonggrang itself is the problem (not the path to the machine): the machine was reached.
-  const jgProblem = problem && (problem.code === "jonggrang_missing" || problem.code === "jonggrang_old" || problem.code === "exited");
+  const jgProblem = problem && (problem.code === "jonggrang_missing" || problem.code === "jonggrang_old" || problem.code === "exited" || problem.code === "startup");
   const stopped = mine && state === "stopped";
 
   const pending = (id: StepId, title: string): Step => ({ id, title, state: "pending", detail: null, line: null, fix: null });
@@ -180,7 +202,7 @@ export function checklist(i: CheckInput): Step[] {
       state: "error",
       detail: null,
       line: `${problem!.title}. ${problem!.hint}`,
-      fix: problem!.code === "exited" && ssh ? `jonggrang attach --remote ${host}` : INSTALL_COMMAND,
+      fix: jgFix(problem!, ssh, host),
     };
   } else if (stopped) {
     jg = { id: "jonggrang", title: "jonggrang found", state: "error", detail: null, line: "jonggrang is installed but not running there.", fix: ssh ? `jonggrang attach --remote ${host}` : "jonggrang up" };
@@ -258,13 +280,15 @@ export function stepIcon(s: StepState): "circle-check" | "circle-x" | "circle-al
 /** Each team harness's sign-in from harness_status (null: the host can't report it → unknown). */
 export function harnessLogins(
   team: string[],
-  status: { harness: string; installed: boolean; logged_in: boolean | "unknown" }[] | null,
+  status: { harness: string; installed: boolean; logged_in: boolean | "unknown"; logged_in_source?: string | null }[] | null,
 ): HarnessLogin[] {
   return team.map((h) => {
     const s = status?.find((x) => x.harness.toLowerCase() === h.toLowerCase());
     if (!s) return { harness: h, state: "unknown" };
     if (!s.installed) return { harness: h, state: "missing" };
-    return { harness: h, state: s.logged_in === true ? "ok" : s.logged_in === false ? "logged_out" : "unknown" };
+    const state: LoginState = s.logged_in === true ? "ok" : s.logged_in === false ? "logged_out" : "unknown";
+    const source = loginSource(s.logged_in_source);
+    return source ? { harness: h, state, source } : { harness: h, state };
   });
 }
 

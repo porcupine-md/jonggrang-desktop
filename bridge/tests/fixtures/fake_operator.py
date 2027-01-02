@@ -37,6 +37,14 @@ arguments (the ssh target), so one script covers every case:
 - `v0531`: a 0.53.1 host (implies `v053`): `ping` says 0.53.1 and
   `pane_write` takes utf8 data byte-exact (only empty data is refused).
 
+- `v054`: a 0.54 host (implies `v0531`): `ping` says 0.54.0 and
+  `pane_open_shell` echoes `name` in its reply. Without `v054`, a
+  `pane_open_shell` given `name` is refused (`invalid_args`), so a test
+  can tell the bridge never sends it to an older host.
+- `startup`: like a 0.54 `jonggrang mcp --operator` that cannot start:
+  a human line, a `hint:` line and the `{"jonggrang_error": …}` line on
+  stderr, exit 82 (`not_running`).
+
 - `v053`: a 0.53 host (implies `v052`): every error result carries the
   stable `data.code` besides the finer `jonggrang.code`, JSON-RPC errors
   carry `error.data.code`; lists and answers `ping` ({server_time_ms,
@@ -62,8 +70,9 @@ import threading
 import time
 
 args = " ".join(sys.argv[1:])
-V0531 = "v0531" in args
-V053 = "v053" in args
+V054 = "v054" in args
+V0531 = "v0531" in args or V054
+V053 = "v053" in args or V0531
 V052 = "v052" in args or V053
 V051 = "v051" in args or V052
 V050 = "v050" in args or V051
@@ -117,6 +126,13 @@ if "missing" in args:
 if "old" in args:
     sys.stderr.write("error: unexpected argument '--operator' found\n\nUsage: jonggrang mcp [OPTIONS]\n")
     sys.exit(2)
+if "startup" in args:
+    sys.stderr.write("jonggrang: operator: candi is not running in session main\n")
+    sys.stderr.write("hint: start it with `jonggrang up`\n")
+    sys.stderr.write(json.dumps({"jonggrang_error": {
+        "code": "not_running", "message": "candi is not running in session main",
+        "hint": "start it with `jonggrang up`"}}) + "\n")
+    sys.exit(82)
 if "noise" in args:
     sys.stdout.write("Welcome to the box!\n")
     sys.stdout.flush()
@@ -208,11 +224,13 @@ for line in sys.stdin:
         name, a = p.get("name"), p.get("arguments") or {}
         if name == "ping":
             text(id_, json.dumps({"server_time_ms": 1767225600000,
-                                  "version": "0.53.1" if V0531 else "0.53.0"}))
+                                  "version": "0.54.0" if V054 else "0.53.1" if V0531 else "0.53.0"}))
+        elif name == "pane_open_shell" and "name" in a and not V054:
+            text(id_, "pane_open_shell: unknown argument `name`", True, "bad_argument")
         elif name == "pane_open_shell":
             text(id_, json.dumps({"pane": "w1:p7", "qualified_id": "s/w1:p7", "session": "s",
                                   "tab": "w1:t3", "cwd": a.get("cwd") or "/p", "owned": True,
-                                  "args": a}))
+                                  "name": a.get("name") if V054 else None, "args": a}))
         elif name == "pane_write":
             enc = a.get("encoding", "base64")
             data = a.get("data") or ""

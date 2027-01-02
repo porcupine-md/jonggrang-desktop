@@ -169,7 +169,7 @@ async fn interactive_terminal_calls() {
     .reply_json("pane_resize", json!({"pane": "s/w1:p7", "cols": 120, "rows": 40}))
     .reply("pane_close", "closed s/w1:p7");
     let r = remote(&mock);
-    let sh = r.pane_open_shell(Some("src"), Some("cargo test"), None).await.unwrap();
+    let sh = r.pane_open_shell(Some("src"), Some("cargo test"), None, None).await.unwrap();
     assert_eq!((sh.id(), sh.owned), ("s/w1:p7", true));
     assert_eq!(mock.calls_of("pane_open_shell")[0], json!({"cwd": "src", "command": "cargo test", "project": "/p"}));
 
@@ -202,7 +202,7 @@ async fn interactive_terminal_calls() {
 async fn a_052_host_has_no_terminal_tools() {
     let mock = MockTransport::new();
     mock.fail("pane_open_shell", unknown_tool("pane_open_shell"));
-    let e = remote(&mock).pane_open_shell(None, None, None).await.unwrap_err();
+    let e = remote(&mock).pane_open_shell(None, None, None, None).await.unwrap_err();
     assert!(is_unsupported(&e));
 }
 
@@ -259,7 +259,7 @@ mod stdio {
         let p = r.host_ping().await.unwrap();
         assert_eq!((p.via.as_str(), p.version.as_str()), ("ping", "0.53.0"));
 
-        let sh = r.pane_open_shell(Some("src"), None, None).await.unwrap();
+        let sh = r.pane_open_shell(Some("src"), None, None, None).await.unwrap();
         assert_eq!((sh.id(), sh.cwd.as_deref()), ("s/w1:p7", Some("src")));
         r.pane_write(sh.id(), "ls").await.unwrap();
         r.pane_write_bytes(sh.id(), b"\x03").await.unwrap();
@@ -322,7 +322,7 @@ mod stdio {
         assert!(!f.shell && !f.ping && !f.v053);
         let p = r.host_ping().await.unwrap();
         assert_eq!((p.via.as_str(), p.server_time_ms), ("host_info", None));
-        assert!(is_unsupported(&r.pane_open_shell(None, None, None).await.unwrap_err()));
+        assert!(is_unsupported(&r.pane_open_shell(None, None, None, None).await.unwrap_err()));
         t.close().await;
     }
 }
@@ -380,13 +380,7 @@ async fn team_status_json_keeps_needs_input_pending() {
     let agents = v["agents"].as_array().unwrap();
     assert_eq!(agents[0]["needs_input"]["pending"], 3);
     assert_eq!(agents[0]["needs_input"]["tool"], "Bash");
-    assert!(agents[1]["needs_input"].get("pending").is_none());
+    assert!(agents[1]["needs_input"]["pending"].is_null());
     assert!(agents[2]["needs_input"].is_null());
 }
 
-#[test]
-fn restore_pending_ignores_text_that_is_not_json() {
-    let mut v = json!({"agents": [{"id": "a1", "needs_input": {}}]});
-    jg_bridge::restore_needs_input_pending(&mut v, "no tasks");
-    assert_eq!(v, json!({"agents": [{"id": "a1", "needs_input": {}}]}));
-}

@@ -917,7 +917,7 @@ export class MockBackend implements Backend {
   private promptSeq = 0;
   /** Harnesses `harness_status` reports (0.50). */
   harnesses: HarnessInfo[] = [
-    { harness: "claude", installed: true, path: "/usr/local/bin/claude", version: "2.1.0", logged_in: true, how: "credentials file", transcript: true },
+    { harness: "claude", installed: true, path: "/usr/local/bin/claude", version: "2.1.0", logged_in: true, logged_in_source: "credential_file", how: "credentials file", transcript: true },
     { harness: "codex", installed: false, logged_in: false, transcript: false },
     { harness: "pi", installed: true, path: "/usr/local/bin/pi", version: "0.9.1", logged_in: "unknown", transcript: false },
   ];
@@ -1181,31 +1181,33 @@ export class MockBackend implements Backend {
   }
   private shellSeq = 0;
   /** A new shell pane in `tab` (pane_split / tab_create), with an empty prompt. */
-  private addShell(workspace: string | null | undefined, tab: string, cwd?: string, session?: string | null): Pane {
+  private addShell(workspace: string | null | undefined, tab: string, cwd?: string, session?: string | null, name?: string): Pane {
     const bare = `${workspace ?? "w1"}:p${100 + ++this.shellSeq}`;
     const id = session ? `${session}/${bare}` : bare;
-    const p: Pane = { id, workspace, tab, title: "shell", cwd: cwd ?? null, focused: false, kind: "shell", project: cwd ?? null };
+    // 0.54: a `name` titles the pane (pane_list `name` and `title`).
+    const p: Pane = { id, workspace, tab, title: name ?? "shell", cwd: cwd ?? null, focused: false, kind: "shell", project: cwd ?? null };
+    if (name) p.name = name;
     if (session) Object.assign(p, { session, qualified_id: id });
     this.data.panes.push(p);
     this.data.paneText[id] = "$ ";
     this.emit({ type: "pane", action: "created", pane: id, tab, workspace: workspace ?? undefined });
     return p;
   }
-  paneSplit(pane: string, cwd?: string, direction?: string) {
-    return this.call("paneSplit", [pane, cwd, direction], () => {
+  paneSplit(pane: string, cwd?: string, direction?: string, name?: string) {
+    return this.call("paneSplit", [pane, cwd, direction, name], () => {
       const from = this.data.panes.find((x) => x.id === pane);
       if (!from) throw new Error(`no pane ${pane} in this operator's scope (see pane_list)`);
-      const p = this.addShell(from.workspace, from.tab ?? "w1:t1", cwd, from.session);
+      const p = this.addShell(from.workspace, from.tab ?? "w1:t1", cwd, from.session, name);
       // candi's reply as the host passes it through (jg-runtime fixtures/pane_split.json): a bare id.
       return { type: "pane_info", pane: this.paneInfo(p) } as unknown;
     });
   }
-  tabCreate(label?: string, cwd?: string, workspace?: string, focus?: boolean) {
-    return this.call("tabCreate", [label, cwd, workspace, focus], () => {
+  tabCreate(label?: string, cwd?: string, workspace?: string, focus?: boolean, name?: string) {
+    return this.call("tabCreate", [label, cwd, workspace, focus, name], () => {
       const ws = workspace ?? this.data.workspaces.find((w) => w.focused)?.id ?? "w1";
       const tab = `${ws}:t${10 + this.data.tabs.length}`;
       this.data.tabs.push({ id: tab, workspace: ws, label: label ?? "shell", focused: !!focus, panes: 1 });
-      const p = this.addShell(ws, tab, cwd);
+      const p = this.addShell(ws, tab, cwd, undefined, name);
       // As fixtures/tab_create.json: the new tab's root pane and the tab.
       return {
         type: "tab_created",
@@ -1237,19 +1239,19 @@ export class MockBackend implements Backend {
   /** 0.53: pane_write into a shell pane this connection does not own is refused as a real host's
    * operator does with nobody attached to confirm (true), or allowed (false). */
   writeNeedsConfirm = true;
-  paneOpenShell(cwd?: string, command?: string, tab?: string) {
-    return this.call("paneOpenShell", [cwd, command, tab], () => {
+  paneOpenShell(cwd?: string, command?: string, tab?: string, name?: string) {
+    return this.call("paneOpenShell", [cwd, command, tab, name], () => {
       this.online();
       this.needs("pane_open_shell");
       const ws = this.data.workspaces.find((w) => w.focused)?.id ?? "w1";
       const tabId = tab ?? `${ws}:t${10 + this.data.tabs.length}`;
       if (!tab) this.data.tabs.push({ id: tabId, workspace: ws, label: "shell", focused: false, panes: 1 });
       const session = this.grantValue?.session ?? "main";
-      const p = this.addShell(ws, tabId, cwd, session);
+      const p = this.addShell(ws, tabId, cwd, session, name);
       this.ownedPanes.add(p.id);
       if (command) this.appendPane(p.id, `${command}\n`);
       const bare = p.id.slice(p.id.indexOf("/") + 1);
-      return { pane: bare, qualified_id: p.id, session, tab: tabId, cwd: cwd ?? null, owned: true } as OpenedShell;
+      return { pane: bare, qualified_id: p.id, session, tab: tabId, cwd: cwd ?? null, name: name ?? null, owned: true } as OpenedShell;
     });
   }
   paneWrite(pane: string, data: string) {

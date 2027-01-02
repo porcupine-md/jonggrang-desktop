@@ -1149,6 +1149,7 @@ test("New shell: a whole tab (tab_create in the project's workspace) when the pr
   const id = await store.newShell();
   // Checked on a real host: splitting the focused pane again and again left a ~30-column shell.
   expect(mock.callsOf("tabCreate")[0].slice(0, 3)).toEqual(["shell", root, "w1"]);
+  expect(mock.callsOf("tabCreate")[0][4]).toBe("shell 1");
   expect(mock.callsOf("paneSplit")).toHaveLength(0);
   expect(id).not.toBeNull();
   expect(store.panes().some((p) => p.id === id)).toBe(true);
@@ -1163,8 +1164,10 @@ test("New shell: a whole tab (tab_create in the project's workspace) when the pr
   await store.refreshHost();
   await until(() => !store.supports("tab_create"));
   const id2 = await store.newShell();
-  const [from, cwd, dir] = mock.callsOf("paneSplit")[0] as [string, string, string];
+  const [from, cwd, dir, name] = mock.callsOf("paneSplit")[0] as [string, string, string, string];
   expect(cwd).toBe(root);
+  // The closed "shell 1" is gone from the list: its number comes back.
+  expect(name).toBe("shell 1");
   expect(dir).toBe("down");
   expect(store.panes().find((p) => p.id === from)?.kind).not.toBe("board");
   expect(store.panes().some((p) => p.id === id2)).toBe(true);
@@ -1191,7 +1194,8 @@ test("New shell for a project in another candi session: pane_split of its widest
   await until(() => store.panes().every((p) => p.session === "remote"));
   const id = await store.newShell();
   expect(mock.callsOf("tabCreate")).toHaveLength(0);
-  expect(mock.callsOf("paneSplit")[0]).toEqual(["remote/w1:p3", store.projects()[0].path, "down"]);
+  // 0.54: titled "shell N" (the bridge drops it for older hosts).
+  expect(mock.callsOf("paneSplit")[0]).toEqual(["remote/w1:p3", store.projects()[0].path, "down", "shell 1"]);
   expect(id).toMatch(/^remote\//);
   store.stop();
 });

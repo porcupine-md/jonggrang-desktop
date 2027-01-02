@@ -3,7 +3,7 @@
 // sign-in unknown, the locally found path). Model cases live in ../machines/firstrun.test.tsx.
 import { expect, open, test } from "nsh/test";
 import type { HostInfo, Machine, Project } from "../../store";
-import { checklist, distinctParent, harnessLogins, newProjectCommand, newProjectName, type CheckInput } from "./model";
+import { checklist, distinctParent, harnessLogins, loginText, newProjectCommand, newProjectName, type CheckInput } from "./model";
 
 const DESK = { width: 1200, height: 900, platform: "linux" as const };
 type App = Awaited<ReturnType<typeof open>>;
@@ -35,6 +35,8 @@ test("0.50 host: logins from harness_status, jonggrang path from host_info; Re-c
   await app.waitFor("id:firstrun-login-claude");
   await app.waitUntil(() => text(app, "id:firstrun-step-jonggrang-detail") === "0.50.0 · /usr/local/bin/jonggrang");
   expect(text(app, "id:firstrun-login-claude")).toContain("signed in");
+  // 0.54 logged_in_source: where the login was found (never a value).
+  expect(text(app, "id:firstrun-login-claude")).toContain("signed in · credential file");
   // pi can't say (logged_in "unknown"): not a failure, with its login command.
   expect(text(app, "id:firstrun-login-pi")).toContain("sign-in unknown");
   expect(app.enabled("id:firstrun-open")).toBe(true);
@@ -100,4 +102,44 @@ test("model v6 F9: twins told apart by the folder above; New project's name chec
   expect(newProjectName("a/b").error).toContain("folder name");
   expect(newProjectName("a;rm").error).not.toBe(null);
   expect(newProjectCommand("my-app")).toBe('cd "$(jonggrang projects new my-app)" && jonggrang up');
+});
+
+test("0.54: login source words (file / env key, never a value); an older host shows none", () => {
+  const logins = harnessLogins(["claude", "codex", "pi", "opencode"], [
+    { harness: "claude", installed: true, logged_in: true, logged_in_source: "credential_file" },
+    { harness: "codex", installed: true, logged_in: true, logged_in_source: "env" },
+    { harness: "pi", installed: true, logged_in: false, logged_in_source: "none" },
+    { harness: "opencode", installed: true, logged_in: true },
+  ]);
+  expect(logins.map(loginText)).toEqual([
+    "claude signed in · credential file",
+    "codex signed in · env key",
+    "pi not logged in",
+    "opencode signed in",
+  ]);
+});
+
+test("0.54: a startup failure (jonggrang_error) shows its message and hint on jonggrang found", () => {
+  const m: Machine = { name: "box", id: "box", ticket: "", mode: "control", added: 0, transport: "ssh", kind: "ssh", target: "me@box", store: "app" } as Machine;
+  const base: CheckInput = {
+    machine: m,
+    conn: { state: "offline", machine: "box", project: null, reason: "[startup] not_running: candi is not running in session main (hint: run jonggrang up there)" } as CheckInput["conn"],
+    host: null,
+    hostLoading: false,
+    hostUnsupported: false,
+    latencyMs: null,
+    projects: null,
+    chosen: null,
+    logins: [],
+    skipped: [],
+  };
+  const steps = checklist(base);
+  expect(steps[0].state).toBe("ok");
+  expect(steps[1].state).toBe("error");
+  expect(steps[1].line).toContain("could not start: candi is not running in session main");
+  expect(steps[1].line).toContain("run jonggrang up there");
+  expect(steps[1].fix).toBe("jonggrang attach --remote me@box");
+  const old = checklist({ ...base, conn: { ...base.conn, reason: "[startup] version: jonggrang 0.40 is too old" } as CheckInput["conn"] });
+  expect(old[1].line).toContain("Update jonggrang there");
+  expect(old[1].fix).toContain("install.sh");
 });

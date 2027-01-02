@@ -88,16 +88,16 @@ pub use tools::{
     GateLog, HostInfo, PaneRead, SessionCreated, SessionKilled, SessionRenamed, KEY_ALIASES, KEY_MODIFIERS, KEY_MODIFIER_ALIASES, KEY_NAMES,
 };
 pub use confirms::{pending_confirms, PendingConfirm, CONFIRM_HISTORY, CONFIRM_KINDS};
-pub use remote::{pane_sessions_in, restore_needs_input_pending, takes_project, Remote, Snapshot, PROJECT_TOOLS};
+pub use remote::{pane_sessions_in, takes_project, Remote, Snapshot, PROJECT_TOOLS};
 pub use screen::{
     detect_needs_input, parse_transcript, Harness, InputOption, Item, NeedsInput, NeedsInputKind,
 };
 pub use stdio::{
-    check_session, classify_exit, find_jonggrang, parse_saved_ssh, saved_ssh_machines, shell_quote,
+    check_session, classify_exit, startup_reason, find_jonggrang, parse_saved_ssh, saved_ssh_machines, shell_quote,
     decode_pane_output, parse_machine_install, ssh_remote_command, MachineInstall, stdio_code, PushItem, SavedSshMachine, SshTarget, StdioCommand, StdioConnector, StdioTransport, SSH_REMOTE_COMMAND, STDIO_CODES,
     STDIO_INIT_TIMEOUT,
 };
-pub use terminal::{base64, writes_utf8_exact, HostPing, ShellPane, PANE_WRITE_MAX};
+pub use terminal::{base64, names_panes, version_at_least, writes_utf8_exact, HostPing, ShellPane, PANE_WRITE_MAX};
 pub use transport::{
     is_long_poll, BoxFut, EventFeed, FeedGuard, MockReply, MockTransport, PaneWatch, SdkTransport, Transport,
     TransportKind, LONG_POLL_TOOLS,

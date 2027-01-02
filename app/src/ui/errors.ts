@@ -123,7 +123,7 @@ export function errorText(e: unknown): string {
 // ---------------------------------------------------------------- ssh / local (stdio)
 
 /** The codes the stdio transport (ssh / local) puts in its error text (bridge/README.md "Transports"). */
-export const STDIO_CODES = ["ssh_missing", "ssh_auth", "ssh_host_key", "unreachable", "jonggrang_missing", "jonggrang_old", "exited"] as const;
+export const STDIO_CODES = ["ssh_missing", "ssh_auth", "ssh_host_key", "unreachable", "jonggrang_missing", "jonggrang_old", "exited", "startup"] as const;
 
 export type StdioCode = (typeof STDIO_CODES)[number];
 
@@ -140,7 +140,17 @@ export interface StdioError {
   install: boolean;
   /** The ssh / jonggrang stderr tail, when it came with one. */
   stderr: string | null;
+  /** `startup` (jonggrang 0.54+): the operator server's own startup code (`not_running`,
+   * `not_found`, `version`, `config`, …); null for every other code. */
+  startup?: string | null;
 }
+
+/** Fallback hints for a 0.54 startup failure that came without one. */
+const STARTUP_HINTS: Record<string, string> = {
+  not_running: "Start the team there (jonggrang up), then connect again.",
+  version: "Update jonggrang there, then connect again.",
+  config: "Fix the jonggrang config there, then connect again.",
+};
 
 const STDIO_RE = new RegExp(`\\[(${STDIO_CODES.join("|")})\\]\\s*([\\s\\S]*)$`);
 
@@ -179,6 +189,14 @@ export function stdioError(e: unknown, host?: string): StdioError | null {
       return T(`jonggrang on ${h} is too old`, `Update jonggrang on ${h} to 0.48 or later.`, true);
     case "exited":
       return T(`jonggrang on ${h} stopped`, "Reconnecting…");
+    case "startup": {
+      // Bridge text (jonggrang 0.54 `{"jonggrang_error": …}`): `<code>: <message> (hint: <hint>)`.
+      const m = /^(\w+):\s*([\s\S]*?)(?:\s*\(hint: ([\s\S]*)\))?\s*$/.exec(rest);
+      const sc = m?.[1] ?? "internal";
+      const msg = (m?.[2] ?? rest).trim();
+      const hint = m?.[3]?.trim() || STARTUP_HINTS[sc] || "Fix it there, then connect again.";
+      return { code, title: `jonggrang on ${h} could not start: ${msg}`, hint, install: sc === "version", stderr: null, startup: sc };
+    }
   }
 }
 

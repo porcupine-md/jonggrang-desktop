@@ -288,6 +288,8 @@ export interface OpenedShell {
   session?: string | null;
   tab?: string | null;
   cwd?: string | null;
+  /** 0.54: the name it was opened with (null without one). */
+  name?: string | null;
   owned?: boolean;
 }
 
@@ -380,6 +382,10 @@ export interface HarnessInfo {
   version?: string | null;
   /** true, false or "unknown". */
   logged_in: boolean | "unknown";
+  /** 0.54: what decided `logged_in`: `credential_file`, `env`, `none` or `unknown` (absent on an
+   * older host). Only where the login was found, never a value. */
+  logged_in_source?: "credential_file" | "env" | "none" | "unknown" | (string & {}) | null;
+  /** What decided `logged_in`, for people (a path or variable name). */
   how?: string | null;
   /** agent_transcript can read its log. */
   transcript?: boolean;
@@ -440,6 +446,9 @@ export interface Pane {
   qualified_id?: string | null;
   workspace?: string | null;
   tab?: string | null;
+  /** 0.54: the name the pane was opened with (`pane_open_shell` / `pane_split` / `tab_create`
+   * `name`), null without one. */
+  name?: string | null;
   title?: string | null;
   cwd?: string | null;
   focused: boolean;

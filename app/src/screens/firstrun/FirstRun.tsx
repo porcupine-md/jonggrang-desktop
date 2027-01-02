@@ -26,6 +26,7 @@ import {
   distinctParent,
   hostLabel,
   harnessLogins,
+  loginText,
   lastUsed,
   newProjectCommand,
   newProjectName,
@@ -503,7 +504,7 @@ function StepRow(props: {
             <View testID={`firstrun-login-${l().harness}`} class={`flex-row items-center gap-1 ${props.skipped.includes(l().harness) ? "opacity-50" : ""}`}>
               <HarnessIcon harness={l().harness} size={16} />
               <Label size="sm" tone={l().state === "ok" ? "green" : l().state === "unknown" ? "muted" : "amber"}>
-                {`${l().harness} ${l().state === "ok" ? "signed in" : l().state === "unknown" ? "sign-in unknown" : l().state === "missing" ? "not installed" : "not logged in"}`}
+                {loginText(l())}
               </Label>
             </View>
           )}

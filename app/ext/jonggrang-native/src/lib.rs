@@ -758,24 +758,41 @@ impl Jg {
     /// `right` (default) or `down`. A bare pane id means the pane in the open
     /// project's candi session (the project slot is filled). JSON: candi's
     /// reply, `{"type": "pane_info", "pane": {"pane_id": "w1:p2", ...}}` (bare id).
-    pub async fn pane_split(pane: String, cwd: Option<String>, direction: Option<String>) -> Result<String, String> {
-        let a: PaneSplitArgs = args(compact(json!({"pane": pane, "cwd": cwd, "direction": direction})))?;
-        json_call(move |r| async move { r.run(a).await }).await
+    /// `name` (0.54) titles the new pane; older hosts are not sent it.
+    pub async fn pane_split(
+        pane: String,
+        cwd: Option<String>,
+        direction: Option<String>,
+        name: Option<String>,
+    ) -> Result<String, String> {
+        let mut a: PaneSplitArgs = args(compact(json!({"pane": pane, "cwd": cwd, "direction": direction})))?;
+        json_call(move |r| async move {
+            a.name = r.pane_name_arg(name.as_deref()).await;
+            r.run(a).await
+        })
+        .await
     }
 
     /// `tab_create`: a new tab with one shell pane in `cwd`. It takes no
     /// project or session: it lands in the operator's own session, so prefer
     /// `pane_split` from a pane of the open project. JSON: candi's reply,
     /// `{"type": "tab_created", "root_pane": {"pane_id", ...}, "tab": {"tab_id", ...}}`.
+    /// `name` (0.54) titles the new pane (and the tab, without `label`);
+    /// older hosts are not sent it.
     pub async fn tab_create(
         label: Option<String>,
         cwd: Option<String>,
         workspace: Option<String>,
         focus: Option<bool>,
+        name: Option<String>,
     ) -> Result<String, String> {
-        let a: TabCreateArgs =
+        let mut a: TabCreateArgs =
             args(compact(json!({"label": label, "cwd": cwd, "workspace": workspace, "focus": focus})))?;
-        json_call(move |r| async move { r.run(a).await }).await
+        json_call(move |r| async move {
+            a.name = r.pane_name_arg(name.as_deref()).await;
+            r.run(a).await
+        })
+        .await
     }
 
     /// `pane_close`: closes `pane`. Control mode may ask the user to confirm
@@ -791,14 +808,19 @@ impl Jg {
     /// typed into it. This connection owns it: `pane_write`, `pane_resize`
     /// and `pane_close` need no host confirm. JSON `{pane, qualified_id,
     /// session, tab, cwd, owned}`; pass `qualified_id` to the other pane
-    /// calls. A 0.52 host rejects with `unsupported: …`.
+    /// calls. A 0.52 host rejects with `unsupported: …`. `name` (0.54)
+    /// titles the pane in candi and `pane_list` (`name`, `title`); older
+    /// hosts are not sent it.
     pub async fn pane_open_shell(
         cwd: Option<String>,
         command: Option<String>,
         tab: Option<String>,
+        name: Option<String>,
     ) -> Result<String, String> {
-        tool_call(move |r| async move { r.pane_open_shell(cwd.as_deref(), command.as_deref(), tab.as_deref()).await })
-            .await
+        tool_call(move |r| async move {
+            r.pane_open_shell(cwd.as_deref(), command.as_deref(), tab.as_deref(), name.as_deref()).await
+        })
+        .await
     }
 
     /// `pane_write` (0.53, control): `data` to the pane's pty exactly as the
@@ -1759,6 +1781,25 @@ mod tests {
             assert_eq!(w[0], w[1]);
             assert_eq!(m.calls_of("ping").len(), 1, "{version}");
         }
+
+        // 0.54 pane names (API_GAPS #45): New shell's "shell N" reaches pane_open_shell,
+        // pane_split and tab_create on a 0.54 host; a 0.53 host is never sent `name`.
+        for (version, named) in [("0.54.0", true), ("0.53.1", false)] {
+            let m = MockTransport::new();
+            m.reply_json("ping", json!({"server_time_ms": 1, "version": version}))
+                .reply_json("pane_open_shell", json!({"pane": "w1:p4", "qualified_id": "s/w1:p4", "session": "s", "tab": "w1:t2", "cwd": "/p", "owned": true}))
+                .reply_json("pane_split", json!({"type": "pane_info", "pane": {"pane_id": "w1:p5"}}))
+                .reply_json("tab_create", json!({"type": "tab_created", "root_pane": {"pane_id": "w1:p6"}}));
+            set_fixed(Remote::new(Arc::new(m.clone())));
+            block(Jg::pane_open_shell(None, None, None, Some("shell 2".into()))).unwrap();
+            block(Jg::pane_split("w1:p1".into(), None, Some("down".into()), Some("shell 3".into()))).unwrap();
+            block(Jg::tab_create(Some("shell".into()), None, None, None, Some("shell 4".into()))).unwrap();
+            let want = |n: &str| named.then(|| Value::from(n));
+            assert_eq!(m.calls_of("pane_open_shell")[0].get("name").cloned(), want("shell 2"), "{version}");
+            assert_eq!(m.calls_of("pane_split")[0].get("name").cloned(), want("shell 3"), "{version}");
+            assert_eq!(m.calls_of("tab_create")[0].get("name").cloned(), want("shell 4"), "{version}");
+            assert_eq!(m.calls_of("ping").len(), 1, "{version}");
+        }
         set_fixed(Remote::new(Arc::new(mock.clone())));
 
         // 0.50 agent tools.
@@ -1823,12 +1864,12 @@ mod tests {
         )
         .reply_json("pane_close", json!({"closed": "w1:p9"}));
         let sp: Value =
-            serde_json::from_str(&block(Jg::pane_split("w1:p1".into(), Some("/p".into()), None)).unwrap()).unwrap();
+            serde_json::from_str(&block(Jg::pane_split("w1:p1".into(), Some("/p".into()), None, None)).unwrap()).unwrap();
         assert_eq!(sp["pane"]["pane_id"], "w1:p9");
         assert_eq!(mock.calls_of("pane_split")[0], json!({"pane": "w1:p1", "cwd": "/p", "project": "app"}));
-        assert!(block(Jg::pane_split("w1:p1".into(), None, Some("diagonal".into()))).is_err());
+        assert!(block(Jg::pane_split("w1:p1".into(), None, Some("diagonal".into()), None)).is_err());
         let tc: Value = serde_json::from_str(
-            &block(Jg::tab_create(Some("shell".into()), Some("/p".into()), None, Some(true))).unwrap(),
+            &block(Jg::tab_create(Some("shell".into()), Some("/p".into()), None, Some(true), None)).unwrap(),
         )
         .unwrap();
         assert_eq!(tc["root_pane"]["pane_id"], "w1:p10");

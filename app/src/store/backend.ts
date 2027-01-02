@@ -143,16 +143,17 @@ export interface Backend {
   paneFocus(pane: string): Promise<unknown>;
   /** `pane_split` (0.51): a new shell beside `pane` in `cwd` (`direction` right by default); the
    * reply names the new pane. A bare id means the pane in the open project's session. */
-  paneSplit(pane: string, cwd?: string, direction?: SplitDirection): Promise<unknown>;
+  paneSplit(pane: string, cwd?: string, direction?: SplitDirection, name?: string): Promise<unknown>;
   /** `tab_create`: a tab with one shell in `cwd`. No project or session argument: it lands in the
    * operator's own session (prefer paneSplit from a pane of the open project). */
-  tabCreate(label?: string, cwd?: string, workspace?: string, focus?: boolean): Promise<unknown>;
+  tabCreate(label?: string, cwd?: string, workspace?: string, focus?: boolean, name?: string): Promise<unknown>;
   /** `pane_close`. */
   paneClose(pane: string): Promise<unknown>;
   /** `pane_open_shell` (0.53): a shell this connection owns (typing, resize and close need no
    * candi confirm) in the scoped project's workspace, in `cwd` (relative to the project root).
-   * Older hosts reject `unsupported:`. */
-  paneOpenShell(cwd?: string, command?: string, tab?: string): Promise<OpenedShell>;
+   * Older hosts reject `unsupported:`. `name` (0.54, also on paneSplit / tabCreate) titles the new
+   * pane in candi and pane_list; the bridge sends it only to a 0.54+ host. */
+  paneOpenShell(cwd?: string, command?: string, tab?: string, name?: string): Promise<OpenedShell>;
   /** `pane_write` (0.53): `data` to the pane's pty as the terminal emits it (raw bytes). */
   paneWrite(pane: string, data: string): Promise<unknown>;
   /** `pane_resize` (0.53): sizes a pane this connection opened; any other is refused. */
@@ -417,10 +418,10 @@ export function nativeBackend(): Backend {
     paneKeys: async (p, k) => parse(await Jg.paneKeys(p, k)),
     paneZoom: async (p, m) => parse(await Jg.paneZoom(p, opt(m))),
     paneFocus: async (p) => parse(await Jg.paneFocus(p)),
-    paneSplit: async (p, c, d) => parse(await Jg.paneSplit(p, opt(c), opt(d))),
-    tabCreate: async (l, c, w, f) => parse(await Jg.tabCreate(opt(l), opt(c), opt(w), opt(f))),
+    paneSplit: async (p, c, d, n) => parse(await Jg.paneSplit(p, opt(c), opt(d), opt(n))),
+    tabCreate: async (l, c, w, f, n) => parse(await Jg.tabCreate(opt(l), opt(c), opt(w), opt(f), opt(n))),
     paneClose: async (p) => reply(await Jg.paneClose(p)),
-    paneOpenShell: async (c, cmd, t) => parse<OpenedShell>(await Jg.paneOpenShell(opt(c), opt(cmd), opt(t))),
+    paneOpenShell: async (c, cmd, t, n) => parse<OpenedShell>(await Jg.paneOpenShell(opt(c), opt(cmd), opt(t), opt(n))),
     paneWrite: async (p, d) => reply(await Jg.paneWrite(p, d)),
     paneResize: async (p, c, r) => reply(await Jg.paneResize(p, c, r)),
     ping: async () => parse<HostPing>(await Jg.ping()),
