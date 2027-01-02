@@ -39,22 +39,29 @@ const paneNumber = (id: string): number => {
 };
 
 /**
- * What a shell is called: "shell 1", "shell 2" … in the order they were opened (candi's pane
- * number). The terminal title (`user@host: ~/dir`) is the same for every shell in one folder, so
- * it is only the subtitle (`shellSubtitle`).
+ * What a shell is called: its candi label (0.54 `name`: New shell opens it as "shell N", the user
+ * may rename it in candi), so the app and candi agree even after an earlier shell closed. Without
+ * one (0.53 host, a shell the user opened in candi): "shell 1", "shell 2" … in the order they were
+ * opened (candi's pane number). The terminal title (`user@host: ~/dir`) is the same for every
+ * shell in one folder, so it is only the subtitle (`shellSubtitle`).
  */
 export function shellName(store: Store, pane: string): string {
-  const order = shellPanes(store)
+  const shells = shellPanes(store);
+  const own = shells.find((p) => p.id === pane)?.name?.trim();
+  if (own) return own;
+  const order = shells
     .map((p) => p.id)
     .sort((a, b) => paneNumber(a) - paneNumber(b) || a.localeCompare(b));
   const i = order.indexOf(pane);
   return i < 0 ? "shell" : `shell ${i + 1}`;
 }
 
-/** A shell row's second line: its terminal title, else its folder; null when it says nothing new. */
+/** A shell row's second line: its terminal title, else its folder; null when it says nothing new.
+ * On 0.54 a named pane's `title` is its name (pane_list: "the name, else the program's terminal
+ * title"), which the row already shows as its first line: then the folder. */
 export function shellSubtitle(p: Pane): string | null {
   const t = (p.title ?? "").trim();
-  if (t && t !== "shell") return t;
+  if (t && t !== "shell" && t !== (p.name ?? "").trim()) return t;
   return p.cwd ?? null;
 }
 

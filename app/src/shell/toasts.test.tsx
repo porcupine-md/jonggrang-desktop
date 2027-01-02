@@ -3,7 +3,7 @@
 // Board's trust banner) on screen already shows their item.
 import { expect, open, test } from "nsh/test";
 import type { NavItem } from "../screens";
-import { nextToasts, shownOnScreen, stackMotion, TOAST_H, TOAST_MAX, TOAST_BOTTOM, isRealFinish, type AppToast } from "./Toasts";
+import { nextToasts, shownOnScreen, stackMotion, TOAST_H, TOAST_MAX, TOAST_BOTTOM, isRealFinish, candiAgentToast, type AppToast } from "./Toasts";
 
 const V50 = "./toasts.entry.tsx";
 
@@ -116,4 +116,34 @@ test("desktop, sidebar hidden: toasts are a band at the top of the main area, ov
   expect(title.x).toBeGreaterThanOrEqual(show.x + show.width);
   await app.press("id:app-toast-worker-3-open");
   await app.waitUntil(() => !app.shows("id:app-toast-worker-3"));
+});
+
+test("candiAgentToast: candi's own toasts (0.53 host.notify source candi) name the agent by its pane", () => {
+  const agents = [{ name: "worker-1", pane: "w1:p2" }, { name: "worker-3", pane: "main/w1:p4" }, { name: "lead", pane: null }];
+  const ev = (raw: Record<string, unknown>) => ({ type: "host" as const, what: "notify", raw });
+  expect(candiAgentToast(ev({ source: "candi", toast: "finished", pane: "w1:p2" }), agents)).toEqual({ agent: "worker-1", toast: "finished" });
+  // A session-qualified store pane matches candi's bare id.
+  expect(candiAgentToast(ev({ source: "candi", toast: "needs_attention", pane: "w1:p4" }), agents)).toEqual({ agent: "worker-3", toast: "needs_attention" });
+  // The notify tool's toasts, toasts about no pane or an unknown one, and other events say nothing.
+  expect(candiAgentToast(ev({ source: "notify", toast: "finished", pane: "w1:p2" }), agents)).toBeNull();
+  expect(candiAgentToast(ev({ source: "candi", title: "config reloaded" }), agents)).toBeNull();
+  expect(candiAgentToast(ev({ source: "candi", toast: "finished", pane: "w9:p9" }), agents)).toBeNull();
+  expect(candiAgentToast({ type: "host", what: "seen", raw: { source: "candi", toast: "finished", pane: "w1:p2" } }, agents)).toBeNull();
+});
+
+test("desktop: candi's finished toast raises the app toast; the status guess then stops (0.53)", async () => {
+  const app = await open(V50, DESKTOP);
+  await app.press("id:hook-connect");
+  await app.waitFor("id:side-agent-worker-1");
+  await app.press("id:hook-candi-done-w3");
+  await app.waitFor("id:app-toast-worker-3");
+  expect(app.texts("id:app-toast-worker-3-body").join(" ")).toContain("worker-3 finished");
+  await app.press("id:app-toast-worker-3-close");
+  await app.waitUntil(() => !app.shows("id:app-toast-worker-3"));
+  // A status change alone no longer raises a finished toast: candi's toast is the source now.
+  await app.press("id:hook-work-w3");
+  await app.wait(300);
+  await app.press("id:hook-done-w3");
+  await app.wait(500);
+  expect(app.shows("id:app-toast-worker-3")).toBe(false);
 });

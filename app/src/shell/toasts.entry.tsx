@@ -20,6 +20,9 @@ const hooks: Record<string, () => void> = {
   "hook-work-w3": () => backend.setAgentStatus("w1:p4", "working"),
   "hook-done-w3": () => backend.setAgentStatus("w1:p4", "done"),
   "hook-hide-sidebar": () => nav?.sidebarOpen.set(false),
+  // 0.53: candi's own toast about worker-3's pane (host.notify, source candi).
+  "hook-candi-done-w3": () =>
+    backend.emit({ type: "host", what: "notify", raw: { source: "candi", client: "candi", title: "worker-3 finished", toast: "finished", workspace: "w1", pane: "w1:p4", at_ms: Date.now() } }),
 };
 
 mount(() => (

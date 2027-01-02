@@ -85,8 +85,10 @@ Flows
    "shell N"), click the
    terminal, type `echo hi` (pane_read shows `hi` on its own line: typing needed no candi
    confirm); `stty size` typed in it before, after shrinking the window to 1100x680 (still the desktop layout) (smaller:
-   pane_resize followed the view) and after restoring 1280x800 (the first size again); then
-   Close Shell… from the selected sidebar row's context menu and the dialog: the pane is gone
+   pane_resize followed the view) and after restoring 1280x800 (the first size again); a second
+   New shell (pane_list names the two apart; shot shell-two-rows shows "shell 1", "shell 2" once
+   each, checked by eye); then Close Shell… (the second shell) from the selected sidebar row's
+   context menu and the dialog: the pane is gone
 
 Caveats
 -------

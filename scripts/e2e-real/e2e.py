@@ -895,10 +895,26 @@ class Run:
             raise FlowFail(f"the shell kept its size after the window shrank: {size1} -> {size2} (rows, cols)")
         if size3 != size1:
             raise FlowFail(f"the shell did not follow the window back: {size1} -> {size3} (rows, cols)")
-        # Close it: the sidebar row's context menu, Close Shell…, then the dialog's Close shell.
-        self.scr.key("Escape", "Escape", settle=0.8)  # leave focus mode (Esc Esc)
+        # A second shell: each shows once in the sidebar ("shell 1", "shell 2"; shell-names-dup: on
+        # 0.54 the row's second line repeated the name). pane_list names them apart; the shot is
+        # checked by eye.
+        # The sidebar's New shell (the + on the Shells header): a click there also takes the
+        # keyboard from the terminal, which Esc Esc right after typing does not reliably.
         header = self.shells_header()
-        self.scr.click(60, header, settle=1.0)  # "Shells (1)": the section starts collapsed
+        self.scr.click(244, header, settle=2.0)
+        new2 = wait_for(lambda: [p for p in self.shells() if p not in before and p != pane], 20, "a second new shell pane on the host")
+        pane2 = new2[0]
+        names = [self.shells().get(x, {}).get("name") for x in (pane, pane2)]
+        if "name" in info and (len(set(names)) != 2 or not all(re.fullmatch(r"shell \d+", n or "") for n in names)):
+            raise FlowFail(f"the two shells are named {names} in pane_list, not two different \"shell N\"")
+        time.sleep(2)
+        self.scr.key("Escape", "Escape", settle=0.8)
+        header = self.shells_header()
+        self.scr.click(60, header, settle=1.0)  # "Shells (2)": the section starts collapsed
+        s4 = self.scr.shot("shell-two-rows")
+        # Close the open (second) one: the sidebar row's context menu, Close Shell…, then the
+        # dialog's Close shell.
+        pane = pane2
         y = self.shell_row(header)
         if y is None:
             raise FlowFail(f"no selected shell row under the sidebar's Shells header (y {header}) to close it from")
@@ -913,8 +929,9 @@ class Run:
         s3 = self.scr.shot("shell-close-dialog")
         self.scr.click(btn[0], btn[1], settle=1.5)
         wait_for(lambda: pane not in self.shells(), 15, f"{pane} gone on the host")
-        return (f"{pane} {named}: `echo hi` printed hi ({s1}); stty size {size1} -> {size2} at 1100x680 ({s2}) -> {size3} "
-                f"back at {W}x{H}; closed from the sidebar ({s3})"), None
+        return (f"{new[0]} {named}: `echo hi` printed hi ({s1}); stty size {size1} -> {size2} at 1100x680 ({s2}) -> {size3} "
+                f"back at {W}x{H}; a second shell {pane2} (pane_list names {names}; sidebar {s4}); "
+                f"{pane2} closed from the sidebar ({s3})"), None
 
     # ---- report
 
