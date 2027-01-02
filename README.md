@@ -72,6 +72,21 @@ The first `nsh test` or `nsh check` takes about 3 minutes, and `app/target/` gro
 Warm runs are quick. On a machine without a display, run `GDK_BACKEND=x11 xvfb-run -a nsh run`.
 [docs/nsh-notes.md](docs/nsh-notes.md) has more detail.
 
+### Mobile (top-level `Makefile`)
+
+```sh
+make doctor          # OK / MISSING per tool the iOS and Android builds need, with install hints
+make setup-android   # rustup add the Android targets (setup-ios: the iOS ones)
+make android         # nsh package --target android in app/ (debug-signed .apk)
+make ios             # nsh package --target ios-simulator (IOS_TARGET=ios for devices; macOS only)
+make run-android     # or run-ios: nsh run with hot reload on a device / emulator / simulator
+```
+
+Android needs `ANDROID_HOME` set to an Android SDK with platform-tools, build-tools and the NDK
+under `$ANDROID_HOME/ndk/`. iOS needs macOS with Xcode; on Linux, `make doctor` skips the iOS
+checks. Pass extra nsh flags with `NSH_FLAGS=...`, for example `make android NSH_FLAGS=--abi=x86_64`.
+`make help` lists every target. Packages go to `app/.nsh/out/`.
+
 ### Bridge (`bridge/`)
 
 ```sh
