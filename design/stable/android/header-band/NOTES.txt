@@ -1,0 +1,29 @@
+Mobile header band fix: Android emulator (AVD jg35, API 35, x86_64), 2027-01-02
+
+Cause (confirmed): the fix for this band was two separate changes.
+1. Top band (~105 dp including the status bar): app/src/shell/Mobile.tsx passed
+   headerVisible={!ownsChrome(route)}, which is true on tab roots, to NavPage. `header` is only
+   used on desktop and the web, so Android drew its empty system toolbar. Now
+   headerVisible={index() > 0 && !ownsChrome(route)}. Pushed pages set title={itemLabel(route)}
+   and put the search button in headerRight, so the system header shows the back arrow, the title
+   and the search button.
+   Without the system header the tab root would draw under the status bar. An inner view now adds
+   paddingTop: env(safe-area-inset-top) on tab roots.
+2. Bottom band (exactly 80 dp = the content's pb-20): the NavPage had no fill of its own, so the
+   lighter native page background showed through the padding under the floating pill bar. The
+   NavPage is now bg-background.
+
+Screenshots (1080x2400, 420 dpi):
+  before-machines.png / before-inbox.png: both bands visible
+  after-machines.png / after-inbox.png: the large title sits right under the status bar, and the
+    pill floats on the plain background
+  after-pair-hint.png: plain text in the link field now shows
+    "Paste the jonggrang://pair link from jonggrang tunnel pair"
+  after-pair-bad-ticket.png: the raw SDK error is now "This pairing link is damaged or
+    incomplete. Copy it again.", with the raw text on a faint detail line
+
+Not verified on the device: pushed pages (index > 0). Reaching one needs a connected host, and
+none was paired. They are covered headless by src/shell/mobile-header.test.tsx
+(platform "android": a root page has no headerItem, a pushed page has the system header with
+mobile-search). Note that headless, env(safe-area-inset-top) is 0 inside a NavPage (a page is
+its own root view there), so the top inset can only be checked on a device.

@@ -30,6 +30,24 @@ function stepLine(s: PairStep): { status: V3Status | null; tone: "muted" | "red"
   }
 }
 const CODE_LEN = 8;
+
+/** Shown under the link field when it holds text that is not a pairing link. */
+export const NOT_A_LINK_HINT = "Paste the jonggrang://pair link from jonggrang tunnel pair";
+
+/**
+ * A pairing error in words a person can act on, plus the raw SDK text as `detail`
+ * (null when the friendly line already is the raw text). The SDK's own wording
+ * ("bad ticket encoding: non-zero trailing bits at 6") says what broke, not what to do.
+ */
+export function friendlyPairError(raw: string): { text: string; detail: string | null } {
+  const r = raw.toLowerCase();
+  const damaged = "This pairing link is damaged or incomplete. Copy it again.";
+  let text: string | null = null;
+  if (/newer than this client understands/.test(r)) text = "This pairing link is from a newer jonggrang. Update this app, then try again.";
+  else if (/bad ticket|ticket contents|pairing uri (without|with a bad)|not a jonggrang pairing uri/.test(r)) text = damaged;
+  if (!text) return { text: raw, detail: null };
+  return { text, detail: raw };
+}
 const METHODS: { id: Method; label: string }[] = [
   { id: "link", label: "Link" },
   { id: "ticket", label: "Ticket + code" },
@@ -67,6 +85,7 @@ export function Pairing(props: PairingProps) {
   const code = signal("");
   const name = signal("");
   const busy = signal(false);
+  /** The raw error text; shown through friendlyPairError. */
   const error = signal<string | null>(null);
   const result = signal<Machine | null>(null);
   const offer = signal<PairOffer | null>(null);
@@ -201,6 +220,9 @@ export function Pairing(props: PairingProps) {
             onSubmit={() => void pair()}
           />
         </Field>
+        <If when={link().trim() !== "" && !isPairUri(link())}>
+          <Label testID="pair-link-hint" size="sm" tone="amber">{NOT_A_LINK_HINT}</Label>
+        </If>
         <If when={offer()}>
           {(o) => (
             <View testID="pair-offer" class="flex-row flex-wrap items-center gap-2">
@@ -271,7 +293,14 @@ export function Pairing(props: PairingProps) {
         <Label testID="pair-cancelled" size="sm" tone="muted">Pairing cancelled.</Label>
       </If>
       <If when={error()}>
-        <Label testID="pair-error" size="sm" tone="red">{error()!}</Label>
+        {(e) => (
+          <View class="gap-0.5">
+            <Label testID="pair-error" size="sm" tone="red">{friendlyPairError(e()).text}</Label>
+            <If when={friendlyPairError(e()).detail}>
+              <Label testID="pair-error-detail" size="sm" tone="faint">{friendlyPairError(e()).detail!}</Label>
+            </If>
+          </View>
+        )}
       </If>
       <If when={result()}>
         <View testID="pair-result" class="flex-row items-center gap-2">
