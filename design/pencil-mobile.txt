@@ -1,0 +1,79 @@
+Pencil mockups, part 3 of 3: mobile screens (Rex / herdr style)
+===============================================================
+
+Document: /Users/el/.pencil/documents/d46ad64a-d136-4cdf-a26c-3612cb37cd82/jonggrang.pen
+(pen.dev on the Mac, local-pencil MCP; saved 2026-12-31.) Components and variables: see
+design/pencil-system.txt. Spec: docs/design/README.md section 6, values from tokens.md.
+
+Page aXV4e "04 Mobile"  (390x844 iPhone frames, radius 40, theme {mode:"dark"}; 440 apart on x)
+-----------------------
+id      name                        x      shows                                       preview
+UFoEe   Mobile · Inbox              0      nav (Inbox, search, more), machine chips,   01-inbox
+                                           buckets NEEDS YOU > WORKING > DONE > IDLE,
+                                           Inbox Row instances with unread dots, inline
+                                           context meter, swipe-left state on worker-3
+                                           (Swipe Host T4M47: Esc + Approve actions),
+                                           bottom tabs with badges
+AoAqZ   Mobile · Live pane          440    header (‹ Inbox, glyph + agent, pane map,   02-live-pane
+                                           more), task · status · context, page dots,
+                                           terminal, Key Bar, system keyboard
+tK6yu   Mobile · Compose sheet      880    live pane dimmed + Sheet (BzhVK) "Prompt    03-compose-sheet
+                                           worker-1", Send, draft, agent_prompt hint,
+                                           dictate (photo/file noted as not yet)
+gIodQ   Mobile · Pane map           1320   live pane dimmed + sheet: tab chips row and  04-pane-map
+                                           the tab's panes as a mini grid (focused one
+                                           ringed)
+X5Eom   Mobile · Board              1760   project picker, progress card + counts,     05-board
+                                           Tasks/Agents/Leases/Memory segments, groups
+                                           approval > failed/blocked > running > ready/
+                                           queued > done (collapsed)
+VJaGI   Mobile · Task detail sheet  2200   full-detent sheet: title, lanes, goal,      06-task-detail-sheet
+                                           paths/deps/gate/leases/touched, unified diff,
+                                           Approve / Reject… footer
+EShKZ   Mobile · Files diff         2640   Changes/By task/Browse segments, changed     07-files-diff
+                                           files with status letters, unified DiffView
+L5FUy   Mobile · Machines           3080   machine cards (connection glyph, mode badge, 08-machines
+                                           transport, last seen), projects of mbp,
+                                           pairing expiry + Forget
+IAo3n   Mobile · Pair a machine     3520   QR viewfinder, ticket input, 8-char code     09-pair-qr
+                                           (OtpInput), device name, Pair button
+xU2iw   Mobile · Go to anything     3960   (new) full-screen Command: search field +   11-go-to-anything
+                                           Cancel, scope chips, results grouped AGENTS /
+                                           TABS & WORKSPACES / TASKS / MEMORY with
+                                           glyphs and kind, first row selected, "/" tree
+                                           hint footer (no bottom tabs: modal)
+WoODv   Mobile · Pairing waiting    4400   (new) "Waiting for approval on mbp": host   10-pairing-waiting
+                                           prompt text as `jonggrang tunnel pair` asks
+                                           it (y/n), machine/code/mode/expiry facts,
+                                           Cancel pairing, refusal toast ("pairing code
+                                           expired")
+
+Page ZHu1w "05 Light"
+-----------------------
+tvcWd   Mobile · Inbox (light)      1520   the Inbox with theme {mode:"light"} (Latte)  12-inbox-light
+
+Previews
+--------
+design/previews/mobile/NN-*.png: 1x renders (390x844) taken with the MCP's TakeScreenshot. The
+MCP's Export writes on the Mac running pen.dev (it wrote
+/Users/el/.pencil/documents/d46ad64a-…/previews/mobile/<id>.png there), not in this checkout.
+
+Component use (this task)
+-------------------------
+- All 7 bottom tab bars (6 mobile + light) are instances of Bottom Tab Bar RZWtU, same ids as the old
+  plain frames. Active tab = Tab Icon + Tab Label fill $primary, others $muted-foreground (overridden
+  per screen through descendants by component node id).
+- The 3 key bars (live pane, compose, pane map) are instances of Key Bar E6b8d.
+- The compose sheet ly7E6 is an instance of Sheet BzhVK (absolute, y 330, h 514); content identical.
+- Inbox rows are Inbox Row Fg5Ts instances; the swiped row is an instance offset x -164 inside a
+  layout:none "Swipe Host" over the action buttons.
+
+Known gaps / follow-ups
+-----------------------
+- The pane map sheet (xmTzr) and the task detail sheet (LYD02) stay plain frames: their content does
+  not fit Sheet BzhVK's Editor/Attach slots.
+- Go-to-anything result rows and the pairing waiting card are drawn inline, not components. Make a
+  "Result Row" component if the tablet/desktop palettes need the same row.
+- No long-press context menu sheet, empty state ("No agents yet"), Add task sheet, or "/" tree view
+  of Go-to-anything were drawn; the spec describes them in section 6.
+- Status bar reads ▂▄▆ text glyphs, not iOS icons.

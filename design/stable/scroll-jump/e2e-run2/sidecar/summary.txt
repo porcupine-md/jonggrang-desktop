@@ -1,0 +1,7 @@
+session jge2e-270102-092339-18820
+main window: 110 s with one TUI (160x45) attached and the app connected, 3 agent panes
+  size changes: 1
+  ESC[2J in agent pane output: 4
+control (second TUI 120x36 types one key): size changes 0, ESC[2J 0
+  (13.1, 'w1:p1', (83, 41), (84, 41))
+final sizes: {'w1:p1': (84, 41), 'w1:p3': (133, 43), 'w1:p4': (133, 43)}

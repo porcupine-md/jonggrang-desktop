@@ -1,121 +1,353 @@
-# Build signed/notarized release bundles for the Jonggrang Tunnel desktop app
-# across macOS (universal: Intel + Apple Silicon) and Linux.
+# Build, test and package the Jonggrang native client (the NSH app in app/)
+# for Linux and macOS (universal: Intel + Apple silicon), and publish a GitHub
+# release on v* tags.
 #
-# WHY A MATRIX (and not a single job): Tauri cannot cross-compile a bundle for
-# one OS from another — each platform's bundle needs that platform's native
-# toolchain (Apple SDK + codesign on macOS, WebKitGTK on Linux). The only way to
-# produce BOTH platform binaries is to run each build on its own native runner.
+# WHY TWO JOBS (and not one): `nsh package` builds each desktop bundle with that
+# platform's native toolchain (GTK 4 on Linux, the Apple SDK + codesign on
+# macOS), so each platform runs on its own native runner.
 #
-# macOS bundles are CODE-SIGNED + NOTARIZED when the Apple secrets below are
-# present. Without those secrets the macOS leg still builds, but produces an
-# UNSIGNED .dmg that other Macs flag as "damaged" / "unverified developer".
-# Linux needs no signing.
+# The app has a Rust nshm (app/ext/jonggrang-native) that depends on bridge/,
+# which pulls jonggrang-sdk from a public git rev: no token is needed.
 #
-# macOS signing & notarization: on tag pushes (v*), the macOS leg imports the
-# Developer ID certificate from secrets and sets APPLE_SIGNING_IDENTITY /
-# APPLE_ID / APPLE_PASSWORD / APPLE_TEAM_ID so tauri-action can codesign +
-# notarize the .app and .dmg. The app-specific password is created at
-# appleid.apple.com → App-Specific Passwords.
+# macOS signing & notarization: when the APPLE_CERTIFICATE secret is present
+# the macOS job imports the Developer ID certificate and signs the .app with
+# APPLE_SIGNING_IDENTITY on every run. On tag pushes (v*) and manual runs
+# (workflow_dispatch) it also notarizes and staples the .app and the .dmg with
+# APPLE_ID / APPLE_PASSWORD (an app-specific password from appleid.apple.com →
+# App-Specific Passwords) / APPLE_TEAM_ID. Without the secrets (fork PRs) the
+# macOS job still builds, but the bundles are UNSIGNED and other Macs flag them
+# as "damaged" / "unverified developer". Linux needs no signing.
+#
+# Mobile (iOS / Android) is out of scope here for now: it needs provisioning
+# profiles and a release keystore, which this workflow does not handle yet.
 #
 # All third-party actions are pinned to specific released versions to keep CI
 # reproducible. For stricter supply-chain hardening swap tags for commit SHAs.
 name: build
 
+# One run per commit: pushes build only main and v* tags; feature branches are
+# built by their pull request (a push trigger on them too would run the same
+# commit twice).
 on:
   push:
     branches:
-      - feat/jonggrang-tunnel-desktop
+      - main
     tags:
       - 'v*'
   pull_request:
-    branches:
-      - feat/jonggrang-tunnel-desktop
+  workflow_dispatch:
+
+# A newer push to the same branch or PR cancels the run in progress. Tag builds
+# are never cancelled: they publish the release.
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+# Only the release job writes; the build jobs read.
+permissions:
+  contents: read
+
+env:
+  # Pinned to match the nsh-* crates in app/ext/ and the local nsh 0.12.0.
+  NSH_VERSION: v0.12.0
+  CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    permissions:
-      contents: write
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - platform: macos-latest
-            args: '--target universal-apple-darwin'
-            rust-targets: 'aarch64-apple-darwin,x86_64-apple-darwin'
-          - platform: ubuntu-latest
-            args: ''
-            rust-targets: ''
-    runs-on: ${{ matrix.platform }}
-
+  linux:
+    name: linux
+    # GTK 4.14 or newer is needed: ubuntu-24.04 ships 4.14.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      # Link (and compile C/C++) with clang, not the runner's gcc 13.
+      # With the `linux-linker` component installed, nsh adds
+      # `-C link-arg=-fuse-ld=<abs path to its bundled ld.lld>` to every Rust
+      # build it runs (nsh check and nsh test included, build scripts too).
+      # gcc only learned `-fuse-ld=<path>` in gcc 15; ubuntu-24.04's gcc 13
+      # accepts only bfd|gold|lld|mold and fails every link ("unrecognized
+      # command-line option '-fuse-ld=/…/ld.lld'"). clang accepts a path, so
+      # clang as Cargo's linker driver keeps nsh's own ld.lld. Installing apt
+      # `lld` would not help: the flag is a path, not `lld`, and nsh exposes
+      # no knob to change it.
+      CC: clang
+      CXX: clang++
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: clang
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4.2.2
+        uses: actions/checkout@v7.0.1
+
+      # Two tracked paths that differ only in case (or TS modules such as
+      # Kanban.tsx vs kanban.ts) break the build on macOS' case-insensitive
+      # filesystem; fail fast, before any build.
+      - name: Check path casing
+        run: scripts/check-path-casing.sh
 
       - name: Install Linux build dependencies
-        if: matrix.platform == 'ubuntu-latest'
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libsoup-3.0-dev \
+            libgtk-4-dev \
+            clang \
             build-essential \
-            librsvg2-dev
+            pkg-config \
+            libfuse2t64 \
+            xvfb
 
-      - name: Set up Node
-        uses: actions/setup-node@v4.1.0
+      - name: Set up Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      # nsh builds the app's crates in its own generated workspace
+      # (app/.nsh/rust, written during the build) with the target dir
+      # app/target (describe/, debug/ and the release runner/). That dir is
+      # cached as-is through cache-directories; the workspaces only give the
+      # cache key (their Cargo.lock/Cargo.toml) and cache bridge/target.
+      # Only main saves the cache (it is several GB); PRs restore main's.
+      - name: Cache cargo build artifacts
+        uses: Swatinem/rust-cache@v2.9.3
         with:
-          node-version: 20
-          cache: npm
+          workspaces: |
+            app/ext/jonggrang-native
+            bridge
+          cache-directories: app/target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Install nsh
+        uses: native-shell/setup-nsh@v1.0.0
+        with:
+          version: ${{ env.NSH_VERSION }}
+          components: linux-linker
+
+      - name: Read app version
+        id: meta
+        run: echo "version=$(jq -r .version app/nsh.json)" >> "$GITHUB_OUTPUT"
+
+      - name: Test the bridge
+        working-directory: bridge
+        run: cargo test --locked
+
+      - name: Check and test the app
+        working-directory: app
+        # The TSX tests are headless; xvfb-run is only a safety net in case a
+        # test ever needs a GTK display.
+        run: |
+          nsh check
+          GDK_BACKEND=x11 xvfb-run -a nsh test
+
+      # `nsh package --format appimage` needs appimagetool, which setup-nsh
+      # does not install: nsh looks for it on PATH or in NSH_APPIMAGETOOL.
+      # Pinned to the 1.9.1 release asset and checked against its sha256 (the
+      # asset was re-uploaded once, on 2025-12-04; if upstream replaces it
+      # again the check fails loudly rather than running an unknown binary).
+      # APPIMAGE_EXTRACT_AND_RUN=1 lets it (and the AppImage runtime it
+      # embeds) run without FUSE; libfuse2t64 above is the fallback.
+      - name: Install appimagetool
+        env:
+          APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+        run: |
+          TOOL="$RUNNER_TEMP/appimagetool-x86_64.AppImage"
+          curl -fsSL --retry 5 -o "$TOOL" "$APPIMAGETOOL_URL"
+          echo "$APPIMAGETOOL_SHA256  $TOOL" | sha256sum -c -
+          chmod +x "$TOOL"
+          echo "NSH_APPIMAGETOOL=$TOOL" >> "$GITHUB_ENV"
+          echo "APPIMAGE_EXTRACT_AND_RUN=1" >> "$GITHUB_ENV"
+          APPIMAGE_EXTRACT_AND_RUN=1 "$TOOL" --version
+
+      - name: Package (.tar.gz, .deb, .AppImage)
+        working-directory: app
+        run: |
+          # Each run writes .nsh/out/Jonggrang/ and .nsh/out/Jonggrang.tar.gz,
+          # plus the requested format (jonggrang_<version>_amd64.deb, …).
+          nsh package --target linux --format deb --build ${{ github.run_number }}
+          # The AppImage uses the app icon (`icon` in app/nsh.json) and the
+          # appimagetool installed above.
+          nsh package --target linux --format appimage --build ${{ github.run_number }}
+          ls -la .nsh/out
+
+      - name: Upload Linux bundles
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: jonggrang-${{ steps.meta.outputs.version }}-linux
+          path: |
+            app/.nsh/out/*.tar.gz
+            app/.nsh/out/*.deb
+            app/.nsh/out/*.AppImage
+          if-no-files-found: error
+
+  macos:
+    name: macos
+    # Apple silicon runner; the app is built universal (arm64 + x86_64).
+    runs-on: macos-latest
+    # The universal package builds two LTO release runners (arm64, x86_64).
+    timeout-minutes: 120
+    env:
+      # Secrets cannot be tested in `if:` directly, so expose whether they exist.
+      HAS_SIGNING: ${{ secrets.APPLE_CERTIFICATE != '' }}
+      # Notarize only on tag pushes and manual runs (as the old Tauri workflow did).
+      NOTARIZE: ${{ secrets.APPLE_CERTIFICATE != '' && (startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch') }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      # Two tracked paths that differ only in case (or TS modules such as
+      # Kanban.tsx vs kanban.ts) break the build on macOS' case-insensitive
+      # filesystem; fail fast, before any build.
+      - name: Check path casing
+        run: scripts/check-path-casing.sh
 
       - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.rust-targets }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
 
+      # nsh builds the app's crates in its own generated workspace
+      # (app/.nsh/rust, written during the build) with the target dir
+      # app/target (describe/, debug/ and the release runner/). That dir is
+      # cached as-is through cache-directories; the workspaces only give the
+      # cache key (their Cargo.lock/Cargo.toml) and cache bridge/target.
+      # Only main saves the cache (it is several GB); PRs restore main's.
       - name: Cache cargo build artifacts
-        uses: Swatinem/rust-cache@v2.7.5
+        uses: Swatinem/rust-cache@v2.9.3
         with:
-          workspaces: src-tauri
+          workspaces: |
+            app/ext/jonggrang-native
+            bridge
+          cache-directories: app/target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Install frontend dependencies
-        run: npm ci
+      - name: Install nsh
+        uses: native-shell/setup-nsh@v1.0.0
+        with:
+          version: ${{ env.NSH_VERSION }}
+          components: macos-linker
 
-      - name: Run Rust tests
-        working-directory: src-tauri
-        run: cargo test
+      - name: Read app version
+        id: meta
+        run: echo "version=$(jq -r .version app/nsh.json)" >> "$GITHUB_OUTPUT"
 
       - name: Import Apple signing certificate
-        if: matrix.platform == 'macos-latest'
-        uses: apple-actions/import-codesign-certs@v2
+        if: env.HAS_SIGNING == 'true'
+        uses: apple-actions/import-codesign-certs@v7.2.0
         with:
           p12-file-base64: ${{ secrets.APPLE_CERTIFICATE }}
           p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
 
-      - name: Build release bundles
-        uses: tauri-apps/tauri-action@v0.5.20
+      - name: Package the .app (universal)
+        working-directory: app
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          if [ "$HAS_SIGNING" = "true" ]; then
+            nsh package --target macos --arch universal \
+              --build ${{ github.run_number }} --sign "$APPLE_SIGNING_IDENTITY"
+          else
+            echo "::warning::No Apple signing secrets: building an UNSIGNED app"
+            nsh package --target macos --arch universal --build ${{ github.run_number }}
+          fi
+          APP="$(find .nsh/out -maxdepth 2 -name '*.app' -type d | head -n 1)"
+          test -n "$APP" || { echo "::error::no .app in app/.nsh/out"; exit 1; }
+          echo "APP=$PWD/$APP" >> "$GITHUB_ENV"
+          echo "APP_NAME=$(basename "$APP" .app)" >> "$GITHUB_ENV"
+
+      - name: Notarize and staple the .app
+        if: env.NOTARIZE == 'true'
+        env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        with:
-          tagName: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || '' }}
-          releaseName: ${{ startsWith(github.ref, 'refs/tags/v') && format('Jonggrang Tunnel {0}', github.ref_name) || '' }}
-          releaseBody: 'Automated macOS (universal .dmg/.app) and Linux (.deb/.AppImage) bundles built by CI.'
-          releaseDraft: false
-          prerelease: false
-          args: ${{ matrix.args }}
+        run: |
+          # notarytool takes a zip of the .app; the stapled .app is what we ship.
+          ditto -c -k --keepParent "$APP" "$RUNNER_TEMP/notarize.zip"
+          xcrun notarytool submit "$RUNNER_TEMP/notarize.zip" \
+            --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+            --wait
+          xcrun stapler staple "$APP"
+          spctl --assess --type execute -v "$APP"
 
-      - name: Upload bundles as artifacts
-        uses: actions/upload-artifact@v4.4.3
+      # Only the .dmg ships on macOS (the notarization zip above is temporary).
+      - name: Make the .dmg
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          mkdir -p dist
+          BASE="dist/${APP_NAME}-${VERSION}-macos-universal"
+          # A drag-to-install dmg: the .app beside a link to /Applications.
+          STAGE="$RUNNER_TEMP/dmg"
+          mkdir -p "$STAGE"
+          cp -R "$APP" "$STAGE/"
+          ln -s /Applications "$STAGE/Applications"
+          hdiutil create -volname "$APP_NAME" -srcfolder "$STAGE" -ov -format UDZO "$BASE.dmg"
+          echo "DMG=$BASE.dmg" >> "$GITHUB_ENV"
+
+      - name: Sign the .dmg
+        if: env.HAS_SIGNING == 'true'
+        env:
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: codesign --force --timestamp --sign "$APPLE_SIGNING_IDENTITY" "$DMG"
+
+      - name: Notarize and staple the .dmg
+        if: env.NOTARIZE == 'true'
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          xcrun notarytool submit "$DMG" \
+            --apple-id "$APPLE_ID" --password "$APPLE_PASSWORD" --team-id "$APPLE_TEAM_ID" \
+            --wait
+          xcrun stapler staple "$DMG"
+          spctl --assess --type open --context context:primary-signature -v "$DMG"
+
+      - name: Upload macOS bundles
+        uses: actions/upload-artifact@v7.0.2
         with:
-          name: bundles-${{ matrix.platform }}
-          path: |
-            src-tauri/target/**/release/bundle/dmg/*.dmg
-            src-tauri/target/**/release/bundle/macos/*.app
-            src-tauri/target/release/bundle/deb/*.deb
-            src-tauri/target/release/bundle/appimage/*.AppImage
-          if-no-files-found: warn
+          name: jonggrang-${{ steps.meta.outputs.version }}-macos
+          path: dist/*.dmg
+          if-no-files-found: error
+
+  release:
+    name: release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, macos]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7.0.1
+
+      # The tag must name the version the bundles were built with: v<version>
+      # from app/nsh.json (e.g. v0.3.0). Fail before publishing anything.
+      - name: Check the tag matches the app version
+        id: meta
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          VERSION="$(jq -r .version app/nsh.json)"
+          if [ "$TAG" != "v$VERSION" ]; then
+            echo "::error::tag $TAG does not match app/nsh.json version $VERSION (expected v$VERSION)"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Download all bundles
+        uses: actions/download-artifact@v8.0.2
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Create the GitHub release
+        uses: softprops/action-gh-release@v3.1.1
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: Jonggrang Desktop v${{ steps.meta.outputs.version }}
+          body: 'macOS (universal, signed and notarized .dmg) and Linux (.deb, .AppImage, .tar.gz)'
+          draft: false
+          prerelease: false
+          # Every pattern must match: both jobs always produce all four.
+          fail_on_unmatched_files: true
+          files: |
+            dist/*.dmg
+            dist/*.deb
+            dist/*.AppImage
+            dist/*.tar.gz

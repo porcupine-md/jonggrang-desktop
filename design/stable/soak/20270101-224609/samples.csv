@@ -1,0 +1,7 @@
+t_s,rss_kb,op_rss_kb,ops,calls_per_sec,lag_max_ms,lag_p95_ms,conn,store.recent,store.listeners,store.watched,store.paneText,store.paneTextChars,store.pending,store.panes,store.projectTeams,store.taskLedger,model.rawOutput,model.transcripts,model.hostTx,model.hostTxItems,model.scrollback,model.scrollbackChars,model.lastOutput,model.needsInput,model.firstSeen,model.questionSeen,model.quietTimers,model.answeredBox,model.stops,model.txWatchers,model.sbWatchers,model.actCursor,model.prevViews
+0,342332,38032,1,,,,,,,,,,,,,,,,,,,,,,,,,,,,,,
+60,342404,38036,1,1.32,7,0,online,200,3,0,0,0,0,74,13,0,2,0,0,0,0,0,2,0,0,0,0,2,0,0,0,0,3
+120,342408,38040,1,1.02,1,0,online,200,3,0,0,0,0,74,13,0,2,0,0,0,0,0,2,0,0,0,0,2,0,0,0,0,3
+180,346752,38080,1,1.02,3,0,online,200,3,0,0,0,0,74,13,0,2,0,0,0,0,0,2,0,0,0,0,2,0,0,0,0,3
+240,346752,38072,1,1.03,0,0,online,200,3,0,0,0,0,74,13,0,2,0,0,0,0,0,2,0,0,0,0,2,0,0,0,0,3
+300,351256,38120,1,0.97,6,0,online,200,3,0,0,0,0,74,13,0,2,0,0,0,0,0,2,0,0,0,0,2,0,0,0,0,3

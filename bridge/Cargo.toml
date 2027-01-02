@@ -1,0 +1,30 @@
+[package]
+name = "jg-bridge"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "UI-friendly async bridge over jonggrang-sdk for the native jonggrang desktop app (no UI code)"
+publish = false
+
+# Its own workspace root: the bridge is built on its own, not as part of
+# src-tauri or any parent workspace.
+[workspace]
+
+[lib]
+name = "jg_bridge"
+path = "src/lib.rs"
+
+[dependencies]
+# The jonggrang client SDK, pinned to a public git rev (the v0.54.0 tag); it is
+# not on crates.io yet. Bump `rev` here and in spikes/mobile-sdk together.
+# For SDK development against a local checkout, see bridge/README.md
+# ("Local SDK override"). Default features: iroh with tls-auto, the desktop
+# extras and mdns.
+jonggrang-sdk = { git = "https://github.com/porcupine-md/jonggrang", rev = "feaa00c6fe870f4584ba3a13b2bce225dc63322c" }
+tokio = { version = "1", features = ["rt", "sync", "time", "macros", "process", "io-util"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "sync", "time", "macros", "signal", "test-util"] }
+tempfile = "3"

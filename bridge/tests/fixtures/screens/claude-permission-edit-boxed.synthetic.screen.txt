@@ -1,0 +1,15 @@
+● Update(src/session/store.ts)
+
+╭──────────────────────────────────────────────────────────────────╮
+│ Edit file                                                        │
+│ ╭──────────────────────────────────────────────────────────────╮ │
+│ │ src/session/store.ts                                         │ │
+│ │                                                              │ │
+│ │   9 + const token = persisted<string | null>("token", null); │ │
+│ │  10 - let token: string | null = null;                       │ │
+│ ╰──────────────────────────────────────────────────────────────╯ │
+│ Do you want to make this edit to store.ts?                       │
+│ ❯ 1. Yes                                                         │
+│   2. Yes, allow all edits during this session (shift+tab)        │
+│   3. No, and tell Claude what to do differently (esc)            │
+╰──────────────────────────────────────────────────────────────────╯

@@ -1,0 +1,13 @@
+● I'll claim the next task.
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Tool use
+
+   jonggrang - task_done(id: "v5-fix-agent") (MCP)
+   Finish a task: runs its gate command.
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for jonggrang - task_done commands in /home/user/code/app
+   3. No, and tell Claude what to do differently (esc)
+

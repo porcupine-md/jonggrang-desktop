@@ -1,0 +1,19 @@
+❯ When done, also add a short usage section to README.md
+
+  Calling jonggrang 2 times…
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────
+ Tool use
+ jonggrang — Task Current Tool: (MCP)
+
+ About the jonggrang — Task Current Tool:
+ │ Show the task you are working on now (claimed, running or waiting), with its leased paths and
+ gate.
+
+ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for jonggrang — Task Current commands in
+   /tmp/claude-1001/s/500491228003/scratc…
+   3. No
+
+ Esc to cancel · Tab to amend · ctrl+x r to report unwanted prompt

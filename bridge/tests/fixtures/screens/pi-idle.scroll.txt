@@ -1,0 +1,32 @@
+ `jonggrang events --since N`, `jonggrang report` (session report). More: `jonggrang skill cli`; block messages: `jonggrang skill hooks`.
+ Took 0.0s
+ I will claim the next task and check the inbox.
+ $ jonggrang skill --list && echo "---INBOX---"
+ ... (2 earlier lines, ctrl+o to expand)
+ jonggrang skill hooks      every hook policy and the exact block messages
+ jonggrang skill cli        jonggrang CLI commands useful to agents
+ jonggrang skill lead       the lead role: planning tasks, handling board updates
+ jonggrang skill memory     project memory: reading, writing, good learnings
+ ---INBOX---
+ Took 0.0s
+ I only listed skills. The inbox command did not run.
+ codemode
+ const inbox = await tools.jg_link_inbox({});
+ const task = await tools.jg_task_next({});
+ text(inbox);
+ text(task);
+ ✓ jg_link_inbox {} 47ms
+ ✓ jg_task_next {} 105ms
+ ==> text 1/2 <==
+ {
+   "batch": null,
+   "remaining": 0
+ }
+ ... (2 more lines, ctrl+o to expand)
+ Took 0.3s
+ No task is ready. I will stop per the skill instructions.
+ No task is ready, and the inbox is empty. Stopping until the board prompts me.
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+~/llm-research (main)
+↑6.0k ↓225 R51k CH99.0% $0.039 (sub) 3.1%/500k (auto)                                                                                                                (xai) grok-4.7 • medium

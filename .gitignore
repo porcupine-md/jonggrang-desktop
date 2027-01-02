@@ -1,13 +1,23 @@
-# Dependencies
-node_modules/
+# OS / editor
+.DS_Store
 
-# Build output
+# Rust build output (bridge/, spikes/*, app/ext/*, app/ itself)
+target/
+
+# NSH generated files: types, runner sources, build output (.nsh/out)
+.nsh/
+
+# Node tooling, if any ever appears
+node_modules/
 dist/
 
-# Compiled frontend (tsc emits alongside the .ts sources in src/)
-src/*.js
+# Python helpers (local tooling)
+__pycache__/
+*.pyc
 
-# Rust / Tauri build artifacts
-target/
-src-tauri/target/
-.DS_Store
+# jonggrang runtime state: ignore everything except committed project memory
+/.jonggrang/*
+!/.jonggrang/memory/
+
+# Local cargo overrides (e.g. [patch] jonggrang-sdk to a local checkout; bridge/README.md)
+.cargo/config.toml

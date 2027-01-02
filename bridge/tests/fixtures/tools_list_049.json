@@ -1,0 +1,1867 @@
+{
+ "tools": [
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "required": [],
+    "type": "object"
+   },
+   "name": "projects_list"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name or root path (a directory).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "project"
+    ],
+    "type": "object"
+   },
+   "name": "project_open"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "url": {
+      "description": "https://\u2026, ssh://\u2026, git@host:owner/repo or owner/repo (GitHub).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "url"
+    ],
+    "type": "object"
+   },
+   "name": "project_clone"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "description": "Folder name (one path component).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "project_new"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "team_up"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "team_down"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "required": [],
+    "type": "object"
+   },
+   "name": "session_list"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "target": {
+      "description": "The session to move to (`default` is the shared one).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "target"
+    ],
+    "type": "object"
+   },
+   "name": "session_move"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "description": "Session name: ASCII letters, numbers, '.', '_' and '-'.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "session_create"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "name": {
+      "description": "Its new name.",
+      "type": "string"
+     },
+     "session": {
+      "description": "The session to rename.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "session",
+     "name"
+    ],
+    "type": "object"
+   },
+   "name": "session_rename"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "delete": {
+      "description": "Also delete the named session after it stopped (never `default`). Default false.",
+      "type": "boolean"
+     },
+     "session": {
+      "description": "The session to kill (`default` is the shared one).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "session"
+    ],
+    "type": "object"
+   },
+   "name": "session_kill"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "team_status"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "status": {
+      "description": "Only this status: queued, claimed, running, waiting, review, blocked, approval or done.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "task_list"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "description": "Task id.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "type": "object"
+   },
+   "name": "task_get"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "accept": {
+      "description": "Gate command run by task_done.",
+      "type": "string"
+     },
+     "agent": {
+      "description": "Reserve it for this agent.",
+      "type": "string"
+     },
+     "deps": {
+      "description": "Task ids that must be done first.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "goal": {
+      "description": "What done looks like.",
+      "type": "string"
+     },
+     "id": {
+      "description": "Short kebab-case id, e.g. \"sidebar-menu\".",
+      "type": "string"
+     },
+     "paths": {
+      "description": "Globs the task leases.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "profile": {
+      "description": "Harness profile.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "reviews": {
+      "description": "Review lanes it needs (default: the configured ones).",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "role": {
+      "description": "worker (default), reviewer or lead.",
+      "type": "string"
+     },
+     "title": {
+      "description": "One line.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "title"
+    ],
+    "type": "object"
+   },
+   "name": "task_add"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "reason": {
+      "description": "Why (the agent is told).",
+      "type": "string"
+     },
+     "replaced_by": {
+      "description": "The task that replaces it, if any.",
+      "type": "string"
+     },
+     "task": {
+      "description": "Task id.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "task",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "task_cancel"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "effort": {
+      "description": "Effort.",
+      "type": "string"
+     },
+     "harness": {
+      "description": "Agent harness, e.g. claude, pi, codex.",
+      "type": "string"
+     },
+     "model": {
+      "description": "Model.",
+      "type": "string"
+     },
+     "name": {
+      "description": "Display name.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "role": {
+      "description": "worker (default) or reviewer.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "agent_add"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Agent name or id.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "agent"
+    ],
+    "type": "object"
+   },
+   "name": "agent_stop"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Agent name or id.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "agent"
+    ],
+    "type": "object"
+   },
+   "name": "agent_restart"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "agent": {
+      "description": "Agent name or id.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "text": {
+      "description": "The prompt.",
+      "type": "string"
+     },
+     "wait": {
+      "description": "Seconds to wait for a starting agent. Default 20.",
+      "type": "integer"
+     }
+    },
+    "required": [
+     "agent",
+     "text"
+    ],
+    "type": "object"
+   },
+   "name": "agent_prompt"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "review_list"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "note": {
+      "description": "Optional note.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "task": {
+      "description": "Task id.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "task"
+    ],
+    "type": "object"
+   },
+   "name": "review_approve"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "reason": {
+      "description": "What to fix.",
+      "type": "string"
+     },
+     "task": {
+      "description": "Task id.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "task",
+     "reason"
+    ],
+    "type": "object"
+   },
+   "name": "review_reject"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "required": [],
+    "type": "object"
+   },
+   "name": "host_info"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "task": {
+      "description": "Task id.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "task"
+    ],
+    "type": "object"
+   },
+   "name": "task_retry"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "dry_run": {
+      "description": "Show the commits and files only, change nothing.",
+      "type": "boolean"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "task": {
+      "description": "Id of the done task.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "task"
+    ],
+    "type": "object"
+   },
+   "name": "task_revert"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "dry_run": {
+      "description": "Show what would be imported, add nothing.",
+      "type": "boolean"
+     },
+     "plan": {
+      "description": "Plan file, relative to the project root or an absolute path inside it.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "plan"
+    ],
+    "type": "object"
+   },
+   "name": "task_import"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "description": "Most nodes. Default 10.",
+      "type": "integer"
+     },
+     "path": {
+      "description": "Only nodes about this path or glob.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "query": {
+      "description": "Words to search for.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "memory_search"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "id": {
+      "description": "Node id.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "id"
+    ],
+    "type": "object"
+   },
+   "name": "memory_get"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "global": {
+      "description": "The global config instead of the project's.",
+      "type": "boolean"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "team_get"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "global": {
+      "description": "The global config instead of the project's.",
+      "type": "boolean"
+     },
+     "layout": {
+      "description": "Team tab layout.",
+      "enum": [
+       "rows",
+       "columns",
+       "grid",
+       "main-top",
+       "main-left"
+      ],
+      "type": "string"
+     },
+     "lead": {
+      "description": "KIND[:MODEL][@EFFORT], e.g. claude:opus@max.",
+      "type": "string"
+     },
+     "max_agents": {
+      "description": "The most agents a team may have, the lead included.",
+      "type": "integer"
+     },
+     "profile": {
+      "description": "NAME=KIND[:MODEL][@EFFORT] each (NAME=none removes it).",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "reviewer": {
+      "description": "KIND[:MODEL][@EFFORT] or none.",
+      "type": "string"
+     },
+     "worker": {
+      "description": "Starter workers, KIND[:MODEL][@EFFORT] each; replaces the file's workers.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "workers": {
+      "description": "How many starter workers.",
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "team_set"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "board": {
+      "description": "Where the board goes.",
+      "enum": [
+       "right",
+       "bottom",
+       "none"
+      ],
+      "type": "string"
+     },
+     "preset": {
+      "description": "The layout.",
+      "enum": [
+       "rows",
+       "columns",
+       "grid",
+       "main-top",
+       "main-left"
+      ],
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "save": {
+      "description": "Also write it to jonggrang.yaml.",
+      "type": "boolean"
+     },
+     "tab": {
+      "description": "A team tab.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "tab",
+     "preset"
+    ],
+    "type": "object"
+   },
+   "name": "layout"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "board_hide"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "board_show"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "action": {
+      "description": "Default status.",
+      "enum": [
+       "on",
+       "off",
+       "status"
+      ],
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "compact"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "action": {
+      "description": "Default list.",
+      "enum": [
+       "list",
+       "show",
+       "create",
+       "close"
+      ],
+      "type": "string"
+     },
+     "name": {
+      "description": "The branch or its slug (show, close), or the new branch (create).",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "push": {
+      "description": "close: push the branch to origin first (true) or drop its changes (false).",
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "branch"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "all": {
+      "description": "The whole event log.",
+      "type": "boolean"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "since": {
+      "description": "Start: an event seq, an RFC 3339 time or a duration back (90m, 2h, 1d). Default: the last `jonggrang up`.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "report"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "required": [],
+    "type": "object"
+   },
+   "name": "workspace_list"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "workspace": {
+      "description": "Workspace id or label (see workspace_list). Optional when only one is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "workspace"
+    ],
+    "type": "object"
+   },
+   "name": "workspace_focus"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "workspace": {
+      "description": "Workspace id or label (see workspace_list). Optional when only one is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "workspace"
+    ],
+    "type": "object"
+   },
+   "name": "workspace_close"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "workspace": {
+      "description": "Workspace id or label (see workspace_list). Optional when only one is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "tab_list"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "cwd": {
+      "description": "Working directory of its shell.",
+      "type": "string"
+     },
+     "focus": {
+      "description": "Focus the new tab. Default false.",
+      "type": "boolean"
+     },
+     "label": {
+      "description": "Tab label.",
+      "type": "string"
+     },
+     "workspace": {
+      "description": "Workspace id or label (see workspace_list). Optional when only one is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "tab_create"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "tab": {
+      "description": "Tab id or label (see tab_list).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "tab"
+    ],
+    "type": "object"
+   },
+   "name": "tab_close"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "tab": {
+      "description": "Tab id or label (see tab_list).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "tab"
+    ],
+    "type": "object"
+   },
+   "name": "tab_focus"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "label": {
+      "description": "The new label.",
+      "type": "string"
+     },
+     "tab": {
+      "description": "Tab id or label (see tab_list).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "tab",
+     "label"
+    ],
+    "type": "object"
+   },
+   "name": "tab_rename"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "position": {
+      "description": "Its new place, 1 = first (tab_list order).",
+      "type": "integer"
+     },
+     "tab": {
+      "description": "Tab id or label (see tab_list).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "tab",
+     "position"
+    ],
+    "type": "object"
+   },
+   "name": "tab_move"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "tab": {
+      "description": "Tab id or label (see tab_list).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "tab"
+    ],
+    "type": "object"
+   },
+   "name": "layout_get"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "delta": {
+      "description": "Add this to the pane's share (negative shrinks it), e.g. 0.1. Not with ratio.",
+      "type": "number"
+     },
+     "pane": {
+      "description": "Pane id (see pane_list).",
+      "type": "string"
+     },
+     "ratio": {
+      "description": "The pane's new share of its split, 0.1 to 0.9.",
+      "type": "number"
+     }
+    },
+    "required": [
+     "pane"
+    ],
+    "type": "object"
+   },
+   "name": "split_resize"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "workspace": {
+      "description": "Workspace id or label (see workspace_list). Optional when only one is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "pane_list"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "ansi": {
+      "description": "Keep ANSI escapes (colours, attributes) instead of plain text. Default false.",
+      "type": "boolean"
+     },
+     "lines": {
+      "description": "Last N lines (after skipping offset). Default 200, at most 2000.",
+      "type": "integer"
+     },
+     "offset": {
+      "description": "Skip this many of the newest lines first, to page back: offset 0 lines 200, then offset 200 lines 200, \u2026 offset + lines is at most 2000; fewer lines than asked means the top of the history. Default 0. Not with screen.",
+      "type": "integer"
+     },
+     "pane": {
+      "description": "Pane id (see pane_list).",
+      "type": "string"
+     },
+     "screen": {
+      "description": "Only the visible screen. Default false.",
+      "type": "boolean"
+     }
+    },
+    "required": [
+     "pane"
+    ],
+    "type": "object"
+   },
+   "name": "pane_read"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "enter": {
+      "description": "Press Enter after the text. Default true.",
+      "type": "boolean"
+     },
+     "pane": {
+      "description": "Pane id (see pane_list).",
+      "type": "string"
+     },
+     "text": {
+      "description": "Text to type.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "pane",
+     "text"
+    ],
+    "type": "object"
+   },
+   "name": "pane_send"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "keys": {
+      "description": "Keys in order, e.g. [\"ctrl+c\"].",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "pane": {
+      "description": "Pane id (see pane_list).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "pane",
+     "keys"
+    ],
+    "type": "object"
+   },
+   "name": "pane_keys"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "cwd": {
+      "description": "Working directory of the new shell.",
+      "type": "string"
+     },
+     "direction": {
+      "description": "Default right.",
+      "enum": [
+       "right",
+       "down"
+      ],
+      "type": "string"
+     },
+     "pane": {
+      "description": "Pane id (see pane_list).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "pane"
+    ],
+    "type": "object"
+   },
+   "name": "pane_split"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "pane": {
+      "description": "Pane id (see pane_list).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "pane"
+    ],
+    "type": "object"
+   },
+   "name": "pane_close"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "pane": {
+      "description": "Pane id (see pane_list).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "pane"
+    ],
+    "type": "object"
+   },
+   "name": "pane_focus"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "mode": {
+      "description": "Default toggle.",
+      "enum": [
+       "toggle",
+       "on",
+       "off"
+      ],
+      "type": "string"
+     },
+     "pane": {
+      "description": "Pane id (see pane_list).",
+      "type": "string"
+     }
+    },
+    "required": [
+     "pane"
+    ],
+    "type": "object"
+   },
+   "name": "pane_zoom"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "board": {
+      "description": "Where the board goes.",
+      "enum": [
+       "right",
+       "bottom",
+       "none"
+      ],
+      "type": "string"
+     },
+     "preset": {
+      "description": "Omit to print the tab's current preset.",
+      "enum": [
+       "rows",
+       "columns",
+       "grid",
+       "main-top",
+       "main-left"
+      ],
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "tab": {
+      "description": "A team tab, `apply` or `reset`.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "tab"
+    ],
+    "type": "object"
+   },
+   "name": "layout_apply"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "body": {
+      "description": "Body text.",
+      "type": "string"
+     },
+     "title": {
+      "description": "Title.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "title"
+    ],
+    "type": "object"
+   },
+   "name": "notify"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "n": {
+      "description": "How many toasts. Default 50, at most 500.",
+      "type": "integer"
+     },
+     "unseen_only": {
+      "description": "Only unseen toasts. Default false.",
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "notifications"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "all": {
+      "description": "Every unseen pane in scope and every toast. Default false.",
+      "type": "boolean"
+     },
+     "notifications": {
+      "description": "Every toast in scope up to now. Default false.",
+      "type": "boolean"
+     },
+     "pane": {
+      "description": "One pane (see pane_list).",
+      "type": "string"
+     },
+     "workspace": {
+      "description": "Every unseen pane of this workspace (id or label).",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "mark_seen"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "cursor": {
+      "description": "The cursor the previous call returned.",
+      "type": "string"
+     },
+     "kinds": {
+      "description": "Only these kinds or kind prefixes, e.g. [\"pane.agent_status_changed\", \"task\"].",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "output": {
+      "description": "With pane: wait until the pane's recent output matches this regular expression (pane.output_matched).",
+      "type": "string"
+     },
+     "pane": {
+      "description": "Only events of this pane.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Only events of this project (name or root path).",
+      "type": "string"
+     },
+     "projects": {
+      "description": "Only events of these projects (names or root paths); with project, of any of them.",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "timeout": {
+      "description": "Seconds to wait for an event. Default 30, at most 60; 0 returns at once.",
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "events_wait"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "kinds": {
+      "description": "Only these kinds or kind prefixes, e.g. [\"task\", \"ci\"].",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "n": {
+      "description": "How many events. Default 50, at most 500.",
+      "type": "integer"
+     },
+     "project": {
+      "description": "Only events of this project (name or root path).",
+      "type": "string"
+     },
+     "projects": {
+      "description": "Only events of these projects (names or root paths).",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "events_history"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "max_bytes": {
+      "description": "Read at most this much of the log's end. Default 65536, at most 524288.",
+      "type": "integer"
+     },
+     "project": {
+      "description": "Project name or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "task": {
+      "description": "Task id.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "task"
+    ],
+    "type": "object"
+   },
+   "name": "gate_log"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "max_bytes": {
+      "description": "Cut the diff here. Default 65536, at most 524288.",
+      "type": "integer"
+     },
+     "project": {
+      "description": "Project name or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "task": {
+      "description": "Task id: its changeset instead of the working tree.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "diff"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "max_bytes": {
+      "description": "Read at most this much. Default 65536, at most 524288.",
+      "type": "integer"
+     },
+     "path": {
+      "description": "File path relative to the project root.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "path"
+    ],
+    "type": "object"
+   },
+   "name": "files_read"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "depth": {
+      "description": "Levels to walk. Default 1, at most 8.",
+      "type": "integer"
+     },
+     "include_hidden": {
+      "description": "Include dot files and folders (never .git).",
+      "type": "boolean"
+     },
+     "limit": {
+      "description": "Entries per page. Default 500, at most 2000.",
+      "type": "integer"
+     },
+     "offset": {
+      "description": "Skip this many entries (the previous page's next_offset).",
+      "type": "integer"
+     },
+     "path": {
+      "description": "Folder relative to the project root. Default: the root.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "files_list"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "fixed": {
+      "description": "pattern is a literal string.",
+      "type": "boolean"
+     },
+     "ignore_case": {
+      "description": "Case-insensitive.",
+      "type": "boolean"
+     },
+     "max": {
+      "description": "Most matches returned. Default 100, at most 1000.",
+      "type": "integer"
+     },
+     "path": {
+      "description": "Folder or file to search, relative to the project root. Default: the root.",
+      "type": "string"
+     },
+     "pattern": {
+      "description": "Extended regular expression (or a fixed string with fixed).",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "pattern"
+    ],
+    "type": "object"
+   },
+   "name": "grep"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "git_status"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "n": {
+      "description": "Commits per page. Default 30, at most 500.",
+      "type": "integer"
+     },
+     "offset": {
+      "description": "Skip this many commits (the previous page's next_offset).",
+      "type": "integer"
+     },
+     "path": {
+      "description": "Only commits touching this path.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "git_log"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "remotes": {
+      "description": "Include remote-tracking branches.",
+      "type": "boolean"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "git_branches"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "against": {
+      "description": "head (default): working tree vs HEAD; staged: index vs HEAD; unstaged: working tree vs index.",
+      "enum": [
+       "head",
+       "staged",
+       "unstaged"
+      ],
+      "type": "string"
+     },
+     "max_bytes": {
+      "description": "Hunk text per page. Default 65536, at most 1048576. A file bigger than that alone is cut (truncated: true).",
+      "type": "integer"
+     },
+     "max_files": {
+      "description": "Most files per page. Default 100, at most 500.",
+      "type": "integer"
+     },
+     "offset": {
+      "description": "First file (the previous page's next_offset).",
+      "type": "integer"
+     },
+     "path": {
+      "description": "Only this folder or file.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "git_diff"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "paths": {
+      "description": "Paths relative to the project root (a folder means everything in it).",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "project": {
+      "description": "Project name or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "paths"
+    ],
+    "type": "object"
+   },
+   "name": "git_stage"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "paths": {
+      "description": "Paths relative to the project root (a folder means everything in it).",
+      "items": {
+       "type": "string"
+      },
+      "type": "array"
+     },
+     "project": {
+      "description": "Project name or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "paths"
+    ],
+    "type": "object"
+   },
+   "name": "git_unstage"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "message": {
+      "description": "The commit message.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "message"
+    ],
+    "type": "object"
+   },
+   "name": "git_commit"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "branch": {
+      "description": "Branch name.",
+      "type": "string"
+     },
+     "create": {
+      "description": "Create the branch.",
+      "type": "boolean"
+     },
+     "project": {
+      "description": "Project name or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "branch"
+    ],
+    "type": "object"
+   },
+   "name": "git_branch_switch"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Also add this project's message counts and the peer's shared agents (project name or root path).",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "peer_list"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "limit": {
+      "description": "Most events to return (default 50, at most 500).",
+      "type": "integer"
+     },
+     "offset": {
+      "description": "Skip this many of the newest events first (default 0), to page back.",
+      "type": "integer"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "peer_log"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "link_list"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "message": {
+      "description": "The message.",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     },
+     "to": {
+      "description": "name@peer or name@peer/project.",
+      "type": "string"
+     }
+    },
+    "required": [
+     "to",
+     "message"
+    ],
+    "type": "object"
+   },
+   "name": "link_send"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "peer_status"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "required": [],
+    "type": "object"
+   },
+   "name": "tunnel_status"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "required": [],
+    "type": "object"
+   },
+   "name": "tunnel_devices"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {},
+    "required": [],
+    "type": "object"
+   },
+   "name": "autostart_status"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "gates_only": {
+      "description": "Only the gate dirs; skip the target dir walk (fast).",
+      "type": "boolean"
+     },
+     "older_than": {
+      "description": "Build units unused this long count: a number with s, m, h, d or w (default 3d).",
+      "type": "string"
+     },
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "disk_status"
+  },
+  {
+   "inputSchema": {
+    "additionalProperties": false,
+    "properties": {
+     "project": {
+      "description": "Project name (as projects_list shows it) or root path. Optional when only one project is in scope.",
+      "type": "string"
+     }
+    },
+    "required": [],
+    "type": "object"
+   },
+   "name": "settings_get"
+  }
+ ]
+}

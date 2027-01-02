@@ -1,177 +1,168 @@
-# Jonggrang Tunnel Desktop
+# Jonggrang (native client)
 
-A small **Tauri v2** desktop app (macOS + Linux) that gives you a GUI for SSH
-local-port forwarding into a **jonggrang** server. Instead of memorising
-`ssh -L` invocations, you point the app at a server, pick your containers, and it
-spawns and supervises the tunnels for you — surfacing live per-forward status and
-clickable local URLs.
+A native client for [jonggrang](https://github.com/porcupine-md/jonggrang) teams, built with
+[NSH](https://nsh.dev). It targets macOS, Linux, iOS and Android.
 
-The app does **not** ship its own SSH implementation. It shells out to your
-system `ssh`, so it reuses your existing keys, `ssh-agent`, and `known_hosts`,
-and never reads private-key contents into memory.
+- **Desktop** (window width of 1024pt or more) is a real native desktop app, in the spirit of Rex
+  for Mac and the herdr desktop app. It has a toolbar and menu bar, a sidebar with Inbox and
+  Machines > Projects > Agents, each agent's live pane in native tabs and splits, an inspector for
+  task, leases and memory, and full Board, Files and Memory views. Everything works with the mouse;
+  Cmd/Ctrl+K and the platform shortcuts speed it up, and candi's ctrl+b keys are an optional
+  layer. The candi terminal UI is never rendered; only a pane's own content goes into a
+  `Terminal` widget.
+- **Mobile** works as a remote control for your agents, in the style of Rex and herdr mobile. It
+  opens on an inbox of agents, sorted so the ones that need you come first. You work in one pane
+  at a time, full screen, and the board, files and machines are in bottom tabs.
 
----
+The client talks to a host running `jonggrang tunnel up`, over iroh (QUIC p2p) or the lite
+transport. It does not use ssh port forwarding.
 
-## How it works
+## Status
 
-```
-Dashboard webview (src/)  ──invoke──▶  Tauri commands (commands.rs)
-                                              │
-                                              ▼
-                                    TunnelManager (tunnel.rs)
-                                              │  spawns one child per forward
-                                              ▼
-                            system `ssh -L <local>:localhost:<remote> user@host`
-```
+This is early work. What exists today:
 
-- The dashboard webview drives everything through Tauri commands
-  (`start_tunnel` / `stop_tunnel` / `tunnel_status` / `list_forwards`).
-- `TunnelManager` spawns one `ssh -L` child **per forward**, infers connection
-  state (ssh `-v` stderr parsing + active loopback port probe), and guarantees
-  teardown on stop and on app exit.
-- A `tunnel-status` event is emitted on every state change, so the UI never polls.
+- `app/`: the NSH app shell (mixed TSX + Rust), with a responsive layout and theme tokens. It does
+  not connect to a host yet.
+- `bridge/`: `jg-bridge`, a Rust crate over `jonggrang-sdk`. It handles pairing, a reconnecting
+  connection, typed snapshot calls and actions, and an event subscription. It is tested with a mock
+  transport, and you can try it against a real host with the `probe` example.
+- `spikes/mobile-sdk/`: a spike that shows `jonggrang-sdk` builds for iOS and Android.
+- `docs/design/`: the UI spec. Mockups go in `design/` (Pencil files).
 
----
+The SDK and operator API do not yet offer everything a fully native UI needs (for example, a live
+output stream per pane, or layout geometry). [`bridge/API_GAPS.txt`](bridge/API_GAPS.txt) lists
+these gaps.
 
-## Usage
+## Requirements
 
-### First-launch setup
+- The **nsh CLI** (v0.12.0, pinned to match the `nsh-*` crates in `app/ext/`):
+  `curl -fsSL https://nsh.dev/install.sh | sh`. Use the installer rather than `cargo install
+  nsh-cli`, because the crate ships the CLI without the runtimes.
+- **Rust**, stable, through rustup. iOS and Android builds also need their rustup targets; see
+  [docs/spikes/mobile-sdk.md](docs/spikes/mobile-sdk.md).
+- **Linux**: glibc 2.39 or newer, **GTK 4.14 or newer**, and `libgtk-4-dev` and `clang` to build.
+- **macOS / iOS**: Xcode. **Android**: the NDK (r28c was used in the spike).
+- **The bridge**: `bridge/Cargo.toml` takes `jonggrang-sdk` from a pinned public git rev, because
+  the SDK is not on crates.io yet (see `bridge/README.md` for a local SDK override).
 
-On first launch the dashboard shows a setup form. Provide:
+## Repo layout
 
-- **Server** — `user@host` (e.g. `deploy@my-jonggrang-box`).
-- **SSH key path** *(optional)* — leave blank to use the default resolution
-  order (see below). Only the **path** is used; the key is never read by the app.
-- **Project id** *(optional)* — used to resolve a per-project key.
-- **Forwards** — a comma-separated `-c <container>:<remotePort>` list, e.g.
-  `-c api:8080,db:5432`.
-
-Your config is saved to `localStorage`, so later launches skip straight to the
-live status view.
-
-### Forwards and ports
-
-- The **dashboard** forward is always created and keeps the canonical local port
-  **7777** — open it at **http://localhost:7777** (bumps to the next free port
-  only if 7777 is already taken).
-- Each `-c` forward gets its own auto-allocated local port starting from `7778`,
-  with collision avoidance. The UI shows the resulting `http://localhost:<port>`
-  for each forward, with **Open** and **Copy** actions.
-
-> Start/Stop are **global** (all forwards together). Per-forward cards currently
-> expose Open/Copy only.
-
-### SSH key resolution
-
-When no key path is given, keys are resolved with this precedence (modeling
-jonggrang's `sandbox.js`):
-
-1. `~/.jonggrang/web/ssh/<projectId>.key`
-2. `~/.jonggrang/web/ssh/global.key`
-3. `~/.ssh/id_rsa`
-
-If a key has loose permissions you'll see an error like *"bad owner or
-permissions"* — fix it with `chmod 600 <key>`.
-
----
-
-## Download a pre-built binary
-
-CI builds macOS and Linux bundles on every push. You don't need a local Rust /
-WebKit toolchain just to run the app.
-
-### From a tagged Release (recommended)
-
-Tagged versions (`v*`) attach their bundles to a GitHub Release:
-
-1. Go to **[Releases](https://github.com/porcupine-md/jonggrang-desktop/releases)**.
-2. Download the asset for your platform:
-   - **macOS** — `.dmg` (or `.app`)
-   - **Linux** — `.AppImage` (portable) or `.deb` (Debian/Ubuntu)
-
-### From a CI run (any branch / PR)
-
-Every workflow run uploads the bundles as artifacts, even without a release tag:
-
-1. Open the **[Actions](https://github.com/porcupine-md/jonggrang-desktop/actions)**
-   tab and click the latest **build** run.
-2. Scroll to **Artifacts** and download:
-   - `bundles-macos-latest` → `.dmg` / `.app`
-   - `bundles-ubuntu-latest` → `.deb` / `.AppImage`
-
-> Artifacts are zipped by GitHub and expire after the repo's retention window.
-> The bundles are currently **unsigned** (no Apple notarization), so macOS may
-> require a right-click → Open / Gatekeeper override on first launch.
-
----
-
-## Build locally
-
-### Prerequisites
-
-- **Node** (used for the TypeScript frontend tooling) and **npm**.
-- **Rust** stable + Cargo.
-- **System `ssh`** on your `PATH` (OpenSSH).
-- **Tauri CLI** — ships as the `@tauri-apps/cli` dev dependency (run via
-  `npm run tauri`), or install the Rust CLI globally with
-  `cargo install tauri-cli` to get `cargo tauri`.
-
-### Linux build dependencies (manual, one-time)
-
-Tauri/wry link against the WebKit/GTK stack, which is **not** installed by
-default. Install it before building or `cargo build` / `tauri build` will fail:
-
-```bash
-sudo apt-get update
-sudo apt-get install -y \
-  libwebkit2gtk-4.1-dev \
-  libsoup-3.0-dev \
-  build-essential \
-  librsvg2-dev
+```text
+app/          NSH app: App.tsx (entry), App.test.tsx, theme.json, nsh.json,
+              ext/jonggrang-native/ (the app's Rust crate, an nshm)
+bridge/       jg-bridge crate over jonggrang-sdk (no UI code); API_GAPS.txt
+spikes/       throwaway spikes (mobile-sdk: the SDK on iOS/Android)
+docs/         nsh-notes.md (NSH toolchain notes), design/ (UI spec), spikes/ (spike reports)
+design/       Pencil mockups (.pen; open them only through the Pencil tools)
 ```
 
-### Run / build
+## Build, run, test
 
-```bash
-npm install        # frontend + Tauri CLI deps
+### App (`app/`)
 
-npm run dev        # tauri dev — typechecks, serves src/, builds the Rust backend
-npm run build      # tsc && tauri build — Linux .deb/.AppImage bundles
-
-cd src-tauri && cargo test    # run the Rust unit tests
+```sh
+cd app
+nsh test                     # cargo test of ext/ crates + headless TSX tests (App.test.tsx)
+nsh check                    # cargo check + TypeScript type check
+nsh run                      # dev window with hot reload; --target ios|android|macos|linux|web
+nsh package --target linux   # or macos, ios, android
 ```
 
-> **macOS bundles cannot be built on Linux.** Tauri needs the Apple SDK +
-> codesign tooling that only exists on a macOS host, so there is no Linux→macOS
-> cross-compile path. Use the CI workflow (which runs a `macos-latest` runner) to
-> produce macOS binaries — see *Download a pre-built binary* above.
+The first `nsh test` or `nsh check` takes about 3 minutes, and `app/target/` grows to several GB.
+Warm runs are quick. On a machine without a display, run `GDK_BACKEND=x11 xvfb-run -a nsh run`.
+[docs/nsh-notes.md](docs/nsh-notes.md) has more detail.
 
-Built bundles land in `src-tauri/target/release/bundle/`.
+### Mobile (top-level `Makefile`)
 
----
-
-## Key decisions
-
-- **Shell out to system `ssh -L`**, not a native Rust SSH library — reuses your
-  keys / agent / `known_hosts` and keeps private keys out of app memory.
-- **Key precedence** `~/.jonggrang/web/ssh/<id>.key` → `global.key` →
-  `~/.ssh/id_rsa`; an explicit key path overrides it.
-- **Port strategy**: dashboard pinned to local `7777`; other forwards
-  auto-allocate from `7778` with collision avoidance.
-- **CI-only macOS builds**: a `macos-latest` + `ubuntu-latest` Actions matrix is
-  the canonical source of both platform binaries (no cross-compile).
-- **Secret safety**: only the key *path* is ever passed to ssh; contents are
-  never read.
-
-See **[AGENTS.md](./AGENTS.md)** for the full architecture, conventions, and
-gotchas.
-
----
-
-## Project layout
-
+```sh
+make doctor          # OK / MISSING per tool the iOS and Android builds need, with install hints
+make setup-android   # rustup add the Android targets (setup-ios: the iOS ones)
+make android         # nsh package --target android in app/ (debug-signed .apk)
+make ios             # nsh package --target ios-simulator (IOS_TARGET=ios for devices; macOS only)
+make run-android     # or run-ios: nsh run with hot reload on a device / emulator / simulator
 ```
-src/           TypeScript webview frontend (static, no bundler)
-src-tauri/     Rust backend — tunnel.rs (pure logic + lifecycle), commands.rs (bridge)
-.github/workflows/build.yml   mac + linux release build matrix
+
+Android needs `ANDROID_HOME` set to an Android SDK with platform-tools, build-tools and the NDK
+under `$ANDROID_HOME/ndk/`. iOS needs macOS with Xcode; on Linux, `make doctor` skips the iOS
+checks. Pass extra nsh flags with `NSH_FLAGS=...`, for example `make android NSH_FLAGS=--abi=x86_64`.
+`make help` lists every target. Packages go to `app/.nsh/out/`.
+
+### Bridge (`bridge/`)
+
+```sh
+cd bridge
+cargo test                   # unit + integration tests against MockTransport
+cargo run --example probe -- machines
 ```
+
+## CI / releases
+
+[`.github/workflows/build.yml`](.github/workflows/build.yml) runs on pushes to `main`, on pull
+requests, on `v*` tags and by hand (workflow_dispatch).
+It has two build jobs:
+
+- **linux** (ubuntu-24.04): `cargo test --locked` in `bridge/`, `nsh check && nsh test` in `app/`,
+  then `nsh package --target linux` as `.tar.gz`, `.deb` and `.AppImage` (the AppImage needs
+  `icon` in `app/nsh.json`; it is skipped with a warning until the app has one).
+- **macos**: a universal (Apple silicon + Intel) `.app`, shipped as a `.dmg`. It is
+  **signed** with the Developer ID certificate whenever the secrets are present. On `v*` tags and
+  manual runs it is also **notarized** and stapled (the `.app` and the `.dmg`). Fork PRs, which have
+  no secrets, build unsigned.
+
+Both jobs upload their bundles as workflow artifacts. iOS and Android are not built in CI yet.
+
+The macOS job uses these repository secrets:
+
+| Secret | What it is |
+|---|---|
+| `APPLE_CERTIFICATE` | the Developer ID Application certificate, a `.p12` encoded as base64 |
+| `APPLE_CERTIFICATE_PASSWORD` | the `.p12` password |
+| `APPLE_SIGNING_IDENTITY` | `Developer ID Application: <name> (<team id>)` |
+| `APPLE_ID` | the Apple ID used to notarize |
+| `APPLE_PASSWORD` | an app-specific password for that Apple ID (appleid.apple.com) |
+| `APPLE_TEAM_ID` | the Apple developer team ID |
+
+To cut a release, bump `version` in `app/nsh.json`, commit, then push a tag:
+
+```sh
+git tag v0.3.0 && git push origin v0.3.0
+```
+
+The `release` job then creates the GitHub release with the `.dmg`, `.deb`, `.AppImage` and
+`.tar.gz`; it fails when the tag is not `v` + the `app/nsh.json` version. The build number is the
+workflow run number.
+
+## Pairing with a host
+
+On the host (the machine that runs the jonggrang team):
+
+```sh
+jonggrang tunnel up          # start the tunnel daemon (--service to install it as a user service)
+jonggrang tunnel pair        # prints a ticket, a one-time code (valid 10 min) and a QR code
+                             # (--mode read-only|control|full, default control; --lite for lite devices)
+```
+
+On the client, use the ticket and code. The app has no pairing screen yet, so for now pair through
+the bridge's probe example:
+
+```sh
+cd bridge
+cargo run --example probe -- pair <ticket> <code> [label]
+cargo run --example probe -- pair-uri 'jonggrang://pair?…' [label]
+cargo run --example probe -- <machine> [project]       # snapshot, then stream events
+```
+
+After you run `tunnel pair`, approve the device on the host when it asks. The probe uses
+jonggrang's own tunnel dir, so it acts as the same device as `jonggrang tunnel join`. Set
+`JG_BRIDGE_DIR=<dir>` to keep a separate device. In the app, phones will pair by scanning the QR
+code, which holds a `jonggrang://pair` URI.
+
+## Docs
+
+- [docs/design/README.md](docs/design/README.md): UI spec (principles, breakpoints, desktop and mobile)
+- [docs/design/tokens.md](docs/design/tokens.md): colours, type, spacing, status glyphs
+- [docs/design/screens.md](docs/design/screens.md): the API call or event behind each widget
+- [docs/nsh-notes.md](docs/nsh-notes.md): NSH install, commands, styling, testing, gotchas
+- [docs/spikes/mobile-sdk.md](docs/spikes/mobile-sdk.md): building jonggrang-sdk for iOS and Android
+- [bridge/API_GAPS.txt](bridge/API_GAPS.txt): what the SDK and operator API are missing for a native UI
+- [AGENTS.md](AGENTS.md): conventions for agents working in this repo
