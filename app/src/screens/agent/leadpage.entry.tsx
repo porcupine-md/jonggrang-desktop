@@ -61,6 +61,16 @@ const hooks: Record<string, () => void> = {
     const n = backend.transcripts.lead?.length ?? 0;
     backend.appendTranscript("lead", { id: `m${n}`, kind: "assistant", text: `note-${String(n).padStart(3, "0")}` });
   },
+  // send-scroll: the lead is busy (Enter queues: "sends when free"), or waits on a permission card.
+  "hook-busy": () => backend.setAgentState("lead", "working"),
+  "hook-idle": () => backend.setAgentState("lead", "idle"),
+  "hook-pending": () => backend.setAgentState("lead", "needs_input", { text: "Bash: cargo test", answer_keys: ["1", "2", "3"], kind: "permission", tool: "Bash" } as never),
+  "hook-deliver": () => backend.deliverNext("lead"),
+  // The agent answers (a long reply: the content grows by more than a screen at once).
+  "hook-reply": () => {
+    const n = backend.transcripts.lead?.length ?? 0;
+    backend.appendTranscript("lead", { id: `r${n}`, kind: "assistant", text: `reply-${n}\n\n${"A longer paragraph of the reply.\n\n".repeat(12)}` });
+  },
   // The lead's pane is not listed (gone from pane_list, or in another candi session).
   "hook-no-pane": () => {
     backend.data.panes = backend.data.panes.filter((p) => p.agent?.name !== "lead");

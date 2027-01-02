@@ -1807,9 +1807,16 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
   /** Pane reads kept while a host transcript has no events yet, by agent id: stopped at the first. */
   const txPaneUntilItems = new Map<string, () => void>();
 
+  /** Agents whose host transcript was reset: refetched from the start, the old items shown until
+   * the whole new transcript is in (clearing them blanked the Conversation for a frame and it
+   * jumped to the top: send-scroll-jump). */
+  const txRefetch = new Set<string>();
   function resetTx(id: string): void {
     const cur = hostTx()[id];
-    if (cur) hostTx.set({ ...hostTx(), [id]: { ...cur, items: [], cursor: null } });
+    if (cur) {
+      txRefetch.add(id);
+      hostTx.set({ ...hostTx(), [id]: { ...cur, cursor: null } });
+    }
   }
 
   /** Fetches `id`'s transcript from its cursor until the host has no more. */
@@ -1820,14 +1827,25 @@ export function createAgentModel(host: ModelHost, options: AgentModelOptions = {
       return;
     }
     txFetching.add(id);
+    /** A refetch after a reset: the pages so far (set once the host has no more). */
+    let fresh: { items: TranscriptItem[]; cursor: string | null } | null = txRefetch.delete(id) ? { items: [], cursor: null } : null;
     try {
       for (let page = 0; page < 50; page++) {
         const cur = hostTx()[id] ?? { items: [], cursor: null, supported: true };
-        const r = await host.agentTranscript(id, cur.cursor);
-        const base = r.reset ? [] : cur.items;
+        const from = fresh ? fresh.items : cur.items;
+        const r = await host.agentTranscript(id, fresh ? fresh.cursor : cur.cursor);
+        // Reset while this page was on its way: the refetch that follows (txAgain) replaces it.
+        if (!fresh && txRefetch.has(id)) break;
+        const base = r.reset ? [] : from;
         let items = transcriptItemsOf(r.events ?? [], [...base]);
         if (items.length > MAX_ITEMS) items = items.slice(items.length - MAX_ITEMS);
-        hostTx.set({ ...hostTx(), [id]: { items, cursor: r.cursor || cur.cursor, supported: r.supported !== false } });
+        const cursor = r.cursor || (fresh ? fresh.cursor : cur.cursor);
+        if (fresh && r.more && r.supported !== false && page < 49) {
+          fresh = { items, cursor };
+          continue;
+        }
+        fresh = null;
+        hostTx.set({ ...hostTx(), [id]: { items, cursor, supported: r.supported !== false } });
         if (items.length > 0) {
           const stop = txPaneUntilItems.get(id);
           txPaneUntilItems.delete(id);

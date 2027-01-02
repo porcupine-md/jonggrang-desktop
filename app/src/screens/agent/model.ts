@@ -711,3 +711,33 @@ export const STICK_SLACK = 24;
 export function atScrollEnd(e: { offset: { y: number }; contentSize: { height: number }; size: { height: number } }): boolean {
   return e.offset.y + e.size.height >= e.contentSize.height - STICK_SLACK;
 }
+
+/**
+ * The user scrolled up, away from the end: the offset went up while the content did not shrink
+ * (content that grows keeps the offset; content that shrinks clamps it: neither is the user).
+ */
+export function leftEnd(prev: { y: number; h: number }, now: { y: number; h: number }): boolean {
+  return now.y < prev.y - 1 && now.h >= prev.h - 1;
+}
+
+const rowSigs = new WeakMap<object, string>();
+/** A transcript item's content, as a string (cached per item object). */
+function rowSig(item: object): string {
+  let sig = rowSigs.get(item);
+  if (sig === undefined) {
+    sig = JSON.stringify(item);
+    rowSigs.set(item, sig);
+  }
+  return sig;
+}
+
+/**
+ * The Conversation's row key: position, kind and content. Rows are kept across updates that
+ * rebuild the items (a send, a state change, a host refetch, a re-parsed scrollback tail): only a
+ * row whose content changed is made again, never every row (the list went blank for a frame and
+ * the view jumped to the top: send-scroll-jump).
+ */
+export function rowKey(s: Shown, i: number): string {
+  const expanded = s.kind === "tool" ? (s.expanded ? "+" : "-") : "";
+  return `${i}|${s.kind}${expanded}|${rowSig(s.item)}`;
+}

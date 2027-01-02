@@ -429,6 +429,25 @@ test("0.50: the transcript comes from agent_transcript and follows agent.transcr
   store.stop();
 });
 
+test("send-scroll-jump: a host transcript reset keeps the old items shown until the refetch is in", async () => {
+  const { store, mock } = await v50();
+  const stop = store.watchTranscript("worker-3");
+  await until(() => store.transcript("worker-3").length === 3);
+  // What the Conversation shows each time the model asks the host for the transcript again.
+  const lengths: number[] = [];
+  const fetchTx = mock.agentTranscript.bind(mock);
+  mock.agentTranscript = ((...a: Parameters<typeof fetchTx>) => (lengths.push(store.transcript("worker-3").length), fetchTx(...a))) as typeof fetchTx;
+  mock.transcripts["worker-3"].push({ id: "e5", kind: "assistant", text: "after the reset" });
+  const list = mock.transcripts["worker-3"];
+  mock.emit({ type: "agent_transcript", agent: "a4", project: mock.data.board.project ?? null, harness: "claude", cursor: String(list.length), from: "0", reset: true } as never);
+  await until(() => store.transcript("worker-3").length === 4);
+  expect(lengths.includes(0)).toBe(false);
+  expect((store.transcript("worker-3")[3] as { text: string }).text).toBe("after the reset");
+  expect(lengths.length).toBeGreaterThan(0);
+  stop();
+  store.stop();
+});
+
 test("0.50: the queue chip is the host's queue: edit = cancel + queue, Send now = send_now, remove = cancel", async () => {
   const { store, mock } = await v50();
   expect(await store.prompt("worker-3", "also add tests")).toBe("queued");

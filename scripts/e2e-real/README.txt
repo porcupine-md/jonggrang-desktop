@@ -6,6 +6,11 @@ Real-host end-to-end run of the desktop app
 
 The first form runs the 15 flows below. The second is the robustness run (see "Robust mode").
 
+Either form also takes --driver PY: that python script runs in place of e2e.py, with the same JSON
+argument (it may import e2e.py's Run for flow 1), e.g. design/stable/send-scroll/sendscroll.py.
+E2E_WORKERS sets `up --workers` (default claude:haiku, e.g. "claude:haiku,pi"); E2E_STORAGE is a
+storage.json to start the app with (e.g. '{"jonggrang.scrollTrace":"1"}').
+
 One run at a time (lock)
 ------------------------
 Never run two of these at once, on this host, in either mode. Every run backs up and restores

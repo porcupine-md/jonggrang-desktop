@@ -23,10 +23,13 @@
 #   --minutes N  soak length (default 60)
 #   --idle       soak with no prompts and skip the recovery checks (an idle control run)
 #   --wait       if another run holds the lock, wait for it instead of exiting with code 3
+#   --driver PY  run this python driver in place of e2e.py (same JSON argument; it may import
+#                e2e.py's Run for flow 1), e.g. design/stable/send-scroll/sendscroll.py
 # Env: E2E_BASE (where the throwaway project goes, default $TMPDIR or /tmp),
 #      E2E_APP_DIR (the app to run, default <repo>/app, or the frozen copy), E2E_OUT (output
 #      folder), E2E_FROZEN_DIR (where the frozen copy lives, default ~/.cache/jg-e2e/frozen),
-#      E2E_LOCK (the lock file), ROBUST_RSS_FAIL_PCT_H / ROBUST_RSS_WARN_PCT_H / ROBUST_RECOVERY_S / ROBUST_SLEEP_S.
+#      E2E_LOCK (the lock file), E2E_WORKERS (up --workers, default claude:haiku),
+#      E2E_STORAGE (a storage.json to start the app with, e.g. '{"jonggrang.scrollTrace":"1"}'), ROBUST_RSS_FAIL_PCT_H / ROBUST_RSS_WARN_PCT_H / ROBUST_RECOVERY_S / ROBUST_SLEEP_S.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -41,6 +44,8 @@ MINUTES=60
 IDLE=0
 FROZEN=0
 WAIT=0
+DRIVER=""
+WORKERS="${E2E_WORKERS:-claude:haiku}"
 ARGS_GIVEN="$*"
 
 while [ $# -gt 0 ]; do
@@ -53,7 +58,8 @@ while [ $# -gt 0 ]; do
       case "$MINUTES" in ''|*[!0-9]*) echo "--minutes needs a whole number" >&2; exit 2 ;; esac ;;
     --idle) IDLE=1 ;;
     --wait) WAIT=1 ;;
-    -h|--help) sed -n '2,29p' "$0"; exit 0 ;;
+    --driver) DRIVER="$(cd "$(dirname "$2")" && pwd)/$(basename "$2")"; shift ;;
+    -h|--help) sed -n '2,33p' "$0"; exit 0 ;;
     *) echo "unknown argument: $1" >&2; exit 2 ;;
   esac
   shift
@@ -233,6 +239,7 @@ mkdir -p "$WORK/data/dev.jonggrang.app"
 # --robust: the app prints a [jg-diag] line a minute (app/src/store/diag.ts) when this Storage key
 # is set before launch.
 [ "$ROBUST" = 1 ] && echo '{"jonggrang.diag":"60"}' >"$WORK/data/dev.jonggrang.app/storage.json"
+[ -n "${E2E_STORAGE:-}" ] && printf '%s\n' "$E2E_STORAGE" >"$WORK/data/dev.jonggrang.app/storage.json"
 
 # ---- the throwaway project ------------------------------------------------------------------
 
@@ -253,9 +260,9 @@ git -C "$PROJ" init -q
 git -C "$PROJ" add README.md .claude/settings.json
 git -C "$PROJ" -c user.name=jg-e2e -c user.email=jg-e2e@localhost commit -qm "e2e: init"
 
-say "starting the team (haiku lead + worker, --ask)"
+say "starting the team (haiku lead + workers $WORKERS, --ask)"
 TEAM_UP=1
-if ! jonggrang up --root "$PROJ" -s "$NAME" --lead claude:haiku --workers claude:haiku --ask \
+if ! jonggrang up --root "$PROJ" -s "$NAME" --lead claude:haiku --workers "$WORKERS" --ask \
     --no-files --no-git --no-interactive >"$WORK/up.log" 2>&1 9>&-; then
   say "jonggrang up failed:"; tail -20 "$WORK/up.log"; exit 1
 fi
@@ -314,7 +321,7 @@ else
   APPV="$APP_FROM ($APP_DIR)"
 fi
 ARGS="$(python3 -I - "$NAME" "$PROJ" "$OUT" "$DNUM" "$WORK" "$RELAUNCH" "$STAMP" "$HOSTV" "$APPV" "$ONLY" "$MINUTES" "$IDLE" <<'PY'
-import json, sys
+import json, os, sys
 name, proj, out, dnum, work, relaunch, stamp, hostv, appv, only, minutes, idle = sys.argv[1:13]
 print(json.dumps({
     "name": name, "session": name, "project": proj, "out": out, "display": f":{dnum}",
@@ -323,13 +330,16 @@ print(json.dumps({
     "only": [1] + [int(x) for x in only.split(",") if x.strip()] if only else [],
     "meta": {"stamp": stamp, "table": [
         ("Host", hostv), ("App", appv), ("Project", f"`{name}` (throwaway, {proj})"),
-        ("Team", "lead claude:haiku, worker-1 claude:haiku (`up --ask`), reviewer registered with no pane"),
+        ("Team", f"lead claude:haiku, workers {os.environ.get('E2E_WORKERS', 'claude:haiku')} (`up --ask`), reviewer registered with no pane"),
         ("Screen", f"Xvfb :{dnum} 1440x900, app window 1280x800"),
     ]},
 }))
 PY
 )"
-if [ "$ROBUST" = 1 ]; then
+if [ -n "$DRIVER" ]; then
+  say "driver $DRIVER"
+  python3 -I "$DRIVER" "$ARGS" 9>&-
+elif [ "$ROBUST" = 1 ]; then
   say "robust run: ${MINUTES}-minute soak$([ "$IDLE" = 1 ] && echo ' (idle, no recovery checks)')"
   python3 -I "$HERE/robust.py" "$ARGS" 9>&-
 else

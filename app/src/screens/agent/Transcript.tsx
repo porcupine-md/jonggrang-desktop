@@ -7,13 +7,15 @@
 // toggle their output tail on click, coloured +/−, Claude Code's "Called …"
 // rows as one compact card, raw blocks capped at RAW_CAP lines. TranscriptItemView is reused by the
 // task drawer's Conversation tab.
-import { effect, Scroll, type ScrollRef, Text, View } from "nsh";
+import { computed, effect, Scroll, type ScrollEvent, type ScrollRef, signal, Storage, Text, untracked, View, type ViewRef } from "nsh";
 import { Button as BaseButton } from "nsh/base";
 import type { TranscriptItem } from "../../store";
 import { Icon, Label, Spinner } from "../../ui";
 import {
   type Density,
   atScrollEnd,
+  leftEnd,
+  rowKey,
   isExpanded,
   onlyRaw,
   RAW_CAP,
@@ -263,53 +265,130 @@ export interface TranscriptListProps {
 
 /**
  * The whole Conversation: bottom-anchored. It scrolls to the end once when it first has items
- * (and again when the agent changes), then follows new items only while the user is at the
- * bottom: reading older output is never pulled down, and opening an agent does not jump twice.
+ * (and again when the agent changes), then follows the content's end only while the user is at
+ * the bottom: reading older output is never pulled down, and opening an agent does not jump twice.
+ *
+ * send-scroll-jump: rows are kept by a content key (rowKey), so an update (a send, a state change,
+ * a refetch that rebuilds the items) never re-makes the rows above it; only the user scrolling up
+ * leaves the end (content that grows or is clamped does not); scrolled up, new items show a
+ * "new messages ↓" chip. Following the end: every change of the shown rows reveals the end marker
+ * in the same turn (`reveal` applies once this turn's changes are laid out, so the frame that
+ * shows a new row is already at the end; scrollToEnd from onLayout came one frame late: the real
+ * host showed a frame 70–630 pt above the end on each send and reply); onLayout of the content
+ * still follows as a backstop (text that wraps anew, an image that loads), and so does onLayout of
+ * the viewport (a queued chip or a growing composer shrinks it).
  */
+/** Storage key: "1" logs every Conversation scroll event as a `[jg-scroll]` console line (offset,
+ * content and viewport height; a real-host run sets it before launch to record each frame). */
+export const SCROLL_TRACE_KEY = "jonggrang.scrollTrace";
+let traceOn = false;
+let traceRead = false;
+const tracing = () => {
+  if (!traceRead) {
+    traceRead = true;
+    void Promise.resolve(Storage.getItem(SCROLL_TRACE_KEY)).then((v) => (traceOn = v === "1"), () => undefined);
+  }
+  return traceOn;
+};
+
 export function TranscriptList(props: TranscriptListProps) {
   let scroll: ScrollRef | undefined;
-  /** The viewport's bottom is at the content's end (within STICK_SLACK). */
+  let endMark: ViewRef | undefined;
+  /** The user is at the content's end (within STICK_SLACK): the view follows the end. */
   let atEnd = true;
+  /** The last scroll event's offset and content height (to tell the user's scrolls from clamps). */
+  let lastY = 0;
+  let lastH = 0;
   /** It has scrolled to the end for this agent already. */
   let placed = false;
   let placedFor: string | undefined;
-  const shown = () => shownItems(props.items, props.density ?? "normal");
+  /** Items arrived while the user was scrolled up. */
+  const unseen = signal(false);
+  /** The row count last seen (the chip shows for new rows, not for a row that changed). */
+  let seen = 0;
+  const shown = computed(() => shownItems(props.items, props.density ?? "normal"));
+  const toEnd = () => scroll?.scrollToEnd({ animated: false });
   effect(() => {
-    const n = shown().length;
+    const rows = shown();
+    const n = rows.length;
     const agent = props.agent;
-    if (agent !== placedFor) {
-      placedFor = agent;
-      placed = false;
-      atEnd = true;
-    }
-    if (n === 0) return;
-    if (placed && !atEnd) return;
-    placed = true;
-    queueMicrotask(() => scroll?.scrollToEnd({ animated: false }));
+    untracked(() => {
+      if (agent !== placedFor) {
+        placedFor = agent;
+        placed = false;
+        atEnd = true;
+        unseen.set(false);
+      }
+      if (n === 0) return;
+      if (placed && !atEnd) {
+        if (n > seen) unseen.set(true);
+        seen = n;
+        return;
+      }
+      seen = n;
+      if (placed) return endMark?.reveal({ vertical: "end", animated: false });
+      placed = true;
+      toEnd();
+      queueMicrotask(toEnd);
+    });
   });
+  const onScroll = (e: ScrollEvent) => {
+    const y = e.offset.y;
+    const h = e.contentSize.height;
+    if (tracing()) console.log(`[jg-scroll] ${Date.now()} ${props.agent ?? "-"} y=${y.toFixed(1)} h=${h.toFixed(1)} vh=${e.size.height.toFixed(1)} n=${shown().length}`);
+    if (atScrollEnd(e)) {
+      atEnd = true;
+      if (unseen()) unseen.set(false);
+    } else if (leftEnd({ y: lastY, h: lastH }, { y, h })) atEnd = false;
+    lastY = y;
+    lastH = h;
+  };
   return (
-    <Scroll
-      testID={props.testID ?? "conversation"}
-      ref={(r) => (scroll = r)}
-      onScroll={(e) => (atEnd = atScrollEnd(e))}
-      scrollEventThrottle={100}
-      class="flex-1"
-      contentClass="justify-end gap-3 px-6 py-4">
-      <If when={onlyRaw(props.items)}>
-        <View testID="live-terminal-notice" class="flex-row items-center gap-2 rounded-md border border-hairline bg-surface px-3 py-2">
-          <Icon name="square-terminal" size={14} tone="blue" />
-          <Label size="sm" tone="muted" class="flex-1">Live terminal: this agent's output has no structured transcript.</Label>
-          <If when={props.onOpenTerminal}>
-            <BaseButton testID="live-terminal-link" accessibilityLabel="Open the Terminal tab" onPress={() => props.onOpenTerminal?.()} class="rounded-[4px] px-1 hover:bg-raised">
-              <Text class="text-[12px] leading-[16px] text-tone-blue">Open Terminal ↗</Text>
-            </BaseButton>
+    <View class="flex-1">
+      <Scroll
+        testID={props.testID ?? "conversation"}
+        ref={(r) => (scroll = r)}
+        onScroll={onScroll}
+        onLayout={() => placed && atEnd && toEnd()}
+        scrollEventThrottle={50}
+        class="flex-1"
+        contentClass="justify-end px-6 pt-4">
+        <View class="gap-3" onLayout={() => placed && atEnd && toEnd()}>
+          <If when={onlyRaw(props.items)}>
+            <View testID="live-terminal-notice" class="flex-row items-center gap-2 rounded-md border border-hairline bg-surface px-3 py-2">
+              <Icon name="square-terminal" size={14} tone="blue" />
+              <Label size="sm" tone="muted" class="flex-1">Live terminal: this agent's output has no structured transcript.</Label>
+              <If when={props.onOpenTerminal}>
+                <BaseButton testID="live-terminal-link" accessibilityLabel="Open the Terminal tab" onPress={() => props.onOpenTerminal?.()} class="rounded-[4px] px-1 hover:bg-raised">
+                  <Text class="text-[12px] leading-[16px] text-tone-blue">Open Terminal ↗</Text>
+                </BaseButton>
+              </If>
+            </View>
           </If>
+          <If when={props.items.length === 0}>
+            <Label testID="conversation-empty" size="sm" tone="faint" class="self-center">{props.emptyText ?? "Nothing in this agent's scrollback yet."}</Label>
+          </If>
+          <Each of={shown()} key={rowKey}>{(s) => <TranscriptItemView item={s()} agent={props.agent} onDiff={props.onDiff} />}</Each>
+        </View>
+        <View class="h-4" />
+        {/* The content's very end (after the bottom padding): the follow reveals it. */}
+        <View testID="conversation-end" ref={(r) => (endMark = r)} class="h-px -mt-px" />
+      </Scroll>
+      <If when={unseen()}>
+        <View class="absolute bottom-3 left-0 right-0 items-center">
+          <BaseButton
+            testID="conversation-new"
+            accessibilityLabel="New messages: scroll to the end"
+            onPress={() => {
+              atEnd = true;
+              unseen.set(false);
+              toEnd();
+            }}
+            class="flex-row items-center gap-1 rounded-full border border-hairline bg-raised px-3 h-7 hover:bg-surface">
+            <Text class="text-[12.5px] leading-[16px] text-strong">New messages ↓</Text>
+          </BaseButton>
         </View>
       </If>
-      <If when={props.items.length === 0}>
-        <Label testID="conversation-empty" size="sm" tone="faint" class="self-center">{props.emptyText ?? "Nothing in this agent's scrollback yet."}</Label>
-      </If>
-      <Each of={shown()}>{(s) => <TranscriptItemView item={s()} agent={props.agent} onDiff={props.onDiff} />}</Each>
-    </Scroll>
+    </View>
   );
 }
