@@ -27,7 +27,7 @@ import {
   type ToolKind,
 } from "./model";
 import { hasMarkdown } from "./markdown";
-import { Markdown } from "./Markdown";
+import { Markdown } from "./MarkdownView";
 
 export { Markdown };
 

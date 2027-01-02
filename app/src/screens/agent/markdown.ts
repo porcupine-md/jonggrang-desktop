@@ -1,4 +1,4 @@
-// Assistant markdown for the Conversation. Drawing is NSH's TextView (Markdown.tsx): CommonMark +
+// Assistant markdown for the Conversation. Drawing is NSH's TextView (MarkdownView.tsx): CommonMark +
 // GFM tables, task lists, strikethrough, quotes, rules, links. This module holds the pure parts:
 // `hasMarkdown` (draw as markdown or as one plain text), `agentMarkdown` (the source as TextView
 // should read it) and `tableMarkdown` (a parsed table back to GFM, for "Copy as markdown").
