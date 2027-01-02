@@ -1927,10 +1927,14 @@ export function createStore(backend: Backend, options: StoreOptions = {}) {
     /** 0.53: raw terminal input to the pane (pane_write); `opts` as paneSend. */
     paneWrite: (p: string, data: string, opts?: { refusalShown?: boolean }) =>
       act(`paneWrite:${p}`, () => backend.paneWrite(p, data), opts?.refusalShown ? isConfirmRefusal : undefined),
-    /** 0.53: sizes a shell this connection opened (pane_resize). Errors stay quiet (the shell keeps
-     * its size): no toast for a resize. */
+    /** 0.53: sizes a shell this connection opened (pane_resize). Never any other pane: candi sizes
+     * agent panes and the user's shells from the tab every attached client shares, and a resize
+     * there makes every harness in the tab repaint (the scroll jump). Errors stay quiet (the shell
+     * keeps its size): no toast for a resize. */
     paneResize: (p: string, cols: number, rows: number): Promise<unknown> =>
-      canAct() ? backend.paneResize(p, cols, rows).catch((e: unknown) => (background(e), undefined)) : Promise.resolve(undefined),
+      canAct() && ownedPanes().includes(p)
+        ? backend.paneResize(p, cols, rows).catch((e: unknown) => (background(e), undefined))
+        : Promise.resolve(undefined),
     /** 0.53: whether typing goes raw through pane_write (paneWrite). */
     canWrite,
     /** 0.53: shells this connection opened; ownsPane(p): typing / resize / close need no confirm. */

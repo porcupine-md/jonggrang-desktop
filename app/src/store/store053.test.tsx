@@ -70,9 +70,31 @@ test("0.53: a shell the app did not open still needs the candi confirm (the refu
   await store.paneWrite(shell.id, "ls\r", { refusalShown: true }).catch((e: unknown) => (err = String(e)));
   expect(err).toContain("confirm_nobody");
   expect(store.lastError()).toBe(null);
-  // pane_resize of a pane it did not open is refused and stays quiet.
+  // pane_resize of a pane it did not open is never even sent (candi shares that tab's size with
+  // the user's TUI: a resize there repaints every harness in it).
   await store.paneResize(shell.id, 80, 24);
+  expect(mock.callsOf("paneResize").length).toBe(0);
   expect(mock.paneSizes[shell.id]).toBe(undefined);
+  store.stop();
+});
+
+/** Operator calls that move candi's tab geometry, focus or navigation (the scroll jump). */
+const GEOMETRY_CALLS = ["paneResize", "paneFocus", "tabFocus", "workspaceFocus", "paneZoom", "splitResize", "layoutApply", "tabMove", "tabCreate", "paneSplit", "paneOpenShell", "paneClose"];
+
+test("connected and watching agent panes, prompting an agent: no call that resizes, focuses or navigates candi", async () => {
+  const mock = MockBackend.v53();
+  const store = await open(mock);
+  const agents = mock.data.panes.filter((p) => p.agent);
+  expect(agents.length).toBeGreaterThan(0);
+  const stops = agents.map((p) => store.watchPane(p.id));
+  store.setVisiblePanes(agents.map((p) => p.id));
+  const a = store.agents()[0];
+  await store.agentPrompt(a.id, "hello");
+  await until(() => mock.callsOf("paneRead").length >= 6);
+  // The agent pane never gets a size, not even one passed straight to the store.
+  await store.paneResize(agents[0].id, 120, 40);
+  for (const m of GEOMETRY_CALLS) expect([m, mock.callsOf(m).length]).toEqual([m, 0]);
+  stops.forEach((s) => s());
   store.stop();
 });
 

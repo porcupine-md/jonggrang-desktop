@@ -1,0 +1,45 @@
+ spaces                  │  ○ team     ● worker-1    +
+                         │┌ ○ lead · claude ───────────────────────────────────────────────────────────────────┐┌ board ───────────────────────────────────────┐
+ ◐ jonggrang:jge2e-270…  ││❯ Plan exactly one task, id hello, for worker-1: create hello.txt containing the    ││  JONGGRANG  jge2e-270102-092011-25298        │
+   master                ││  word hi. paths: hello.txt. accept: test -f hello.txt. Add no other tasks, and     ││ ░░░░░░░░░ 0/1  ◇ 1                           │
+                         ││  never approve or review tasks yourself: the user approves in the app.             ││── TASKS ──────────────────────────────── 1 ──│
+                         ││                                                                                    ││▍◇ hello  Create hello.txt           worker-1 │
+                         ││  Called jonggrang · 1 failed                                                       ││                                              │
+                         ││                                                                                    ││ › hello Create hello.txt containing the wor… │
+                         ││● The agent field takes a harness kind, not an agent name. worker-1 runs as a claude││   ◇ awaiting review (unclaimed)              │
+                         ││  agent, so I'll route the task to claude.                                          ││                                              │
+                         ││                                                                                    ││── AGENTS ─────────────────────────────── 3 ──│
+                         ││  Called jonggrang                                                                  ││ ▸ lead     idle    —     ▰▱▱▱▱▱  24%         │
+                         ││                                                                                    ││ ● reviewer idle    —     —                   │
+                         ││● I added one task, hello, and nothing else. It's queued and will go to a worker.   ││ ● worker-1 working —     ▰▰▱▱▱▱  31%         │
+                         ││                                                                                    ││── LINK ──────────────────────────────────────│
+                         ││  - Goal: create hello.txt containing the word hi.                                  ││ 30s jonggrang → a1  [jonggrang] board update:│
+                         ││  - Paths: hello.txt                                                                ││── RECENT ────────────────────────────────────│
+                         ││  - Gate: test -f hello.txt                                                         ││ 13s operator.call  operator  args={"project"…│
+                         ││  - Deps: none                                                                      ││ 13s operator.call  operator  args={"after":"…│
+                         ││  - Routing: agent: claude, because agent takes a harness kind, not an agent name.  ││ 13s operator.call  operator  args={"project"…│
+                         ││    worker-1 is a claude agent, so it can pick this up, but other claude workers    ││ 13s operator.call  operator  args={"project"…│
+ new                 menu││    could too. If you want worker-1 specifically, I can't pin it that way with this ││ 13s operator.call  operator  args={"pane":"j…│
+─────────────────────────││    tool.                                                                           ││ 13s operator.call  operator  args={"id":"hel…│
+ agents           grouped││                                                                                    ││ 12s agent.state    worker-1  detail={"answer…│
+                         ││  I haven't reviewed or approved anything. Approval is yours in the app.            ││ 12s operator.call  operator  args={"project"…│
+ ○ lead                  ││                                                                                    ││ 12s operator.call  operator  args={"project"…│
+   lead · claude         ││✻ Crunched for 4s · done 9:20 AM                                                    ││ 12s operator.call  operator  args={"lines":4…│
+ ◐ worker-1              ││                                                                                    ││ 12s operator.call  operator  args={"after":"…│
+   worker-1 · claude     ││❯ [Link: 1 message(s) received]                                                     ││  9s operator.call  operator  args={"project"…│
+                         ││                                                                                    ││  8s agent.prompt   worker-1  answer=false  b…│
+                         ││  From "jonggrang":                                                                 ││  8s operator.call  operator  args={"agent":"…│
+                         ││  [jonggrang] board update:                                                         ││  8s operator.call  operator  args={"project"…│
+                         ││  - ◇ hello awaits review (a2, commit 39d9679)                                      ││  5s operator.call  operator  args={"project"…│
+                         ││                                                                                    ││  5s operator.call  operator  args={"after":"…│
+                         ││● The hello task is finished and waiting for review. worker-1 (agent a2) committed  ││  5s operator.call  operator  args={"after":"…│
+                         ││  it as 39d9679. I haven't reviewed it, since you approve in the app.               ││  5s operator.call  operator  args={"after":"…│
+                         ││                                                                                    ││  3s operator.call  operator  args={"after":"…│
+                         ││✻ Sautéed for 1s · done 9:20 AM                                                     ││  1s operator.call  operator  args={"after":"…│
+                         ││       ✘ Auto-update failed: no write permission to npm prefix · Run claude doctor  ││ 09:21:02 delivered queued prompt #1 to worker│
+                         ││────────────────────────────────────────────────────────────────────────────────────││ j/k sel  ⏎ jump  d diff  f files  D diffs    │
+                         ││❯                                                                                   ││ r retry  b block  l links  m mem  a add      │
+                         ││────────────────────────────────────────────────────────────────────────────────────││ x stop  n ren  y lay  h hide  o menu  ? help │
+                         ││  ⏸ manual mode on · ? for shortcuts · ← 1 agent                                    ││ q quit                                       │
+                        «│└────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────┘
+ NORMAL  ctrl+b prefix  ctrl+b ? keys  ctrl+b v split  ctrl+b w workspaces   2 agents · 1 working · 1 idle · 0 blocked │ 2 panes · tab 1/2          candi 0.9.5

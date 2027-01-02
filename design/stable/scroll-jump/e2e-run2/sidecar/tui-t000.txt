@@ -1,0 +1,45 @@
+ spaces                  │  ! team     ! worker-1    +
+                         │┌ ● lead · claude ───────────────────────────────────────────────────────────────────┐┌ board ───────────────────────────────────────┐
+ ● jonggrang:jge2e-270…  ││                                                                                    ││  JONGGRANG  jge2e-270102-092339-18820        │
+   master                ││─────────────────────────────────────────────────────────────────────────────────── ││ ░░░░░░░░░ 0/0                                │
+                         ││ Accessing workspace:                                                               ││── TASKS ──────────────────────────────── 0 ──│
+                         ││                                                                                    ││  no tasks yet: jonggrang task import <plan.ya│
+                         ││ /tmp/jge2e-270102-092339-18820                                                     ││                                              │
+                         ││                                                                                    ││── AGENTS ─────────────────────────────── 3 ──│
+                         ││ Quick safety check: Is this a project you created or one you trust? (Like your     ││ ▸ lead     blocked —     —                   │
+                         ││ own code, a well-known open source project, or work from your team). If not, take  ││ ● reviewer idle    —     —                   │
+                         ││ a moment to review what's in this folder first.                                    ││ ● worker-1 blocked —     —                   │
+                         ││                                                                                    ││── LINK ──────────────────────────────────────│
+                         ││ Claude Code'll be able to read, edit, and execute files here.                      ││  no messages                                 │
+                         ││                                                                                    ││── RECENT ────────────────────────────────────│
+                         ││ ⚠ This folder pre-approves 11 tool permissions in .claude/settings.json:           ││  5s project.init     agents=                 │
+                         ││   mcp__jonggrang__*, Bash(jonggrang:*), Bash(echo:*), Bash(sleep:*), Bash(python3  ││  5s agent.state    lead  detail={"answer_key…│
+                         ││ -c:*), Bash(test:*), Bash(cat:*), Bash(ls:*), and 3 more                           ││  5s agent.state    worker-1  detail={"answer…│
+                         ││ These will apply without asking. Only proceed if you trust this configuration.     ││  5s board.self_wa…   installed=64513:1983625…│
+                         ││                                                                                    ││  4s agent.started  lead  candi_name=lead  ki…│
+                         ││ Trusting this folder loads .claude/settings.json.                                  ││  4s agent.started  worker-1  candi_name=work…│
+                         ││ Security guide                                                                     ││  3s agent.registe… reviewer  kind=claude  ro…│
+ new                 menu││                                                                                    ││                                              │
+─────────────────────────││ ❯ No, exit                                                                         ││                                              │
+ agents           grouped││   Yes, I trust this folder                                                         ││                                              │
+                         ││                                                                                    ││                                              │
+ ● lead                  ││ Enter to confirm · Esc to cancel                                                   ││                                              │
+   lead · claude         ││                                                                                    ││                                              │
+ ● worker-1              ││                                                                                    ││                                              │
+   worker-1 · claude     ││                                                                                    ││                                              │
+                         ││                                                                                    ││                                              │
+                         ││                                                                                    ││                                              │
+                         ││                                                                                    ││                                              │
+                         ││                                                                                    ││                                              │
+                         ││                                                                                    ││                                              │
+                         ││                                                                                    ││                                              │
+                         ││                                                                                    ││                                              │
+                         ││                                                                                    ││                                              │
+                         ││                                                                                    ││                                              │
+                         ││                                                                                    ││ watching                                     │
+                         ││                                                                                    ││ j/k sel  ⏎ jump  d diff  f files  D diffs    │
+                         ││                                                                                    ││ r retry  b block  l links  m mem  a add      │
+                         ││                                                                                    ││ x stop  n ren  y lay  h hide  o menu  ? help │
+                         ││                                                                                    ││ q quit                                       │
+                        «│└────────────────────────────────────────────────────────────────────────────────────┘└──────────────────────────────────────────────┘
+ NORMAL  ctrl+b prefix  ctrl+b ? keys  ctrl+b v split  ctrl+b w workspaces   2 agents · 0 working · 0 idle · 2 blocked │ 2 panes · tab 1/2          candi 0.9.5
